@@ -254,9 +254,21 @@ opcional e enviando só nomes de colunas, é candidato para uma próxima fase.
 ### Origem dos dados de treino de um modelo
 
 Não dá para descobrir com o que um modelo foi treinado olhando os pesos. Só existe o que o
-autor publica. Medição de 30/12/2026 nos 100 modelos de texto mais baixados do Hugging Face:
-7 declaram os datasets nos metadados, mais 2 por meio do modelo-base; em 91 o campo está vazio
-em toda a cadeia. Parte deles descreve os dados só no texto do cartão ou em artigo.
+autor publica. Levantamento dos **3.373.667 modelos** públicos do Hugging Face (base
+`cfahlgren1/hub-stats`, 29/12/2026), pelo campo `datasets` do cartão:
+
+| Grupo | Modelos | Declaram | Herdam do modelo-base | Nada no campo |
+|---|---|---|---|---|
+| Todos | 3.373.667 | 259.914 (7,7%) | 135.061 (4,0%) | 88,3% |
+| Geração de texto | 464.221 | 67.222 (14,5%) | 25.589 (5,5%) | 80,0% |
+| Geração de texto, 1.000 mais baixados | 1.000 | 110 (11,0%) | 17 (1,7%) | 87,3% |
+
+- "Declaram" exclui 11.944 modelos cujo campo só tem valores genéricos, como `imagefolder`.
+- O número é otimista: um modelo ajustado costuma listar só os dados do ajuste, não os do
+  treino original.
+- Alguns autores descrevem os dados só no texto. Em 200 páginas sorteadas entre os modelos de
+  texto com 10 mil downloads ou mais por mês e campo vazio, 12 (6%) citavam dados específicos.
+  A triagem foi feita por um LLM e revisada nos casos positivos.
 
 Cada informação leva a fonte e um nível de evidência:
 

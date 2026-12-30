@@ -64,6 +64,9 @@ class GDPRFlag:
     regulation: str  # "GDPR" | "LGPD" | "GDPR+LGPD"
     risk_level: str  # "HIGH" | "MEDIUM" | "LOW"
     requires_dpa: bool = True
+    # "project": data the project itself uses. "model_training": data its author says a
+    # third-party model was trained on, reported for information only.
+    origin: str = "project"
     sensitive: bool = False   # special category of personal data, judging by the name
 
 
@@ -73,6 +76,9 @@ def flag_gdpr(datasets: list, extra_patterns: list[str] | None = None) -> list[G
 
     for ds in datasets:
         name = ds.name
+        method = getattr(ds, "detection_method", "") or ""
+        if method.startswith("lineage:"):
+            continue    # a guess from the model's family name is not evidence
 
         # ── Safe-list suppression — checked BEFORE any keyword scan ──────────
         if _norm_name(name) in _SAFE_DATASETS:
@@ -134,6 +140,7 @@ def flag_gdpr(datasets: list, extra_patterns: list[str] | None = None) -> list[G
             source=ds.source,
             regulation=regulation,
             risk_level=risk,
+            origin="model_training" if method.startswith("model-card:") else "project",
             sensitive=_tokens_hit(name, _SENSITIVE) is not None,
         ))
 

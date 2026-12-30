@@ -251,6 +251,30 @@ O vocabulário fixo falha mais nos dados sensíveis. Em 12 mensagens de chat inv
 por padrões achou 3 das 8 com dado pessoal; os cinco LLMs testados acharam as 8. Um classificador por LLM,
 opcional e enviando só nomes de colunas, é candidato para uma próxima fase.
 
+### Origem dos dados de treino de um modelo
+
+Não dá para descobrir com o que um modelo foi treinado olhando os pesos. Só existe o que o
+autor publica. Medição de 30/12/2026 nos 100 modelos de texto mais baixados do Hugging Face:
+7 declaram os datasets nos metadados, mais 2 por meio do modelo-base; em 91 o campo está vazio
+em toda a cadeia. Parte deles descreve os dados só no texto do cartão ou em artigo.
+
+Cada informação leva a fonte e um nível de evidência:
+
+| Nível | Fonte | Situação |
+|---|---|---|
+| Declarado | metadado `datasets` do cartão | implementado |
+| Herdado | cartão do modelo-base, até 3 níveis acima | implementado |
+| Documentado | resumo público exigido pela UE, artigo ou texto do cartão, com link e trecho | proposto |
+| Informado pelo usuário | `aibom.yaml`, com link do documento | proposto |
+| Não declarado | nenhuma das anteriores | implementado |
+
+Regras:
+- "Não declarado" é um resultado, não uma falha do projeto, e não muda o veredito.
+- Palpite pela família do modelo fica no BOM como `INFERRED`, sem gerar alerta.
+- Dado declarado de treino é informação (`origin: model_training`), sem mudar o veredito.
+- Um modelo ajustado pelo próprio projeto é outro caso: os arquivos de treino são do usuário
+  e passam pelo detector de colunas.
+
 ## 6. Decisões em aberto
 
 Decidido: relatório para o encarregado, com o desenvolvedor rodando a ferramenta; só nomes de

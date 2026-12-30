@@ -99,7 +99,8 @@ def _vulnerabilities(bom: dict) -> Row:
 
 
 def _privacy(bom: dict) -> Row:
-    flags = bom.get("gdprFlags", [])
+    # What a third-party model was trained on is information, not a finding about the project
+    flags = [f for f in bom.get("gdprFlags", []) if f.get("origin") != "model_training"]
     files = bom.get("personalData", [])
     parts = []
     with_personal = [f for f in files if f.get("personalColumns")]

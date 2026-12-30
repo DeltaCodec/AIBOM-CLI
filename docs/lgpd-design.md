@@ -266,10 +266,20 @@ até a chamada: atribuições, listas, laços, arquivos de dados e funções do 
 O país é o da sede do provedor, e não prova onde os dados são processados. Modelo em endereço
 local não conta como envio.
 
-Teste em cinco repositórios que o detector nunca tinha visto: achou 398 de 453 chamadas (88%),
-e 21 de 27 alertas procediam (78%). Depois das correções que o teste motivou, 443 de 453 nos
-mesmos repositórios. A busca textual usada como referência só conhece as formas mais comuns de
-chamada.
+Validação em repositórios públicos que o detector nunca tinha visto:
+
+| Rodada | Chamadas achadas | Alertas que procedem | O que mudou depois |
+|---|---|---|---|
+| 1 (5 repositórios) | 398 de 453 | 21 de 27 | clientes do Bedrock, nomes ambíguos |
+| 2 (7 repositórios) | 340 de 343 | 24 de 29 | dado lido em execução aparecia como "fixo" |
+| 3 (8 repositórios, versão atual) | 72 de 76 | 4 de 9 | nada |
+
+- Na rodada 3, as 4 chamadas perdidas estavam em arquivos listados como não analisados, e as 30
+  respostas "fixo" sorteadas estavam corretas.
+- Alertas falsos vêm de nomes como `normalize_phone`, `CLIENT_ID` e `linkedin-prompt`.
+- A referência é uma busca textual pelas formas mais comuns de chamada. A conferência dos
+  alertas foi feita pelo Claude, sem revisão humana, lendo nomes e trechos do código.
+- Não foi medido quantos envios de dado pessoal ficam em "não determinado".
 
 ### Origem dos dados de treino de um modelo
 

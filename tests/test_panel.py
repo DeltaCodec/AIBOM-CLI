@@ -54,7 +54,7 @@ def test_headline(minimal_bom):
     assert "provavelmente envia" in headline(minimal_bom | {"llmApiCalls": [likely]}, "pt")
     apart = call(userContent=[{"kind": "typed", "where": "a.py:1", "proven": False, "linked": False}])
     assert "was not seen" in headline(minimal_bom | {"llmApiCalls": [apart]}) and "sends" not in headline(minimal_bom | {"llmApiCalls": [apart]})
-    assert "unknown" in headline(minimal_bom | {"llmApiCalls": [call(content="undetermined", userContent=[])]})
+    assert "does not show what is sent" in headline(minimal_bom | {"llmApiCalls": [call(content="undetermined", userContent=[])]})
     assert headline(minimal_bom).startswith("No use of AI that veribom recognises")
     assert headline(minimal_bom | {"aiNotAnalyzed": ["run.py"]}).endswith("shows signs of AI use in run.py. Who receives the data, and which data, is unknown.")
 
@@ -73,10 +73,11 @@ def test_the_top_names_every_company(minimal_bom):
     bom = minimal_bom | {"llmApiCalls": [call(), call(provider="Groq", file="b.py", userContent=likely),
                                          call(provider="Mistral AI", providerCountry="FR", file="c.py", content="undetermined", userContent=[])]}
     assert "to OpenAI, a US company." in headline(bom)
-    assert also(bom) == "It probably also sends this to Groq. It also uses Mistral AI. What it receives is unknown."
-    assert also(bom, "pt") == "Provavelmente também envia isso para a Groq. Também usa a Mistral AI. Não sei o que recebe."
+    assert also(bom) == "It probably also sends what people type to Groq. It also uses Mistral AI, but the code does not show what it receives."
+    assert also(bom, "pt") == ("Provavelmente também envia o que as pessoas digitam para a Groq. "
+                               "Também usa a Mistral AI, mas o código não deixa ver o que ela recebe.")
     voice = minimal_bom | {"llmApiCalls": [call(), call(file="b.py", userContent=[likely[0] | {"kind": "voice"}])]}
-    assert also(voice) == "It probably also sends the voice to OpenAI. "
+    assert also(voice) == "It probably also sends the voice. "
 
 
 def test_names_of_the_code_become_plain_words(minimal_bom):
@@ -183,3 +184,19 @@ def test_command(minimal_bom, tmp_path):
     result = CliRunner().invoke(main, ["dashboard", str(bom), "-o", str(out), "--no-browser", "--lang", "pt"])
     assert result.exit_code == 0, result.output
     assert '"lang":"pt"' in out.read_text(encoding="utf-8") and "--share" in result.output
+
+
+def test_the_sentence_reads_well(minimal_bom):
+    both = [{"kind": k, "where": "a.py:1", "proven": True} for k in ("file", "typed", "message")]
+    field = {"field": "age", "category": "birth", "label": "age", "sensitive": False, "source": "", "seenAt": ""}
+    bom = minimal_bom | {"name": "AI-BOM: demo v0.0.0", "llmApiCalls": [call(content="personal", personalFields=[field], userContent=both)]}
+    assert headline(bom, "pt") == "O demo envia o que as pessoas escrevem e os arquivos, incluindo idade, para a OpenAI, empresa dos Estados Unidos."
+    assert headline(bom) == "demo sends what people write and the files, including age, to OpenAI, a US company."
+
+
+def test_a_company_chosen_in_the_settings(minimal_bom):
+    named = [call(provider=p, file=f"{p}.py", content="undetermined", userContent=[]) for p in ("OpenAI", "Groq")]
+    bom = minimal_bom | {"name": "AI-BOM: demo v0.0.0", "llmApiCalls": [call(provider="unknown provider", providerCountry=None), *named]}
+    assert headline(bom) == "demo sends what people type to an AI that depends on the settings: OpenAI or Groq." and also(bom) == ""
+    more = bom | {"llmApiCalls": bom["llmApiCalls"] + [call(provider=p, file=f"{p}.py", content="undetermined", userContent=[]) for p in ("xAI", "Cohere")]}
+    assert headline(more, "pt").endswith("para uma IA que depende da configuração: OpenAI, Groq, xAI e mais 1.")

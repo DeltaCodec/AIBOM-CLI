@@ -43,9 +43,9 @@ _DATA = {
     "health": ("dados de saúde", "health data"), "biometric": ("dados biométricos", "biometric data"), "race": ("raça ou etnia", "race or ethnicity"),
     "religion": ("religião", "religion"), "politics": ("opinião política", "political opinion"), "sex_life": ("vida sexual", "sex life"),
     "document": ("número de documento", "id number"), "person_document": ("currículo ou documento pessoal", "a résumé or personal document"),
-    "name": ("nome", "name"), "contact": ("contato", "contact details"), "address": ("endereço ou localização", "address or location"),
-    "birth": ("idade ou nascimento", "age or birth date"), "online_id": ("identificador da pessoa", "an online identifier"),
-    "financial": ("dados financeiros", "financial data"), "employment": ("trabalho ou estudo", "work or education"),
+    "name": ("nome", "name"), "contact": ("dados de contato", "contact details"), "address": ("endereço ou localização", "address or location"),
+    "birth": ("idade", "age"), "online_id": ("identificador da pessoa", "an online identifier"),
+    "financial": ("dados financeiros", "financial data"), "employment": ("dados de trabalho ou estudo", "work or education"),
     "demographic": ("dados demográficos", "demographic data"),
 }
 # Scripts and samples come after the product itself
@@ -296,17 +296,40 @@ def _companies(providers: list[dict], found: list[int], pt: bool) -> list[list]:
 
 
 def _content(flows: list[dict], pt: bool) -> list[list]:
-    kinds = list(dict.fromkeys(k for f in flows for k in f["kinds"]))
-    data = list(dict.fromkeys(x[1 if pt else 2] for f in flows for x in f["fields"]))[:3]
-    words = {"typed": (["o que as pessoas ", "digitam"], ["what people ", "type"]), "message": (["as ", "mensagens"], ["the ", "messages"]),
-             "file": (["os ", "arquivos"], ["the ", "files"]), "voice": (["a ", "voz"], ["the ", "voice"]),
-             "page": (["o conteúdo da ", "página aberta"], ["the ", "open page"])}
-    parts = [[[words[k][not pt][0], False], [words[k][not pt][1], True]] for k in kinds if k in words] + [[[d, True]] for d in data]
-    return _joined(parts[:4], pt)
+    """What is sent: the kinds of content, and then the personal data that was seen in it."""
+    kinds = {k for f in flows for k in f["kinds"]}
+    words = [(("typed", "message"), ["o que as pessoas ", "escrevem"], ["what people ", "write"]) if {"typed", "message"} <= kinds else
+             (("typed",), ["o que as pessoas ", "digitam"], ["what people ", "type"]) if "typed" in kinds else
+             (("message",), ["as ", "mensagens"], ["the ", "messages"]),
+             (("file",), ["os ", "arquivos"], ["the ", "files"]), (("voice",), ["a ", "voz"], ["the ", "voice"]),
+             (("page",), ["o conteúdo da ", "página aberta"], ["the ", "open page"])]
+    parts = [[[w[0], False], [w[1], True]] for some, *both in words if set(some) & kinds for w in [both[not pt]]]
+    data = [[[d, True]] for d in list(dict.fromkeys(x[1 if pt else 2] for f in flows for x in f["fields"]))[:3]]
+    if parts and data:
+        return [*_joined(parts, pt), [", incluindo " if pt else ", including ", False], *_joined(data, pt), [",", False]]
+    return _joined(parts or data, pt)
 
 
 def _by(flows: list[dict]) -> list[int]:
     return list(dict.fromkeys(f["provider"] for f in flows))
+
+
+def _options(providers: list[dict], flows: list[dict], some: list[dict]) -> list[int]:
+    """The companies to choose from, when what is sent goes to one that the code does not name."""
+    if any(providers[f["provider"]]["name"] != UNKNOWN for f in some):
+        return []
+    found = [p for p in _by(flows) if providers[p]["name"] != UNKNOWN and not providers[p]["local"]]
+    return found if len(found) > 1 else []
+
+
+def _one_of(providers: list[dict], found: list[int], pt: bool) -> list[list]:
+    names = [re.sub(r" \(.*\)", "", providers[p]["name"]) for p in found]
+    more = len(names) - 3
+    parts = [[[n, True]] for n in names[:3]] + ([[[f"mais {more}" if pt else f"{more} more", True]]] if more > 0 else [])
+    out = _joined(parts, pt)
+    if len(parts) > 1 and more <= 0:
+        out[-2] = [" ou " if pt else " or ", False]
+    return [["uma IA que depende da configuração: " if pt else "an AI that depends on the settings: ", False], *out]
 
 
 def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unread: list[str]) -> list[list]:
@@ -318,6 +341,9 @@ def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unr
     unknown = [f for f in outside if f["state"] == "unknown"]
 
     def companies(some: list[dict]) -> list[list]:
+        options = _options(providers, outside, some)
+        if options:
+            return _one_of(providers, options, pt)
         found = _by(some)
         only = providers[found[0]]["country"] if len(found) == 1 else None
         return _companies(providers, found, pt) + ([[", " + _COMPANY_OF[only][not pt], False]] if only in _COMPANY_OF else [])
@@ -331,7 +357,7 @@ def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unr
                 [". Não vi se uma coisa vai para a outra." if pt else ". Whether one goes to the other was not seen.", False]]
     if unknown:
         return [*start, [" usa " if pt else " uses ", False], *companies(unknown),
-                [". Não sei que dados são enviados." if pt else ". What data is sent is unknown.", False]]
+                [". O código não deixa ver o que é enviado." if pt else ". The code does not show what is sent.", False]]
     if outside:
         return [*start, [" usa " if pt else " uses ", False], *companies(outside),
                 [". Nas chamadas que encontrei, só há texto fixo." if pt else ". The calls that were found hold only fixed text.", False]]
@@ -356,23 +382,26 @@ def _also(providers: list[dict], flows: list[dict], pt: bool) -> list[list]:
     out: list[list] = []
     if sure:
         seen = {(f["provider"], k) for f in sure for k in f["kinds"]}
-        kinds = {k for f in sure for k in f["kinds"]}
         extra = [f | {"kinds": [k for k in f["kinds"] if (f["provider"], k) not in seen]} for f in likely]
         extra = [f for f in extra if f["kinds"]]
         if extra:
-            new = {k for f in extra for k in f["kinds"]} - kinds or not set(_by(extra)) - set(_by(sure))
             out += [["Provavelmente também envia " if pt else "It probably also sends ", False],
-                    *(_content(extra, pt) if new else [["isso" if pt else "this", False]]), [" para " if pt else " to ", False],
-                    *_companies(providers, _by(extra), pt), [". ", False]]
+                    *_content([f | {"fields": []} for f in extra], pt)]
+            # The headline has just named the only company, or the ones to choose from
+            if set(_by(extra)) != set(_by(sure)) or len(_by(sure)) > 1:
+                out += [[" para " if pt else " to ", False], *_companies(providers, _by(extra), pt)]
+            out.append([". ", False])
         told = set(_by(sure + likely))
     else:
         told = set(_by(likely)) or set(_by([f for f in outside if f["state"] == "unlinked"])) or set(_by([f for f in outside if f["state"] == "unknown"]))
+    if sure or likely:
+        told |= set(_options(providers, outside, sure or likely))
     rest = [p for p in _by([f for f in outside if f["state"] in ("unlinked", "unknown")]) if p not in told]
     if rest and (sure or likely or told):
         one = len(rest) == 1
         out += [["Também usa " if pt else "It also uses ", False], *_companies(providers, rest, pt),
-                [(". Não sei o que recebe." if one else ". Não sei o que recebem.") if pt else
-                 (". What it receives is unknown." if one else ". What they receive is unknown."), False]]
+                [(", mas o código não deixa ver o que " + ("ela recebe." if one else "elas recebem.")) if pt else
+                 (", but the code does not show what " + ("it receives." if one else "they receive.")), False]]
     return out
 
 

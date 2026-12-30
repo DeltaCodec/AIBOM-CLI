@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Iterator, Optional
 from urllib.parse import urlparse
 
+from .files_sent import reached_by_files, read_by_an_own_model
 from .n8n import scan_n8n
 from .origins import (
     CHAT_LIBRARIES,
@@ -485,12 +486,28 @@ def scan_llm_apis(
     _name_unknown_providers(calls, modules)
     _same_project(calls, py_texts | js_texts)
     texts = {f: t for f, t in (py_texts | js_texts).items() if not TEST_FILE.search(f)}
+    _files(calls, texts)
     everywhere = {p: project_region(p, texts) for p in {c.provider for c in calls}}
     for c in calls:
         text = texts.get(c.file, "")
         c.region = c.region or written_region(c.provider, c.model, text) or (
             everywhere[c.provider] if may_use_project_region(c.provider, text) else None)
     return sorted(calls, key=lambda c: (c.file, c.line))
+
+
+def _files(calls: list[LLMCall], texts: dict[str, str]) -> None:
+    """Add the files that reach an AI by a search index or inside a picture, and drop those that a local model reads."""
+    for c in calls:
+        likely = [o for o in c.origins if o.kind == "file" and not o.proven and read_by_an_own_model(texts, o.where)]
+        if likely:
+            c.origins = [o for o in c.origins if o not in likely]
+            if not c.origins and c.content == "user_content":
+                c.content = "undetermined"
+    outside = [c for c in calls if c.provider != LOCAL and not TEST_FILE.search(c.file)]
+    for c, where in reached_by_files(texts, outside):
+        # A record of its own: the call may be certain about the text, and this is only likely
+        calls.append(LLMCall(c.file, c.line, c.provider, c.country, model=c.model, floating_alias=c.floating_alias, content="user_content",
+                             origins=[Origin("file", where, proven=False)], host=c.host, likely=c.likely))
 
 
 def _same_project(calls: list[LLMCall], texts: dict[str, str]) -> None:

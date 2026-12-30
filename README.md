@@ -113,8 +113,21 @@ in `aibom.yaml` or `--lang`. Use `--details` for every table.
 
 ### What personal data goes to which AI
 
-The report opens with each AI provider and the personal data it receives. Without help, veribom
-follows data only through common Python code. What it cannot follow is shown as unknown, and the
+The report opens with each AI provider and the personal data it receives. Fixed rules, with no
+language model, follow data in Python code from where it comes in to the call that sends it:
+
+- fields with personal names, such as `cpf` or `diagnosis`, columns of data files and SQL queries
+- what people type, say or upload: web forms and APIs, Streamlit, Gradio, chat apps, e-mail, microphone.
+  This works whatever the variable is called, and the report shows where it comes in and goes out
+
+A message may or may not hold personal data, so by default it is to review. Say in `aibom.yaml` what
+it means in your project. It is always listed, whatever you choose:
+
+```yaml
+user_input: review     # review (default) | personal (a clinic) | ignore (a tool for developers)
+```
+
+What cannot be followed, which today includes JavaScript and TypeScript, is shown as unknown, and the
 verdict is then never `COMPLIANT`. A language model can read the rest:
 
 ```bash

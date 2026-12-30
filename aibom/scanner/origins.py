@@ -57,16 +57,14 @@ _NOT_CONTENT_TYPE = re.compile(
     r"|^(?:int|float|bool|UUID|datetime|date)$")
 
 
-def call_origin(name: str, method: str, has_ui: bool, chain: str) -> Optional[str]:
+def call_origin(name: str, method: str, has_ui: bool, chain: str, arguments: str = "") -> Optional[str]:
     """Kind of content that a call receives from a person, or None."""
-    if name == "sys.stdin.read" or name == "sys.stdin.readline":
-        return "typed"
     for kind, methods in _CALLS.items():
         if method in methods:
             return kind
     if method == "recv" and re.search(r"(?i)(?:^|\.)w(?:eb)?s(?:ocket)?\.recv$", chain):
         return "message"
-    if _TRANSCRIBES.search(method) and not re.search(r"(?i)youtube|ytt|video", chain):
+    if _TRANSCRIBES.search(method) and not re.search(r"(?i)youtube|ytt|vid(?:eo)?(?:_|s|\b)", f"{chain} {arguments}"):
         return "voice"
     if _VOICE_RECORDING.search(name):
         return "voice"

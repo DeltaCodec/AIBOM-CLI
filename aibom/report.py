@@ -45,6 +45,8 @@ _TEXT = {
 
 
 _CATEGORIES = {      # id: (Portuguese, English)
+    "typed": ("o que as pessoas digitam", "what people type"), "message": ("mensagens", "messages"),
+    "file": ("arquivos enviados", "uploaded files"), "voice": ("voz", "voice"),
     "health": ("saúde", "health"), "biometric": ("biometria", "biometrics"), "religion": ("religião", "religion"),
     "race_or_ethnicity": ("raça ou etnia", "race or ethnicity"),
     "political_opinion": ("opinião política", "political opinion"), "sexual_life": ("vida sexual", "sexual life"),
@@ -141,6 +143,14 @@ def describe(a: dict, lang: str) -> Item:
                                  f"Check the personal data sent to {a['provider']}"), fields + sensitive,
                     (f"veja {a['where'] or 'o código'}; retire o que não for necessário ou declare" if pt else
                      f"see {a['where'] or 'the code'}; remove what is not needed, or declare it"))
+    if kind == "user_content":
+        to = ", ".join(a["providers"][:3])
+        what = ", ".join(_in_words(a["origins"], lang))
+        proof = ("" if a["proven"] else " (ligação provável, não provada)" if pt else " (likely connected, not proven)")
+        return Item(a["level"], f"Confira o que as pessoas enviam a {to}" if pt else f"Check what people send to {to}",
+                    (f"{what}: pode conter dado pessoal{proof}" if pt else f"{what}: may hold personal data{proof}"),
+                    (f"entra em {a['from']} e sai em {a['where']}; avise as pessoas, retire o que não precisa ou declare"
+                     if pt else f"comes in at {a['from']}, goes out at {a['where']}; tell people, remove or declare it"))
     if kind == "personal_in_git":
         more = a["count"] - len(a["files"])
         files = ", ".join(a["files"]) + ((f" e mais {more}" if pt else f" and {more} more") if more else "")
@@ -184,7 +194,9 @@ def ai_use(bom: dict, lang: str) -> list[str]:
             continue
         if provider == "unknown provider":
             name = "Fornecedor não identificado" if pt else "Unidentified provider"
-        fields = list(dict.fromkeys(f for e in services for f in e["personalFields"]))
+        fields = _in_words(list(dict.fromkeys(f for e in services for f in e["personalFields"])), lang)
+        origins = [o for e in services for o in e.get("userContent", [])]
+        sent = [o["kind"] for o in origins if o["proven"]] or [o["kind"] for o in origins]
         fields = fields[:3] + _in_words([c for e in services for c in e.get("personalCategories", [])], lang)
         if fields:
             sensitive = any(e["sensitiveData"] for e in services)
@@ -194,6 +206,12 @@ def ai_use(bom: dict, lang: str) -> list[str]:
             more = set(doubtful.get(provider, {}).get("sensitive", [])) - proven.get(provider, set())
             if more and not sensitive:
                 lines[-1] += ("; a confirmar: " if pt else "; to confirm: ") + ", ".join(_in_words(list(more), lang))
+        elif sent:
+            place = next(o["where"] for o in origins if o["kind"] in sent)
+            shown = any(o["proven"] for o in origins)
+            lines.append(f"{name}: {', '.join(_in_words(sent, lang))} ({place}) - "
+                         + (("pode conter dado pessoal" if shown else "ligação provável, pode conter dado pessoal") if pt
+                            else ("may hold personal data" if shown else "likely connected, may hold personal data")))
         elif provider in doubtful:
             lines.append(f"{name}: {', '.join(_in_words(doubtful[provider]['categories'], lang))} "
                          + ("(a confirmar: sem prova no código)" if pt else "(to confirm: no evidence in the code)"))
@@ -254,7 +272,7 @@ def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
         columns = list(dict.fromkeys(c["column"] for f in files for c in f["personalColumns"]))
         where = _count(len(files), "arquivo", "arquivos") if pt else _count(len(files), "file", "files")
         out.append((t["personal"], f"{where}: {', '.join(columns[:5])}"))
-    sent = any(c["content"] == "personal" and c["provider"] != "local model" for c in bom.get("llmApiCalls", []))
+    sent = any(c["content"] in ("personal", "user_content") and c["provider"] != "local model" for c in bom.get("llmApiCalls", []))
     if (files or sent) and not bom.get("lgpd"):
         out.append((t["lgpd"], "sem declaração; para criar: veribom lgpd init" if pt else
                     "no declaration; to create one: veribom lgpd init"))

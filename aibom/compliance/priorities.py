@@ -122,6 +122,15 @@ def _personal_data(bom: dict) -> list[dict]:
         fields = sorted(entry["fields"], key=lambda f: not entry["fields"][f])
         out.append({"level": REVIEW, "kind": "personal_sent", "provider": provider, "fields": fields[:4],
                     "where": entry["where"], "sensitive": any(entry["fields"].values())})
+    if bom.get("summary", {}).get("userInput") != "ignore":
+        people = [c for c in bom.get("llmApiCalls", []) if c["content"] == "user_content" and not c.get("declaredBy")
+                  and c["provider"] not in ({"local model"} | set(sent))]
+        if people:
+            origins = sorted((o for c in people for o in c["userContent"]), key=lambda o: not o["proven"])
+            out.append({"level": REVIEW, "kind": "user_content", "origins": list(dict.fromkeys(
+                            o["kind"] for o in origins)), "proven": origins[0]["proven"], "from": origins[0]["where"],
+                        "providers": list(dict.fromkeys(c["provider"] for c in people)),
+                        "where": f"{people[0]['file']}:{people[0]['line']}"})
     # The same company seen by both: the fields followed in the code are the better evidence
     seen: dict[str, dict] = {}
     for f in (bom.get("aiReview") or {}).get("flows", []):

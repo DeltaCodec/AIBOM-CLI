@@ -179,7 +179,7 @@ def _section_models(bom: dict) -> html.Div:
             td(s["model"] or "not determined", mono=True),
             td(pinned[s["versionPinned"]], muted=True),
             td({"found": "yes, sensitive" if s["sensitiveData"] else "yes",
-                "undetermined": "not determined"}.get(s["personalData"], s["personalData"])),
+                "undetermined": "not determined", "possible": "possible"}.get(s["personalData"], s["personalData"])),
             td(s["detectedIn"][0] + (f" +{len(s['detectedIn']) - 1}" if len(s["detectedIn"]) > 1 else ""),
                mono=True),
         ], idx=i) for i, s in enumerate(services)]
@@ -313,7 +313,8 @@ def _section_privacy(bom: dict) -> html.Div:
             td(f"{c['file']}:{c['line']}", mono=True),
             td(c["model"] or "—", mono=True),
             td(", ".join(f["field"] for f in c["personalFields"]) or {
-                "undetermined": "not determined", "fixed": "none found"}.get(c["content"], "—")),
+                "undetermined": "not determined", "fixed": "none found",
+                "user_content": "what people send (may hold personal data)"}.get(c["content"], "—")),
         ], idx=i) for i, c in enumerate(llm_calls)]
         children += [
             html.Div("DATA SENT TO LLM APIS", style={

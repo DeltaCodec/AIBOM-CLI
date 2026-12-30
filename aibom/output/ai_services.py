@@ -42,6 +42,16 @@ def add_ai_services(bom: dict, sdk_uses: list[SdkUse]) -> None:
         {s["provider"] for s in services if not s["testOnly"]} - {LOCAL, UNKNOWN})
 
 
+def count_user_content_as_personal(bom: dict) -> None:
+    """`user_input: personal`: what people send is personal data in this project, as in a clinic."""
+    for c in bom.get("llmApiCalls", []):
+        if c["content"] == "user_content":
+            c["content"] = "personal"
+            c["personalFields"] = [
+                {"field": o["kind"], "category": "user_content", "label": "content sent by people",
+                 "sensitive": False, "source": "", "seenAt": o["where"]} for o in c["userContent"]]
+
+
 def _add_review(services: list[dict], flows: list[dict]) -> None:
     """Complete the services with the data a language model saw going to them."""
     for flow in flows:
@@ -82,11 +92,22 @@ def _from_calls(provider: str, model: str | None, calls: list[dict]) -> dict:
         "testOnly": all(_TEST_FILE.search(c["file"]) for c in calls),
         "detectedIn": list(dict.fromkeys(f"{c['file']}:{c['line']}" for c in calls)),
         "regions": sorted({c["region"] for c in calls if c["region"]}),
+        "userContent": _origins(calls),
         "personalData": ("found" if "personal" in contents else
+                         "possible" if "user_content" in contents else
                          "undetermined" if "undetermined" in contents else "none found"),
         "personalFields": sorted(fields),
         "sensitiveData": any(f["sensitive"] for f in fields.values()),
     }
+
+
+def _origins(calls: list[dict]) -> list[dict]:
+    """What people send to the service, by kind, with the best evidence of each."""
+    best: dict[str, dict] = {}
+    for o in (o for c in calls if not _TEST_FILE.search(c["file"]) for o in c.get("userContent", [])):
+        if o["kind"] not in best or o["proven"] and not best[o["kind"]]["proven"]:
+            best[o["kind"]] = o
+    return sorted(best.values(), key=lambda o: (not o["proven"], o["kind"]))
 
 
 def _from_imports(provider: str, uses: list[SdkUse]) -> dict:

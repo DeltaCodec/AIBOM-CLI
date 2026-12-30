@@ -34,7 +34,13 @@ from aibom.compliance import (
 from aibom.compliance.cve import has_no_fix
 from aibom.compliance.lgpd import apply_declaration, draft_section
 from aibom.compliance.priorities import ACT, RECORD, REVIEW, SOON, priority_of
-from aibom.output import AuditTrail, add_ai_services, generate_spdx, to_spdx3
+from aibom.output import (
+    AuditTrail,
+    add_ai_services,
+    count_user_content_as_personal,
+    generate_spdx,
+    to_spdx3,
+)
 from aibom.report import LANGUAGES, ai_use, contents, default_language, describe, gaps, text
 from aibom.scanner import (
     classify_eu_ai_act,
@@ -340,6 +346,10 @@ def scan(
     if license_policy not in ("review", "strict"):
         scan_issues.append("aibom.yaml: license_policy must be review or strict; strict was used")
         license_policy = "strict"
+    user_input = cfg.get("user_input", "review")
+    if user_input not in ("review", "personal", "ignore"):
+        scan_issues.append("aibom.yaml: user_input must be review, personal or ignore; review was used")
+        user_input = "review"
     audit = AuditTrail()
     audit.record("scan_started", project=project_name, path=project_path)
 
@@ -536,6 +546,9 @@ def scan(
         bom["aiNotAnalyzed"] = not_analyzed
         if review:
             bom["aiReview"] = review.to_dict()
+        bom["summary"]["userInput"] = user_input
+        if user_input == "personal":
+            count_user_content_as_personal(bom)
         if cfg.get("lgpd") is not None:
             apply_declaration(bom, cfg["lgpd"], sdk_uses=sdk_uses)
         add_ai_services(bom, sdk_uses)
@@ -1241,7 +1254,7 @@ def _print_llm_calls(bom: dict) -> None:
         based = f"  [dim]company based in {country}[/]" if country else ""
         console.print(f"  [bold white]{escape(provider)}[/]{based}")
         # Findings first: a long list of undetermined calls must not hide them
-        order = {"personal": 0, "undetermined": 1, "fixed": 2}
+        order = {"personal": 0, "user_content": 1, "undetermined": 2, "fixed": 3}
         group = sorted(group, key=lambda c: (order[c["content"]], c["file"], c["line"]))
         # The same data often reaches several calls: show it once
         merged: dict[tuple, list[dict]] = {}
@@ -1264,6 +1277,11 @@ def _print_llm_calls(bom: dict) -> None:
                 seen = f["seenAt"]
                 seen = f"  [dim]seen at {escape(seen)}[/]" if seen != f"{c['file']}:{c['line']}" else ""
                 console.print(f"      [{color}]{kind}[/]  {escape(f['field'])}{source} — {f['label']}{seen}")
+            for o in c.get("userContent", []) if c["content"] == "user_content" else []:
+                what = {"typed": "what people type", "message": "messages", "file": "uploaded files",
+                        "voice": "voice"}[o["kind"]]
+                how = "" if o["proven"] else ", likely connected, not proven"
+                console.print(f"      [#f0c070]from people[/]  {what}, comes in at {escape(o['where'])}{how}")
             if c["content"] == "undetermined":
                 console.print("      [#78b4f0]?[/] content not determined"
                               + (" (goes through a masking function, not checked)"

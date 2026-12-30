@@ -122,7 +122,7 @@ _CREATE_PARENTS = {
 # In code, unlike in a table header, these usually mean something else: a loop's "cid",
 # a RACE condition, a zip file, an HTTP address, a mobile layout
 _AMBIGUOUS_IN_CODE = {
-    "cid", "race", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
+    "cid", "rg", "race", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
     "mobile", "signature", "assinatura", "iris", "cns", "imc", "spc", "nis", "nit", "pix",
     "contato", "inscricao", "matricula", "documento", "digital", "facial", "cookie",
     "occupation", "retina", "title", "disease", "diseases", "doenca", "doencas", "igreja", "partido", "instagram", "linkedin", "telegram", "whatsapp", "exame", "laudo",
@@ -426,6 +426,10 @@ def scan_llm_apis(
     for module in modules:
         found = module.find_calls(wrappers)
         calls += found
+        if any(c.provider in (UNKNOWN, _BY_NAME) for c in found) or len(module.sdk_providers()) > 1:
+            # Several models to choose from: the calls name one, the imports name all.
+            # The OpenAI library is left out, since it is also the client of other companies
+            sdk_uses += [u for u in module.sdk_providers() if u.evidence != "openai"]
         if analyzed is not None and (found or any(path == module.path for path, _ in wrappers)):
             analyzed.add(module.path)
         if not found and module.sdk() and not any(path == module.path for path, _ in wrappers):
@@ -465,15 +469,24 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
                 used = [_last_name(call.func)]
                 if used[0] in {"delay", "apply_async", "remote"} and isinstance(call.func, ast.Attribute):
                     used = [_last_name(call.func.value)]
-                # Thread(target=answer), add_task(answer, text)
-                used += [_last_name(v) for v in (*call.args, *(k.value for k in call.keywords))
-                         if isinstance(v, (ast.Name, ast.Attribute))]
                 for name in used:
                     targets = owners.get(name, [])
                     if len(targets) <= 12 and name not in _NOT_TELLING:
                         for target in targets:
                             callers.setdefault(target, set()).add(here)
+            # Thread(target=answer), {"name": self.ask_name}: functions handed over to be run later
+            if scope.key:
+                for n in ast.walk(scope.node):
+                    name = n.attr if isinstance(n, ast.Attribute) else n.id if isinstance(n, ast.Name) else ""
+                    if name in owners and name not in _NOT_TELLING and len(owners[name]) <= 4:
+                        for target in owners[name]:
+                            if target != here:
+                                callers.setdefault(target, set()).add(here)
             flow = _Flow()
+            for n in ast.walk(scope.node) if scope.key else ():
+                chain = _full_chain(n).split(".") if isinstance(n, ast.Attribute) else []
+                if chain and chain[-1] in HTTP_PARTS and chain[-2] in {"request", "req"}:
+                    m._origin(flow, n, "file" if "file" in chain[-1].lower() else "typed", proven=False)
             for param in scope.params:
                 kind = handler_param(scope.node, param, m.chat_library, m._handles_people(scope))
                 if kind:
@@ -505,6 +518,9 @@ def _name_unknown_providers(calls: list[LLMCall], modules: list[_Module]) -> Non
     """A model received as an argument is from the only provider of the project, when there is one."""
     known = {c.provider for c in calls} | {u.provider for m in modules for u in m.sdk_providers()}
     known -= {UNKNOWN, _BY_NAME}
+    if not known and any(re.search(r"\.(?:CTransformers|LlamaCpp|GPT4All|HuggingFacePipeline)$|^llama_cpp", v)
+                         for m in modules for v in m.imports.values()):
+        known = {LOCAL}
     provider = known.pop() if len(known) == 1 else UNKNOWN
     for c in calls:
         if c.provider == _BY_NAME:
@@ -614,6 +630,9 @@ class _Module:
         self.top: Optional[_Scope] = None
         self.registered: list[tuple[str, str]] = []       # (what receives it, function)
         self.looped: set[int] = set()         # calls inside "while": a conversation in the terminal
+        self.from_github = any(isinstance(n, ast.Constant) and isinstance(n.value, str)
+                               and n.value.lower() == "x-github-event" for n in ast.walk(tree))
+        self.about_videos = any(re.search("youtube|yt_dlp|pytube", v) for v in self.imports.values())
         self.frameworks = False               # whether the project uses an agent framework
         self.top = _Scope(tree, None)
         self._collect(tree, self.top)
@@ -1005,6 +1024,8 @@ class _Module:
 
     def _received(self, call: ast.Call) -> Optional[str]:
         """Kind of content that a call receives from a person."""
+        if self.from_github:
+            return None
         name = self._dotted(call.func) or _full_chain(call.func)
         if TERMINAL.search(name):
             # Once, it is an option of the program; again and again, a conversation
@@ -1012,7 +1033,9 @@ class _Module:
         if isinstance(call.func, ast.Attribute) and call.func.attr == "get" and isinstance(call.func.value, ast.Call) and (
                 _last_name(call.func.value) in {"messages", "threads"}):
             return "message"             # service.users().messages().get(): Gmail
-        return call_origin(name, _last_name(call.func), self.has_ui, _full_chain(call.func))
+        return call_origin(name, _last_name(call.func), self.has_ui, _full_chain(call.func),
+                           " ".join(ast.unparse(a) for a in call.args[:2]) if _last_name(call.func).startswith((
+                               "transcri", "get_transcri")) else "")
 
     def _handles_people(self, scope: _Scope) -> bool:
         """Whether a function is run by a web or chat framework with what a person sent."""
@@ -1104,8 +1127,8 @@ class _Module:
             return False
         if re.search(r"^[A-Z]+_(?:[A-Z]+_)?(?:USERNAME|USER|LOGIN|ACCOUNT)$", name):
             return False              # JIRA_USERNAME is a setting
-        if not is_key and words == ["health"]:
-            return False              # of a server
+        if not is_key and (words == ["health"] or set(words) & {"repo", "repository", "branch", "commit"}):
+            return False              # the health of a server, the full name of a repository
         category = classify_column(name)
         if category is None:
             return False
@@ -1232,6 +1255,8 @@ class _Module:
         name = self._dotted(node.func) or getattr(node.func, "attr", "")
         method = name.rpartition(".")[2]
         kind = self._received(node)
+        if kind == "voice" and self.about_videos:
+            kind = None
         if kind:
             self._origin(flow, node, kind)
             return
@@ -1303,6 +1328,9 @@ class _Module:
                     del flow.fields[key]
 
     def _origin(self, flow: _Flow, node: ast.AST, kind: str, proven: bool = True) -> None:
+        if self.from_github and kind == "typed":
+            flow.undetermined = True           # a webhook about code
+            return
         flow.origins.setdefault(kind, Origin(kind, f"{self.path}:{node.lineno}", proven))
 
     def find_state_origins(self) -> dict[str, Origin]:

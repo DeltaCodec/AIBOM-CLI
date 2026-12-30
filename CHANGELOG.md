@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- What people type, say or upload is followed to the AI call in Python code, by fixed rules, and shown with where it comes in and goes out (`userContent` in `llmApiCalls`)
+- `user_input` in `aibom.yaml`: whether that content is to review, personal or not reviewed
 - Sensitive columns are recognised with the help of the other columns of the table, including the abbreviations of public health data
 - Files saved as UTF-16 are read; a list of packages that cannot be read is no longer shown as empty
 - The report opens with each AI provider and the personal data it receives, or says that this is unknown

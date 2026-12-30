@@ -146,6 +146,8 @@ def _llm_apis(bom: dict) -> Row:
     external = [c for c in calls if c["provider"] != "local model" and not c.get("declaredBy")]
     personal = [c for c in external if c["content"] == "personal"]
     unknown = [c for c in external if c["content"] == "undetermined"]
+    people = [c for c in external if c["content"] == "user_content"]
+    ignored = bom.get("summary", {}).get("userInput") == "ignore"
     flows = (bom.get("aiReview") or {}).get("flows", [])
     unread = bom.get("aiNotAnalyzed", [])
     if personal:
@@ -159,6 +161,9 @@ def _llm_apis(bom: dict) -> Row:
         return Row("LLM APIs", "amber",
                    f"personal data may be sent to {names(flows)}, according to a language model "
                    f"({proven} of {len(flows)} with evidence in the code)")
+    if people and not ignored:
+        return Row("LLM APIs", "amber", f"what people type, say or upload is sent to {names(people)}; "
+                                        "it may hold personal data")
     if unknown:
         return Row("LLM APIs", "unverified",
                    f"content of {_n(len(unknown), 'call')} to {names(unknown)} not determined")
@@ -169,6 +174,9 @@ def _llm_apis(bom: dict) -> Row:
     if covered:
         return Row("LLM APIs", "green", f"{_n(len(covered), 'call')} to {names(covered)} covered by "
                                         "the LGPD declaration, see LGPD")
+    if people:
+        return Row("LLM APIs", "green", f"what people send goes to {names(people)}; not reviewed, by configuration "
+                                        "(user_input: ignore)")
     return Row("LLM APIs", "green", "No personal data found in calls")
 
 

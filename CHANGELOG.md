@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The LGPD rules compare the declaration with what the code sends to each AI: kinds of data that nobody declared, free text sent to a company declared as receiving none, and health projects
+- SQL files that fill tables are read, each table on its own; surveys with questions for a header are read too
 - When the code chooses no region, what each AI company publishes about where it processes the data, with the official page and the day it was read
 - The region of an AI service, when the code writes it, apart from the country of the company; `processado_em` in the LGPD declaration says where the data is processed, and is compared with it
 - The LGPD answers can be written naturally, with dates as 31/12/2028 and countries by name

@@ -220,3 +220,52 @@ def test_text_files_in_any_encoding(tmp_path, encoding):
     issues = []
     assert {d.name: d.version for d in scan_dependencies(str(tmp_path), issues)} == {
         "requests": "2.25.0", "flask": "2.0.0"} and not issues
+
+
+@pytest.mark.parametrize("sql,columns", [
+    ("INSERT INTO clientes (nome, cpf) VALUES ('Ana', '1'); INSERT INTO produtos (name, price) VALUES ('Mesa', 3);", {"clientes.nome", "clientes.cpf"}),
+    ("CREATE TABLE `users` (`id` int(11) NOT NULL, `email` varchar(9), price decimal(5,2), PRIMARY KEY (`id`));\nINSERT INTO `users` VALUES (1,'a@b.c', 2);",
+     {"users.email"}),
+    ("COPY public.patients (id, diagnosis) FROM stdin;\n1\tflu\n\\.\n", {"patients.diagnosis"}),
+    ("SET IDENTITY_INSERT x ON\nINSERT [dbo].[Employee] ([Id], [Salary]) VALUES (1, N'10')", {"Employee.Salary"}),
+])
+def test_sql_that_fills_tables(tmp_path, sql, columns):
+    (tmp_path / "dump.sql").write_text(sql)
+    [report] = scan_personal_data(str(tmp_path))
+    assert {c.column for c in report.columns} == columns and "Ana" not in str(report.to_dict())
+
+
+@pytest.mark.parametrize("sql", [
+    "CREATE TABLE users (id int, email text);", "INSERT INTO a (email) SELECT email FROM b;", "INSERT INTO a (email) VALUES ($1);",
+    "CREATE FUNCTION f() AS $$ BEGIN INSERT INTO log (email, what) VALUES (NEW.email, 'x'); END $$;", "INSERT INTO roles (name) VALUES ('admin');",
+])
+def test_sql_without_personal_data(tmp_path, sql):
+    (tmp_path / "m.sql").write_text(sql)
+    assert scan_personal_data(str(tmp_path)) == []
+
+
+def test_sql_without_the_names_of_the_columns(tmp_path):
+    (tmp_path / "m.sql").write_text("INSERT INTO people VALUES (1, 'Ana');")
+    assert scan_personal_data(str(tmp_path))[0].status == "not_analyzed"
+
+
+def _columns(tmp_path, header, row):
+    (tmp_path / "t.csv").write_text(header + "\n" + row + "\n")
+    [report] = scan_personal_data(str(tmp_path))
+    return {c.column for c in report.columns}
+
+
+@pytest.mark.parametrize("header,expected", [
+    ("age,job,education,marital", {"age", "job", "education", "marital"}), ("id,job,education", set()),      # a task and a kind of product
+    ("bedrooms,parking,age,price", set()), ("STATION,LATITUDE,LONGITUDE", set()), ("PhoneService,mobile_banking_logins,account_age", set()),
+    ("NationalITy", {"NationalITy"}), ("contact_number,roll_no,name", {"contact_number", "roll_no", "name"}),
+    ("patient_id,reason_for_visit", {"patient_id", "reason_for_visit"}), ("reason_for_visit,treatment_type", set()), ("member_id,book_id", {"member_id"}),
+    ("country,1990,1991", set()),
+])
+def test_columns_read_together(tmp_path, header, expected):
+    assert _columns(tmp_path, header, ",".join("x" * len(header.split(",")))) == expected
+
+
+def test_survey_with_questions_for_header(tmp_path):
+    header = "1.Age group,2.Gender,Do you believe that the people of the company where you work would talk about their own health at work?"
+    assert _columns(tmp_path, header, "18-25,F,Yes") == {"1.Age group", "2.Gender"}

@@ -220,28 +220,62 @@ def _sharing(t: Treatment, facts: Facts) -> Iterator[Finding]:
                       f"O código envia estes dados a {provider}, que não está em "
                       "compartilhado_com deste tratamento.", evidence=evidence)
     for s in t.sharing:
-        if not s.country and "pais" in s.unclear:
-            continue
-        if not s.country:
+        if not s.country and "pais" not in s.unclear:
             yield Finding("TRA-1", PENDING, f"Informe o país de {s.who}.")
-        elif s.country != "BR":
-            yield from _transfer(s)
-        based = {c["providerCountry"] for c in facts.calls
-                 if same_party(s.who, c["provider"]) and c["providerCountry"]}
+        calls = [c for c in facts.calls if same_party(s.who, c.get("likelyProvider") or c["provider"])]
+        based = {c["providerCountry"] for c in calls if c["providerCountry"]}
         if s.country == "BR" and based - {"BR"}:
             yield Finding("TRA-1", CONFIRM, f"{s.who} foi declarado no Brasil, mas a empresa é "
-                                            f"sediada em {', '.join(country_name(x) for x in sorted(based))}. Confirme no "
-                                            "contrato onde os dados são processados.")
+                                            f"sediada em {', '.join(country_name(x) for x in sorted(based))}. Em pais vai o da empresa; "
+                                            "onde os dados são processados vai em processado_em.")
+        yield from _place(s, calls)
+
+
+def _place(s: Sharing, calls: list[dict]) -> Iterator[Finding]:
+    """Where the data is processed is in the contract; the code only shows the region it asks for."""
+    regions: dict[str, list[str]] = {}
+    for c in calls:
+        if c.get("regionCountry"):
+            regions.setdefault(c["region"], []).append(f"{c['file']}:{c['line']}")
+    if not s.processed:
+        if "processado_em" not in s.unclear and s.country != "BR":
+            hint = f" O código usa a região {', '.join(sorted(regions))}." if regions else ""
+            yield Finding("TRA-1", PENDING, f"Informe onde {s.who} processa os dados (processado_em), segundo o contrato ou a conta.{hint}")
+    else:
+        places = {c["region"]: c["regionCountry"] for c in calls if c.get("regionCountry")}
+        other = {r: p for r, p in places.items() if not _covers(s.processed, p)}
+        if other:
+            named = ", ".join(f"{r} ({country_name(p)})" for r, p in sorted(other.items()))
+            yield Finding("TRA-1", CONFIRM, f"Declarado que {s.who} processa os dados em {', '.join(country_name(p) for p in s.processed)}, mas o código "
+                                            f"usa a região {named}.", evidence=[e for r in sorted(other) for e in regions[r]][:5])
+    yield from _transfer(s)
+
+
+def _covers(declared: list[str], place: str) -> bool:
+    return place in declared or "global" in declared or place in ADEQUATE_COUNTRIES and "EU" in declared or (
+        place == "EU" and all(p in ADEQUATE_COUNTRIES for p in declared))
 
 
 def _transfer(s: Sharing) -> Iterator[Finding]:
-    if not s.mechanism and "mecanismo" in s.unclear:
+    places = s.processed or ([s.country] if s.country else [])
+    abroad = [p for p in places if p != "BR"]
+    if not places or "mecanismo" in s.unclear:
         return
-    if not s.mechanism:
-        yield Finding("TRA-1", PENDING, f"{s.who} fica fora do Brasil ({s.country}): informe o "
-                                        "mecanismo da transferência.")
-    elif s.mechanism == "pais_adequado" and s.country not in ADEQUATE_COUNTRIES:
-        yield Finding("TRA-2", CONTRADICTION, f"{s.country} não está na lista de países "
+    if s.mechanism == "sem_transferencia":
+        if abroad:
+            yield Finding("TRA-1", CONTRADICTION, f"Declarado sem transferência, mas {s.who} processa os dados fora do Brasil "
+                                                  f"({', '.join(country_name(p) for p in abroad)}).")
+    elif not s.mechanism:
+        if abroad and not s.processed:
+            yield Finding("TRA-1", PENDING, f"{s.who} fica fora do Brasil ({country_name(abroad[0])}): informe o mecanismo da transferência.")
+        elif abroad:
+            yield Finding("TRA-1", PENDING, f"{s.who} processa os dados fora do Brasil ({', '.join(country_name(p) for p in abroad)}): informe o "
+                                            "mecanismo da transferência.")
+        elif s.country not in (None, "BR"):
+            yield Finding("TRA-1", PENDING, f"{s.who} é de fora, mesmo processando no Brasil: confirme no contrato se alguém tem acesso de outro país. "
+                                            "Se tiver, informe o mecanismo; se não, use sem_transferencia.")
+    elif s.mechanism == "pais_adequado" and (wrong := [p for p in abroad if p not in ADEQUATE_COUNTRIES]):
+        yield Finding("TRA-2", CONTRADICTION, f"{', '.join(country_name(p) for p in wrong)} não está na lista de países "
                                               "reconhecidos como adequados que o veribom conhece "
                                               "(União Europeia, Islândia, Liechtenstein e Noruega).")
 

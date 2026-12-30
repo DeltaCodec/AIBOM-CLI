@@ -33,6 +33,7 @@ from .origins import (
     sets_up,
 )
 from .personal_data import _SKIP_DIRS, Category, DataFileReport, classify_column
+from .regions import may_use_project_region, place_of, project_region, written_region
 from .textfile import read_text
 from .vendor_resolver import resolve_model_id
 
@@ -347,7 +348,7 @@ class LLMCall:
     def to_dict(self) -> dict:
         return {
             "file": self.file, "line": self.line, "provider": self.provider,
-            "providerCountry": self.country, "region": self.region, "model": self.model,
+            "providerCountry": self.country, "region": self.region, "regionCountry": place_of(self.region), "model": self.model,
             "floatingAlias": self.floating_alias, "content": self.content,
             "personalFields": [
                 {"field": f.name, "category": f.category, "label": f.label,
@@ -475,6 +476,12 @@ def scan_llm_apis(
     _connect(calls, modules)
     _name_unknown_providers(calls, modules)
     _same_project(calls, py_texts | js_texts)
+    texts = {f: t for f, t in (py_texts | js_texts).items() if not TEST_FILE.search(f)}
+    everywhere = {p: project_region(p, texts) for p in {c.provider for c in calls}}
+    for c in calls:
+        text = texts.get(c.file, "")
+        c.region = c.region or written_region(c.provider, c.model, text) or (
+            everywhere[c.provider] if may_use_project_region(c.provider, text) else None)
     return sorted(calls, key=lambda c: (c.file, c.line))
 
 

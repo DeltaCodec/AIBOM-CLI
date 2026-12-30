@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from aibom.compliance.lgpd.catalog import country_name
 from aibom.compliance.verdict import evaluate
 from aibom.messages import lgpd_text, page, verdict_text
 from aibom.report import describe, gaps, text
@@ -124,6 +125,7 @@ def _flows(bom: dict, project: Path | None) -> tuple[list[dict], list[dict]]:
             file, line = (file, int(line)) if file and line.isdigit() else (where[0], None)
             here = [w for w in where if w == file or w.startswith(file + ":")]
             flows.append({"provider": i, "file": file, "line": line, "at": here, "models": [c["model"] for c in mine if c.get("model")][:1],
+                          "regions": [[c["region"], *_place(c.get("regionCountry"))] for c in mine if c.get("region")][:1],
                           "state": "fixed" if fixed else "unknown", "kinds": [] if fixed else ["unknown"], "fields": [], "sensitive": False,
                           "from": [], "name": _flow_name(mine[0]) if mine else ["Uso no projeto", "Use in the project"]})
     order = {"personal": 0, "proven": 0, "likely": 1, "unlinked": 2, "unknown": 3, "fixed": 4}
@@ -146,15 +148,25 @@ def _sent(c: dict, provider: int) -> dict:
         state = "likely" if c.get("guessed") else state
     return {
         "provider": provider, "file": c["file"], "line": c["line"], "at": [f"{c['file']}:{c['line']}"], "models": [c["model"]] if c.get("model") else [],
-        "state": state, "kinds": list(dict.fromkeys(o["kind"] for o in origins)), "name": _flow_name(c),
+        "regions": [[c["region"], *_place(c.get("regionCountry"))]] if c.get("region") else [], "state": state, "kinds": list(dict.fromkeys(o["kind"] for o in origins)), "name": _flow_name(c),
         "fields": [[f["field"], *_DATA.get(f["category"], (f["label"], f["label"]))] for f in c["personalFields"]] if personal else [],
         "sensitive": personal and any(f["sensitive"] for f in c["personalFields"]), "from": list(dict.fromkeys(o["where"] for o in origins)),
     }
 
 
+_ENGLISH = {"IE": "Ireland", "DE": "Germany", "NL": "Netherlands", "BE": "Belgium", "IT": "Italy", "ES": "Spain", "SE": "Sweden", "FI": "Finland",
+            "PL": "Poland", "CH": "Switzerland", "JP": "Japan", "KR": "South Korea", "SG": "Singapore", "IN": "India", "AU": "Australia", "CL": "Chile", "MX": "Mexico"}
+
+
+def _place(code: str | None) -> tuple[str, str]:
+    if code == "global":
+        return "vários países", "several countries"
+    return ("União Europeia", "European Union") if code == "EU" else _COUNTRY.get(code or "", (country_name(code or ""), _ENGLISH.get(code or "", code or "")))
+
+
 def _merge(kept: dict, other: dict) -> None:
     """Calls of the same file to the same company are one path."""
-    for key in ("at", "models", "kinds", "fields", "from"):
+    for key in ("at", "models", "regions", "kinds", "fields", "from"):
         kept[key] += [x for x in other[key] if x not in kept[key]]
     kept["sensitive"] |= other["sensitive"]
     if other["state"] == "personal":

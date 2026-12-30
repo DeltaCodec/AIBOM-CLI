@@ -34,6 +34,7 @@ _MECHANISMS = {
     "clausulas_especificas": r"clausulas_(?:contratuais_)?especificas",
     "pais_adequado": r"(?:pais|nivel)_(?:considerado_|reconhecido_como_)?adequado|(?:decisao_de_)?adequacao",
     "normas_corporativas": r"normas_corporativas(?:_globais)?",
+    "sem_transferencia": r"(?:sem|nao_ha)_transferencia(?:_internacional)?",
     "consentimento_especifico": r"consentimento_especifico(?:_do_titular)?",
 }
 _ROLES = {"controlador": r"controlador[a]?(?:_(?:de|dos)_dados)?", "operador": r"operador[a]?(?:_(?:de|dos)_dados)?"}
@@ -91,6 +92,13 @@ _COUNTRIES = {name: code for code, names in {
 def country_code(value: Any) -> Optional[str]:
     text = str(value).strip()
     return _COUNTRIES.get(normalize(text)) or (text.upper() if re.fullmatch(r"[A-Za-z]{2}", text) else None)
+
+
+def a_place(value: Any) -> Optional[str]:
+    """A country, or "global" for a service that may process the data anywhere."""
+    if normalize(value) in {"global", "mundial", "varios_paises", "qualquer_pais", "mundo_todo", "worldwide", "exterior"}:
+        return "global"
+    return country_code(value)
 
 
 def a_day(value: Any) -> Optional[date]:

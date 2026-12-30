@@ -7,7 +7,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from .catalog import _COMMON, BASES, CATEGORIES, MECHANISMS
-from .wording import a_day, country_code, meaning, yes_or_no
+from .wording import a_day, a_place, country_code, meaning, yes_or_no
 
 _SECTION_KEYS = {"papel", "pequeno_porte", "encarregado", "canal_titular", "tratamentos",
                  "apis_sem_dados_pessoais", "nao_pessoais"}
@@ -24,6 +24,7 @@ class Sharing:
     who: str
     country: Optional[str] = None
     mechanism: Optional[str] = None
+    processed: list[str] = field(default_factory=list)  # countries where the data is processed, or "global"
     where: list[str] = field(default_factory=list)      # files whose AI is this one, when the code does not name it
     unclear: set[str] = field(default_factory=set)
 
@@ -136,7 +137,7 @@ def _treatment(item: Any, number: int, problems: list[str]) -> Treatment:
         if not isinstance(entry, dict) or not _text(entry.get("quem")):
             problems.append(f"{label}: compartilhado_com precisa dizer quem recebe os dados")
             continue
-        entry = r.mapping(entry, {"quem", "pais", "mecanismo", "onde"})
+        entry = r.mapping(entry, {"quem", "pais", "processado_em", "mecanismo", "onde"})
         unclear: set[str] = set()
         country = entry.get("pais")
         if country is False:
@@ -145,9 +146,18 @@ def _treatment(item: Any, number: int, problems: list[str]) -> Treatment:
         if written and not country:
             problems.append(f"{label}: use o país com duas letras, como BR ou US")
             unclear.add("pais")
+        processed = []
+        for place in _as_list("NO" if entry.get("processado_em") is False else entry.get("processado_em")):
+            if _text(place):
+                code = a_place(_text(place))
+                if code:
+                    processed.append(code)
+                else:
+                    problems.append(f"{label}: em processado_em use países, como BR ou US, ou global")
+                    unclear.add("processado_em")
         r.unclear.discard("mecanismo")
         mechanism = r.choice(entry, "mecanismo", MECHANISMS)
-        t.sharing.append(Sharing(_text(entry["quem"]), country, mechanism, [_text(f) for f in _as_list(entry.get("onde")) if _text(f)],
+        t.sharing.append(Sharing(_text(entry["quem"]), country, mechanism, processed, [_text(f) for f in _as_list(entry.get("onde")) if _text(f)],
                                  unclear | (r.unclear & {"mecanismo"})))
     return t
 

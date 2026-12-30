@@ -23,6 +23,8 @@ def draft_section(bom: dict, sdk_uses: list | None = None) -> str:
         f"  # base_legal: {', '.join(sorted(BASES_ART_7))}",
         f"  # base_legal_sensiveis: {', '.join(sorted(BASES_ART_11))}",
         f"  # mecanismo: {', '.join(sorted(MECHANISMS))}",
+        "  # pais é o da empresa. processado_em é onde os dados são processados: está no contrato ou na conta,",
+        "  # e pode ser um país, uma lista ou global.",
         "  tratamentos:",
     ]
     providers: dict[str, str] = {}
@@ -63,10 +65,12 @@ def draft_section(bom: dict, sdk_uses: list | None = None) -> str:
         if providers or unnamed:
             lines.append("      compartilhado_com:    # apague quem não recebe estes dados")
             for name, country in sorted(providers.items()):
-                lines.append(f"        - {{quem: {q(name)}, pais: {q(country)}, mecanismo: }}")
+                where = sorted({c["region"] for c in bom.get("llmApiCalls", []) if c["provider"] == name and c.get("region")})
+                lines.append(f"        - {{quem: {q(name)}, pais: {q(country)}, processado_em: \"\", mecanismo: }}"
+                             + (f"   # o código usa a região {', '.join(where)}" if where else ""))
             if unnamed:
                 lines += ["        # uma IA que o veribom não identificou: diga qual é",
-                          f"        - {{quem: \"\", pais: \"\", mecanismo: , onde: {q(unnamed, ensure_ascii=False)}}}"]
+                          f"        - {{quem: \"\", pais: \"\", processado_em: \"\", mecanismo: , onde: {q(unnamed, ensure_ascii=False)}}}"]
     if providers:
         lines += ["  # Provedores que não recebem dado pessoal nenhum, com o motivo:",
                   "  apis_sem_dados_pessoais: []   # - {quem: OpenAI, motivo: \"...\"}"]

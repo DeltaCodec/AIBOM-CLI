@@ -209,7 +209,9 @@ From then on, `veribom scan` compares the answers with the code and reports, in 
 | Pendente | No legal basis given | `NEEDS ATTENTION` |
 
 Answers can be written naturally: `Execução de contrato`, `31/12/2028`, `EUA`, `ChatGPT`. What is not understood is asked
-again, never guessed. When the code does not say which AI it calls, tell it with the file: `onde: src/llm/client.ts`.
+again, never guessed. `pais` is the country of the company, and
+`processado_em` where the data is processed, according to the contract: the code shows at most the region it asks for.
+When the code does not say which AI it calls, tell it with the file: `onde: src/llm/client.ts`.
 
 Declared files and calls no longer count as findings on their own. Fields flagged by mistake can
 be listed under `nao_pessoais`, with a reason that is kept in the BOM.

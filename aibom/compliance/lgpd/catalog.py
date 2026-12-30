@@ -53,6 +53,7 @@ MECHANISMS = frozenset({
     "selos_certificados", "cooperacao_juridica", "protecao_vida", "autorizacao_anpd",
     "acordo_cooperacao", "politica_publica", "consentimento_especifico", "obrigacao_legal",
     "contrato", "exercicio_direitos",
+    "sem_transferencia",         # not a mechanism: the data stays in Brazil and nobody abroad has access to it
 })
 
 # Resolução CD/ANPD 32/2026: European Union, Iceland, Liechtenstein and Norway
@@ -62,7 +63,10 @@ ADEQUATE_COUNTRIES = frozenset({
     "EU", "UE",
 })
 
-_COUNTRY_NAMES = {"US": "Estados Unidos", "CN": "China", "FR": "França", "CA": "Canadá", "GB": "Reino Unido", "BR": "Brasil"}
+_COUNTRY_NAMES = {"US": "Estados Unidos", "CN": "China", "FR": "França", "CA": "Canadá", "GB": "Reino Unido", "BR": "Brasil", "IE": "Irlanda", "DE": "Alemanha",
+                  "NL": "Países Baixos", "BE": "Bélgica", "IT": "Itália", "ES": "Espanha", "SE": "Suécia", "FI": "Finlândia", "PL": "Polônia",
+                  "CH": "Suíça", "JP": "Japão", "KR": "Coreia do Sul", "SG": "Singapura", "IN": "Índia", "AU": "Austrália", "CL": "Chile", "MX": "México",
+                  "EU": "União Europeia", "global": "qualquer país"}
 
 
 def country_name(code: str) -> str:

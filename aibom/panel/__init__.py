@@ -118,7 +118,8 @@ def _flows(bom: dict, project: Path | None) -> tuple[list[dict], list[dict]]:
                     _merge(same, f)
         flows += merged.values()
         if not merged:
-            where = [f"{c['file']}:{c['line']}" for c in mine] or [w for e in services if e["provider"] == n for w in e.get("detectedIn", [])]
+            where = [f"{c['file']}:{c['line']}" for c in mine] + [w for e in services if e["provider"] == n for w in e.get("detectedIn", [])]
+            where = sorted(dict.fromkeys(where), key=lambda w: bool(_INTERNAL.search(w)))       # the product before its scripts
             if not where:
                 continue
             fixed = bool(mine) and all(c["content"] == "fixed" for c in mine)

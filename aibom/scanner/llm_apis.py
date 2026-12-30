@@ -14,7 +14,7 @@ import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 from urllib.parse import urlparse
 
 from .files_sent import reached_by_files, read_by_an_own_model
@@ -155,6 +155,7 @@ _SEND_METHODS = {
     "text_generation", "feature_extraction",
 }
 # Recognisable even when the client comes from somewhere we cannot follow
+_OPENAI_CLIENTS = {"OpenAI", "AsyncOpenAI", "AzureOpenAI", "AsyncAzureOpenAI"}
 _KNOWN_CHAINS = {
     "messages.create": "Anthropic", "messages.stream": "Anthropic", "messages.parse": "Anthropic",
     "chat.completions.create": "OpenAI", "chat.completions.parse": "OpenAI",
@@ -478,6 +479,11 @@ def scan_llm_apis(
         if not found and module.sdk() and not any(path == module.path for path, _ in wrappers):
             unseen.append(module.path)
             sdk_uses += module.sdk_providers()
+    if any(c.provider == UNKNOWN for c in calls):
+        for module in modules:
+            built = {c.provider for scope, made in module.scopes for call in made if (c := module._constructor(call, scope))} - {LOCAL, UNKNOWN, _BY_NAME}
+            if len(built) > 1 and not TEST_FILE.search(module.path):
+                sdk_uses += [SdkUse(module.path, p, "client") for p in sorted(built)]
     if unseen:
         shown = ", ".join(unseen[:3]) + (", ..." if len(unseen) > 3 else "")
         issues.append(f"{len(unseen)} Python file(s) import an LLM client, but no call to it was "
@@ -736,6 +742,7 @@ class _Scope:
 class _Module:
     def __init__(self, path: str, tree: ast.Module, data_files: list[DataFileReport]):
         self.path, self.tree = path, tree
+        self.text = "\n".join(n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str))   # what is written in it
         self.openai_address: Optional[str] = None
         self.data_files = data_files
         self.imports: dict[str, str] = {}
@@ -779,6 +786,7 @@ class _Module:
             numbers = {id(c) for n in inside if isinstance(n, ast.Call) and getattr(n.func, "id", "") in {"int", "float"}
                        for c in ast.walk(n) if c is not n}
             self.looped |= {id(n) for n in inside if isinstance(n, ast.Call)} - numbers
+        self.has_window = any(v.split(".")[0] in {"tkinter", "customtkinter", "PyQt5", "PyQt6", "PySide2", "PySide6"} for v in self.imports.values())
         self.has_ui = any(isinstance(c.func, ast.Attribute) and c.func.attr in UI_INPUTS
                           for _, calls in self.scopes for c in calls)
 
@@ -1177,7 +1185,10 @@ class _Module:
         """Who answers the OpenAI library in this file: its address can be of another company, or come from a setting."""
         if self.openai_address is None:
             built = {c.provider for scope, calls in self.scopes for call in calls
-                     if _last_name(call.func) in {"OpenAI", "AsyncOpenAI"} and (c := self._constructor(call, scope))}
+                     if _last_name(call.func) in _OPENAI_CLIENTS and (c := self._constructor(call, scope))}
+            if not built:                      # the client was made in another file, and came as an argument
+                built = {c.provider for m in self.modules.values() if not TEST_FILE.search(m.path) for scope, calls in m.scopes for call in calls
+                         if _last_name(call.func) in _OPENAI_CLIENTS and (c := m._constructor(call, scope))}
             self.openai_address = built.pop() if len(built) == 1 else UNKNOWN if built else "OpenAI"
         return self.openai_address
 
@@ -1266,6 +1277,9 @@ class _Module:
         if isinstance(call.func, ast.Attribute) and call.func.attr == "get" and isinstance(call.func.value, ast.Call) and (
                 _last_name(call.func.value) in {"messages", "threads"}):
             return "message"             # service.users().messages().get(): Gmail
+        if self.has_window and isinstance(call.func, ast.Attribute) and (
+                call.func.attr == "toPlainText" or call.func.attr == "get" and _BOX.search(_last_name(call.func.value))):
+            return "typed"                 # entry.get() of tkinter
         return call_origin(name, _last_name(call.func), self.has_ui, _full_chain(call.func),
                            " ".join(ast.unparse(a) for a in call.args[:2]) if _last_name(call.func).startswith((
                                "transcri", "get_transcri")) else "")
@@ -1375,13 +1389,22 @@ class _Module:
         """Record *name* if it names personal data. is_key: a string key, as in row["cpf"],
         which is read like a column; variable and attribute names need more care."""
         category = personal_name(name, is_key)
-        if category is None:
+        if category is None or name.lower() in {"email", "e_mail", "mail"} and ABOUT_AN_EMAIL.search(self.text):
             return False
         key = (name, source)
         flow.fields.setdefault(key, SentField(
             name, category.id, category.label, category.sensitive, source,
             f"{self.path}:{node.lineno}"))
         return True
+
+    def _behind(self, nodes: Iterable[ast.AST], scope: _Scope, flow: _Flow, seen: set[int]) -> None:
+        """Where a value with a telling name came from: "symptoms" is health data, and it is also what somebody typed."""
+        inner = _Flow()
+        for node in nodes:
+            self._trace(node, scope, inner, seen)
+        for kind, origin in inner.origins.items():
+            flow.origins.setdefault(kind, origin)
+        flow.params |= inner.params
 
     def _trace(self, node: ast.AST, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
         if id(node) in seen:
@@ -1406,6 +1429,14 @@ class _Module:
             if self._names_code(node.id, scope):
                 return
             if self._add(flow, node, node.id):
+                values, owner = scope.lookup(node.id)
+                if owner is not None and node.id in owner.params:
+                    kind = self._handler_kind(owner, node.id)
+                    if kind:
+                        self._origin(flow, node, kind)
+                    elif owner is scope:
+                        flow.params.add(node.id)
+                self._behind(values if owner else (), owner or scope, flow, seen)
                 return
             if node.id in {"websocket", "ws"}:           # async for message in websocket
                 self._origin(flow, node, "message")
@@ -1434,6 +1465,7 @@ class _Module:
                 flow.undetermined = True
                 return
             if self._add(flow, node, node.attr):
+                self._behind([node.value], scope, flow, seen)
                 return
             chain = _full_chain(node).split(".")
             if node.attr in HTTP_PARTS and chain[-2:-1] and chain[-2] in {"request", "req"}:
@@ -1477,6 +1509,8 @@ class _Module:
                     # state["raw_resumes"][-1]["content"]: the outer keys may still tell
                     flow.undetermined = True
                     self._trace(node.value, scope, flow, seen)
+                else:
+                    self._behind([node.value], scope, flow, seen)
                 return
             self._trace(node.value, scope, flow, seen)
             return
@@ -1506,9 +1540,14 @@ class _Module:
     def _trace_call(self, node: ast.Call, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
         name = self._dotted(node.func) or getattr(node.func, "attr", "")
         method = name.rpartition(".")[2]
+        if name in {"int", "float", "bool"} and node.args and isinstance(node.args[0], ast.Call) and TERMINAL.search(
+                self._dotted(node.args[0].func)):
+            return                             # int(input("how many? "))
         kind = self._received(node)
         if kind == "voice" and self.about_videos:
             kind = None
+        if not kind and TERMINAL.search(name) and not self.from_github and node.args and not _OPTION.search(self._written(node.args[0], scope)):
+            kind = "typed"                     # asked once, and it does go to the AI
         if kind:
             self._origin(flow, node, kind)
             return
@@ -1526,6 +1565,8 @@ class _Module:
             key = next((a.value for a in node.args
                         if isinstance(a, ast.Constant) and isinstance(a.value, str)), None)
             if key and self._add(flow, node, key, is_key=True):
+                if isinstance(node.func, ast.Attribute):
+                    self._behind([node.func.value], scope, flow, seen)
                 return
         if method in _READERS:
             path = self._text(node.args[0], scope) if node.args else None
@@ -1598,7 +1639,13 @@ class _Module:
         for scope, calls in self.scopes:
             for call in calls:
                 if isinstance(call.func, ast.Attribute) and call.func.attr in _CHAIN_METHODS and call.args:
-                    found = self._flow(call.args[:1], scope).origins | found
+                    flow = self._flow(call.args[:1], scope)
+                    found = flow.origins | found
+                    for position, param in enumerate(scope.call_params if flow.params else ()):
+                        for other, others in self.scopes if param in flow.params else ():
+                            for c in others:
+                                if _last_name(c.func) == getattr(scope.node, "name", None) and len(c.args) > position:
+                                    found = self._flow([c.args[position]], other).origins | found
             if "state" in scope.params:          # a node: what it returns is read by the others
                 for kind, o in self._flow(scope.returns, scope).origins.items():
                     found.setdefault(kind, Origin(kind, o.where, False))
@@ -1627,6 +1674,13 @@ _CODE_THINGS = {"func", "function", "fn", "method", "class", "module", "package"
                 "table", "column", "product", "brand", "event", "tag", "test", "symbol", "param", "tool"}
 
 
+_MESSAGE_PARTS = {"text", "body", "content", "contents", "thread", "message", "draft", "reply", "subject", "html", "texto", "corpo", "conteudo",
+                  "assunto", "response", "context", "history", "chain"}
+# "Write a reply to the following email": the variable holds the message
+ABOUT_AN_EMAIL = re.compile(r"(?i)\b(?:repl(?:y|ies)|respon\w+|summar\w+|rewrit\w+|classif\w+|analy[sz]\w+|resum\w+|triage)\b[^\n]{0,60}\b(?:following |this |the |este |o )?e-?mails?\b"
+                            r"|\b(?:following|incoming|received|original) e-?mail\b")
+
+
 def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
     """Category of the personal data that a name in code stands for, or None."""
     words = [w.lower() for w in re.split(r"[_\-\s.]+|(?<=[a-z])(?=[A-Z])", name) if w]
@@ -1639,6 +1693,10 @@ def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
     if not is_key and (words in (["health"], ["username"]) or set(words) & {"repo", "repository", "branch", "commit"}
                        or "dna" in words and len(words) > 1 and not set(words) & {"sample", "patient", "person", "user", "human"}):
         return None              # the health of a server, the full name of a repository
+    if set(words) & {"email", "mail"} and set(words) & _MESSAGE_PARTS:
+        return None              # email_text: what the message says, not where it goes
+    if words in (["display", "name"], ["agent", "name"]):
+        return None              # in a sheet they name a person; in code, a label and an AI agent
     if words[-1] == "name" and set(words) & _CODE_THINGS:
         return None              # func_name
     if words[0] in {"max", "min", "num", "total", "count"}:
@@ -1701,9 +1759,18 @@ def _attribute_chain(node: ast.AST) -> str:
     return "." + ".".join(reversed(parts))
 
 
+# input("Path of the video: "): an option of the program
+_OPTION = re.compile(r"(?i)\bpath\b|\bfile\w*|folder|director|\burl\b|\blink\b|api.?key|password|token|\by/n\b|\(y|yes/no|press |choice|choose|select|option|model|number|\bport\b|"
+                     r"arquivo|pasta|escolha|op[cç][aã]o|s/n|\bdate\b|\bdata\b|\byear\b|\bhow many\b|quant[oa]s")
+_BOX = re.compile(r"(?i)(?:entry|text|text_?box|text_?area|input|box|field|prompt|message)\d?$")
+
+
 def _outside(clients: Iterator[Optional[_Client]]) -> Optional[_Client]:
     """Of the clients a value may be, one that sends data out, if any: a local model must not hide it."""
     known = [c for c in clients if c]
+    named = {c.provider for c in known} - {LOCAL, UNKNOWN, _BY_NAME}
+    if len(named) > 1:                 # chosen by a setting: naming the first one would be a guess
+        return _Client(UNKNOWN, None, None)
     return next((c for c in known if c.provider != LOCAL), known[0] if known else None)
 
 

@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The LGPD rules compare the declaration with what the code sends to each AI: kinds of data that nobody declared, free text sent to a company declared as receiving none, and health projects
+- The sentence at the top says more: files that reach the AI by a search index, what is typed next to the personal data in it, and the companies to choose from when a setting decides
 - AI in n8n workflows, in the agents library of OpenAI, and in older OpenAI clients for JavaScript
 - SQL files that fill tables are read, each table on its own; surveys with questions for a header are read too
 - When the code chooses no region, what each AI company publishes about where it processes the data, with the official page and the day it was read

@@ -18,6 +18,7 @@ from .llm_apis import (
     _COUNTRY,
     _ENDPOINT,
     _JS_PACKAGES,
+    ABOUT_AN_EMAIL,
     LOCAL,
     UNKNOWN,
     LLMCall,
@@ -57,6 +58,9 @@ _CHAIN = {"invoke", "stream", "call", "predict", "batch", "run", "streamEvents",
 _MODEL_LIKE = re.compile(r"(?i)(?:llm|model|chain|agent|executor|runnable|chat|assistant|embeddings?|openai|genai|gemini|"
                          r"claude|gpt|graph|workflow|conversation|replicate|ollama|vector_?store)$")
 _HTTP = {"fetch", "axios", "got", "ky", "request", "$fetch", "ofetch", "superagent", "fetchWithTimeout", "fetchWithRetry"}
+_COMPANY_WORDS = {"openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google", "groq": "Groq", "mistral": "Mistral AI", "deepseek": "DeepSeek",
+                  "openrouter": "OpenRouter", "cohere": "Cohere", "elevenlabs": "ElevenLabs", "deepgram": "Deepgram", "perplexity": "Perplexity"}
+_COMPANY_WORD = re.compile(rf"(?i)(?<![a-z])(?:{'|'.join(_COMPANY_WORDS)})(?=_?(?:api|url|base|config|endpoint|host))")
 _NOT_CONTENT = {
     "model", "temperature", "max_tokens", "maxTokens", "max_completion_tokens", "maxOutputTokens", "top_p", "topP",
     "stream", "headers", "method", "signal", "tools", "tool_choice", "toolChoice", "response_format", "schema",
@@ -353,6 +357,10 @@ class _File:
         self._bind(target, value, scope)
 
     def _bind(self, target: Node, value: Node, scope: _Function) -> None:
+        loaded = re.match(r"""\(?(?:await\s+)?(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)\)?(?:\.default)?$""", _text(value)[:200])
+        if loaded and target.type == "identifier":              # OpenAI = require("openai").default
+            self.imports[_text(target)] = (loaded[1], "default")
+            return
         if target.type == "member_expression":
             chain = _chain(target)
             if chain.startswith("this."):
@@ -511,9 +519,11 @@ class _Project:
             return " ".join(self.written(v, fn, depth + 1) for v, _ in fn.file.top.values.get(_chain(node), [])[:4])
         if node.type == "member_expression":                # ENDPOINTS.openai
             owner = fn.lookup(_text(node.child_by_field_name("object")))
-            key = _text(node.child_by_field_name("property"))
+            key, name = _text(node.child_by_field_name("property")), _text(node.child_by_field_name("object"))
+            if owner is None and name in fn.file.imports and (home := self.module(fn.file, fn.file.imports[name][0])):
+                owner, name = home.top, fn.file.imports[name][1]
             return " ".join(self.written(p.child_by_field_name("value"), owner, depth + 1)
-                            for v, _ in (owner.values.get(_text(node.child_by_field_name("object")), []) if owner else [])
+                            for v, _ in (owner.values.get(name, []) if owner else [])
                             for p in v.named_children if v.type == "object" and p.type == "pair"
                             and _text(p.child_by_field_name("key")).strip("'\"") == key)
         if node.type in ("binary_expression", "ternary_expression", "parenthesized_expression", "new_expression",
@@ -558,8 +568,9 @@ class _Project:
             if given[0].type == "object":                  # axios({ url, data })
                 url = " ".join(self.written(p.child_by_field_name("value"), fn) for p in given[0].named_children
                                if p.type == "pair" and _text(p.child_by_field_name("key")) in ("url", "baseURL"))
-            provider = next((p for part in url.split() if (p := _known_host(part))), None) or (
-                LOCAL if re.search(r"//(?:localhost|127\.0\.0\.1|0\.0\.0\.0)", url) else None)
+            if "//" not in url and not url.strip().startswith("/") and (word := _COMPANY_WORD.search(_text(given[0])[:80])):
+                return _Client(_COMPANY_WORDS[word[0].lower()], model), given[1:] or given        # fetch(GEMINI_CONFIG.getUrl("chat"), {...})
+            provider = next((p for part in url.split() if (p := _known_host(part))), None) or (                LOCAL if re.search(r"//(?:localhost|127\.0\.0\.1|0\.0\.0\.0)", url) else None)
             if provider and not re.search(r"/models/?$|/key$|\.html|/docs", url):
                 return _Client(provider, model), given if given[0].type == "object" else given[1:]
             sent = given if given[0].type == "object" else given[1:]
@@ -605,7 +616,7 @@ class _Project:
             return None
         root = name.partition(".")[0]
         if name.startswith("this."):
-            values = [(v, fn) for v, _ in fn.file.top.values.get(name, [])]
+            values = [(v, fn) for v, _ in fn.file.top.values.get(name, []) or fn.file.top.values.get(".".join(name.split(".")[:2]), [])]
         else:
             owner = fn.lookup(root)
             values = [(v, owner) for v, _ in owner.values.get(root, [])] if owner else []
@@ -776,20 +787,36 @@ class _Project:
             out.undetermined = True          # who wrote a commit, not the users of the system
             return False
         category = personal_name(name, is_key)
-        if category is None:
+        if category is None or name.lower() in ("email", "e_mail", "mail") and ABOUT_AN_EMAIL.search(fn.file.text):
             return False
         out.fields.setdefault(name, SentField(name, category.id, category.label, category.sensitive, "",
                                               f"{fn.file.path}:{node.start_point[0] + 1}"))
         return True
+
+    def _behind(self, out: _Value, node: Optional[Node], fn: _Function, key: str, with_params: bool) -> None:
+        """Where a value with a telling name came from: "symptoms" is health data, and it is also what somebody typed."""
+        inner = self.trace(node, fn, key)
+        for kind, origin in inner.origins.items():
+            out.origins.setdefault(kind, origin)
+        if with_params:
+            out.params |= inner.params
 
     def _trace_name(self, node: Node, fn: _Function, key: str) -> _Value:
         out, name = _Value(), _text(node)
         built = any(v.type in ("template_string", "string", "binary_expression") for v, _ in fn.values.get(name, []))
         if not built and named_origin(name, _text(fn.node)[:20_000]):
             out.named["typed"] = Origin("typed", f"{fn.file.path}:{node.start_point[0] + 1}", False)
-        if self._field(out, node, name, fn):
-            return out
         owner = fn.lookup(name)
+        if self._field(out, node, name, fn):
+            if owner is not None and name in owner.params:
+                position, taken = owner.params[name]
+                if owner.param_kind.get(position):
+                    self._origin(out, node, owner.param_kind[position], owner, taken or key)
+                elif owner is fn:
+                    out.params.add((position, taken))
+            for value, taken in (owner.values.get(name, [])[:6] if owner is not None else ()):
+                self._behind(out, value, owner, taken, owner is fn)
+            return out
         if owner is None:
             if name in fn.file.imports:
                 module, original = fn.file.imports[name]
@@ -848,6 +875,7 @@ class _Project:
         if name != "history" and named_origin(name, _text(fn.node)[:20_000]):
             out.named["typed"] = Origin("typed", f"{fn.file.path}:{node.start_point[0] + 1}", False)
         if self._field(out, node, name, fn):
+            self._behind(out, node.child_by_field_name("object"), fn, name, True)
             return out
         chain = _chain(node)
         kind = received(chain, fn.file)

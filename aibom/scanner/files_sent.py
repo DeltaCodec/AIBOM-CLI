@@ -12,7 +12,7 @@ _UPLOAD = re.compile(
     r"UploadFile\b|\.file_uploader\(|\.camera_input\(|request\.files\b|\breq\.files?\b|\bmulter\(|useDropzone|gr\.(?:File|UploadButton|Image)\(|AskFileMessage|"
     r"\b(?:message|msg)\.(?:photo|document)\b|instanceof File\b|type=[\"']file[\"']|\.files\b.{0,20}\.arrayBuffer")
 _CUT = re.compile(r"TextSplitter|SentenceSplitter|VectorStoreIndex|SimpleDirectoryReader|(?:from|add)_documents\(|(?:from|add)Documents\(|"
-                  r"\bfrom_texts\(|\badd_texts\(|(?:chunk|split)_?(?:text|document|pages?)s?\(|(?:chunk|split)(?:Text|Document)s?\(", re.I)
+                  r"\bcreate_?chunks\(|\bmake_?chunks\(|\bfrom_texts\(|\badd_texts\(|(?:chunk|split)_?(?:text|document|pages?)s?\(|(?:chunk|split)(?:Text|Document)s?\(", re.I)
 _SEARCH = re.compile(r"similarity_?search|as_?retriever|\.query\(|query_points|\bretriev|\btop_?k\b|match_documents|\.knn_search\(|\.search\(", re.I)
 _EMBED = re.compile(r"embed", re.I)
 # A picture, a page or a recording put in the request to a model

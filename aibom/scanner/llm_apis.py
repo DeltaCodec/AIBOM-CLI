@@ -498,9 +498,9 @@ def scan_llm_apis(
 def _files(calls: list[LLMCall], texts: dict[str, str]) -> None:
     """Add the files that reach an AI by a search index or inside a picture, and drop those that a local model reads."""
     for c in calls:
-        likely = [o for o in c.origins if o.kind == "file" and not o.proven and read_by_an_own_model(texts, o.where)]
-        if likely:
-            c.origins = [o for o in c.origins if o not in likely]
+        local = [o for o in c.origins if o.kind == "file" and read_by_an_own_model(texts, o.where)]
+        if local:
+            c.origins = [o for o in c.origins if o not in local]
             if not c.origins and c.content == "user_content":
                 c.content = "undetermined"
     outside = [c for c in calls if c.provider != LOCAL and not TEST_FILE.search(c.file)]

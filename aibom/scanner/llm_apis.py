@@ -23,6 +23,7 @@ from .origins import (
     HTTP_PARTS,
     REGISTERS_HANDLER,
     TERMINAL,
+    TEST_FILE,
     UI_INPUTS,
     call_origin,
     handler_param,
@@ -179,6 +180,8 @@ _AGENT_MODELS = {
     "LiteLLMModel": UNKNOWN, "LiteLLM": UNKNOWN, "HfApiModel": "Hugging Face", "InferenceClientModel": "Hugging Face",
     "TransformersModel": LOCAL, "OpenAI": "OpenAI", "Anthropic": "Anthropic", "LLM": UNKNOWN,
 }
+_ENDPOINT = re.compile(r"/chat/completions|/v1/messages|/v1/completions|/v1/embeddings|:(?:stream)?[gG]enerateContent|"
+                       r"/audio/transcriptions|/api/generate$|/v1/responses")
 _BY_NAME = ""        # a model known only by the name of its variable
 _FRAMEWORKS = {"langchain", "langchain_core", "langchain_community", "langgraph", "llama_index", "agno", "crewai",
                "smolagents", "pydantic_ai", "langchain_openai", "langchain_groq", "langchain_google_genai"}
@@ -278,7 +281,7 @@ _VERBS = {
     "obter", "extrair", "formatar", "gerar", "criar", "salvar",
 }
 _WHOLE_NAMES = {"username", "fullname", "firstname", "lastname", "surname", "sobrenome", "apelido"}
-_NOT_DATA_ENDINGS = {"prompt", "prompts", "template", "templates", "schema", "instructions", "tool",
+_NOT_DATA_ENDINGS = {"bot", "prompt", "prompts", "template", "templates", "schema", "instructions", "tool",
                      "tools", "agent", "parser", "model", "config", "url", "path", "file", "type",
                      "pct", "percent", "rate", "base", "limit", "count", "total", "qtd",
                      # groups and statistics, not one person
@@ -452,6 +455,8 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
     origins: dict[tuple[str, str], dict[str, Origin]] = {}
     lines: dict[str, list[tuple[int, int, tuple[str, str]]]] = {}
     for m in modules:
+        if TEST_FILE.search(m.path):
+            continue
         for scope, found in m.scopes:
             here = (m.path, scope.key)
             if scope.key:
@@ -754,6 +759,14 @@ class _Module:
                 return self._text(node.args[1], scope, depth + 1)
         return None
 
+    def _written(self, node: ast.AST, scope: _Scope, depth: int = 0) -> str:
+        """The parts of a string that are written in the code: f"{base}/chat/completions"."""
+        if isinstance(node, ast.Constant):
+            return node.value if isinstance(node.value, str) else ""
+        if isinstance(node, (ast.JoinedStr, ast.BinOp, ast.FormattedValue)) and depth < 6:
+            return "".join(self._written(c, scope, depth + 1) for c in ast.iter_child_nodes(node))
+        return self._text(node, scope) or ""
+
     def _argument(self, call: ast.Call, names: set[str], scope: _Scope) -> Optional[str]:
         for kw in call.keywords:
             if kw.arg in names:
@@ -827,6 +840,11 @@ class _Module:
             if _is_self(node):
                 found = (self._client(v, s, seen) for v, s in self.class_attrs.get(node.attr, []))
                 return _outside(found)
+            owner = self._instance_of(node.value, scope)
+            home = self._imported(owner[1]) if owner else None
+            module = home[0] if home else self if owner and owner[1] in self.classes else None
+            if module and node.attr in module.class_attrs:
+                return _outside(module._client(v, s, seen) for v, s in module.class_attrs[node.attr])
             return self._client(node.value, scope, seen)
         if isinstance(node, ast.Name):
             values, owner = scope.lookup(node.id)
@@ -862,7 +880,7 @@ class _Module:
         model = self._argument(call, {"model", "modelId", "model_id"}, scope)
 
         for full, provider in _MODULE_CALLS.items():
-            if name == full:
+            if name == full or name.endswith("." + full):
                 if full.startswith("litellm."):
                     if not model and call.args:
                         model, content = self._text(call.args[0], scope), content[1:]
@@ -886,11 +904,16 @@ class _Module:
             urls = [self._text(a, scope) for a in call.args[:2]]
             urls.append(self._argument(call, {"url"}, scope))
             provider = next((p for u in urls if u and (p := _known_host(u))), None)
+            if not provider:
+                addresses = [*call.args[:2], *(k.value for k in call.keywords if k.arg == "url")]
+                if any(_ENDPOINT.search(self._written(a, scope)) for a in addresses):
+                    provider = UNKNOWN
             if provider:
                 body = [a for a in call.args if not self._text(a, scope)]
                 body += [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
                 return _Client(provider), body
-        by_name = self.frameworks and method in _CHAIN_METHODS | {"acall", "arun", "kickoff"} and _MODEL_LIKE.search(
+        by_name = self.frameworks and method in _CHAIN_METHODS | {"acall", "arun", "kickoff", "query", "aquery", "chat", "achat",
+                                                                 "stream_chat", "astream_chat"} and _MODEL_LIKE.search(
             _last_name(call.func.value))
         if method not in _SEND_METHODS and not by_name:
             return None
@@ -986,6 +1009,9 @@ class _Module:
         if TERMINAL.search(name):
             # Once, it is an option of the program; again and again, a conversation
             return "typed" if id(call) in self.looped else None
+        if isinstance(call.func, ast.Attribute) and call.func.attr == "get" and isinstance(call.func.value, ast.Call) and (
+                _last_name(call.func.value) in {"messages", "threads"}):
+            return "message"             # service.users().messages().get(): Gmail
         return call_origin(name, _last_name(call.func), self.has_ui, _full_chain(call.func))
 
     def _handles_people(self, scope: _Scope) -> bool:
@@ -1076,6 +1102,10 @@ class _Module:
             return False
         if not is_key and (name.isupper() or set(words) & _AMBIGUOUS_IN_CODE):
             return False
+        if re.search(r"^[A-Z]+_(?:[A-Z]+_)?(?:USERNAME|USER|LOGIN|ACCOUNT)$", name):
+            return False              # JIRA_USERNAME is a setting
+        if not is_key and words == ["health"]:
+            return False              # of a server
         category = classify_column(name)
         if category is None:
             return False
@@ -1163,9 +1193,10 @@ class _Module:
             keys = [k.value for k in (index.elts if isinstance(index, (ast.List, ast.Tuple))
                                       else [index])
                     if isinstance(k, ast.Constant) and isinstance(k.value, str)]
-            if keys and keys[0] in _STATE_KEYS and _last_name(node.value) == "state":
+            if keys and _last_name(node.value) == "state":
                 flow.state = True
-                return
+                if keys[0] in _STATE_KEYS:
+                    return
             if keys:
                 if not any([self._add(flow, node, k, is_key=True) for k in keys]):
                     # state["raw_resumes"][-1]["content"]: the outer keys may still tell
@@ -1283,6 +1314,9 @@ class _Module:
             for call in calls:
                 if isinstance(call.func, ast.Attribute) and call.func.attr in _CHAIN_METHODS and call.args:
                     found = self._flow(call.args[:1], scope).origins | found
+            if "state" in scope.params:          # a node: what it returns is read by the others
+                for kind, o in self._flow(scope.returns, scope).origins.items():
+                    found.setdefault(kind, Origin(kind, o.where, False))
         return found
 
     def _names_code(self, name: str, scope: _Scope) -> bool:

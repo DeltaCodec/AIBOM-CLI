@@ -26,11 +26,14 @@ REGISTERS_HANDLER = {
     "add_message_handler", "register_message_handler", "register_next_step_handler", "add_url_rule", "add_api_route",
     "add_event_handler",
 }
+TEST_FILE = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|e2e|specs?|__mocks__|mocks|fixtures|evals?)/"
+    r"|(?:^|/)test_[^/]*$|[._-](?:test|spec|e2e)\.\w+$")
 _CALLS = {
     "typed": {"chat_input", "text_input", "text_area", "get_json", "receive_text", "receive_json"},
     "file": {"file_uploader", "camera_input", "download_as_bytearray", "download_to_drive", "download_to_memory"},
     "voice": {"audio_input", "recognize_google", "recognize_whisper", "recognize_sphinx", "receive_bytes"},
-    "message": {"AskUserMessage", "AskFileMessage", "wait_for_message"},
+    "message": {"message_from_bytes", "message_from_string", "AskUserMessage", "AskFileMessage", "wait_for_message"},
 }
 # What someone says, unless it is said in a video: YouTubeTranscriptApi.get_transcript()
 _TRANSCRIBES = re.compile(r"(?i)^(?:get_)?(?:live_)?transcri(?:be|pt)(?:_?(?:audio|speech|voice|file|audio_file))?$")

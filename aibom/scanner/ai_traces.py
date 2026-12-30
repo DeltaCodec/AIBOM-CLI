@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from .llm_apis import _JS_PACKAGES, LOCAL, UNKNOWN, SdkUse, _known_host, _provider_of_url
+from .origins import TEST_FILE
 from .personal_data import _SKIP_DIRS
 from .textfile import read_text
 
@@ -14,10 +15,6 @@ CODE = {".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte"
 _CONFIG = {".json", ".yaml", ".yml", ".toml"}
 _NOT_CONFIG = re.compile(r"(?:lock|package|tsconfig|composer)[^/]*\.(?:json|ya?ml|toml)$|locales?/|i18n/")
 _MAX_BYTES = 2 * 1024 * 1024
-TEST_FILE = re.compile(
-    r"(?:^|/)(?:tests?|__tests__|e2e|specs?|__mocks__|mocks|fixtures|evals?)/"
-    r"|(?:^|/)test_[^/]*$|[._-](?:test|spec|e2e)\.\w+$")
-
 # Libraries that run the model in the project's own process
 _IN_PROCESS = re.compile(r"\b(?:CTransformers|LlamaCpp|GPT4All|HuggingFacePipeline|llama_cpp|gpt4all|ChatOllama|OllamaLLM)\b")
 _SETTING = re.compile(r"""(?m)^\s*(?:export\s+|-\s+)?([A-Z_]\w{3,})\s*[=:]\s*['"]?(https?://[^\s'"#]+)""")

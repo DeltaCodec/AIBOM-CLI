@@ -358,12 +358,15 @@ def enrich_datasets_from_model_cards(
                 source=source,
                 gdpr_relevant=meta.get("gdpr_relevant", _is_privacy_relevant(ds_name, "gdpr")),
                 lgpd_relevant=meta.get("lgpd_relevant", _is_privacy_relevant(ds_name, "lgpd")),
-                detection_method=f"model-card:{card.model_id}",
+                detection_method=f"model-card:{card.datasets_from or card.model_id}",
                 confidence="CONFIRMED",
                 source_type=st,
                 sensitivity=meta.get("sensitivity", "PUBLIC"),
                 detected_in=["model_card"],
-                notes=f"Listed in {card.model_id} model card",
+                notes=(
+                    f"Listed in the model card of {card.datasets_from}, base of {card.model_id}"
+                    if card.datasets_from else f"Listed in {card.model_id} model card"
+                ),
                 **_dataset_kwargs(meta, st),
             ))
 
@@ -431,26 +434,17 @@ def infer_from_model_lineage(
     return inferred
 
 
-def get_provenance_gaps(models: list, datasets: list[Dataset]) -> list[str]:
-    """Return names of models that have no associated dataset entries."""
+def get_provenance_gaps(models: list, hub_cards: dict) -> list[str]:
+    """Return models whose authors declare no training data, as far as we could read.
+
+    A guess based on the model's family does not close the gap.
+    """
     gaps: list[str] = []
     for model in models:
-        source_id = (getattr(model, "source_id", "") or "").lower()
-        name = (getattr(model, "name", "") or "").lower()
-        if not source_id:
-            continue
-        # Check if any lineage/card dataset came from this model
-        has_data = any(
-            ds.detection_method and (
-                source_id in ds.detection_method or
-                any(fam in name for fam in _KNOWN_LINEAGE)
-            )
-            for ds in datasets
-            if ds.confidence in ("CONFIRMED", "INFERRED")
-        )
-        if not has_data:
-            gaps.append(getattr(model, "name", source_id) or source_id)
-
+        source_id = getattr(model, "source_id", None)
+        card = hub_cards.get(source_id)
+        if source_id and not (card and card.training_datasets):
+            gaps.append(getattr(model, "name", None) or source_id)
     return gaps
 
 

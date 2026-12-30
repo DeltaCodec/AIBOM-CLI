@@ -35,6 +35,7 @@ from aibom.scanner import (
     enrich_models,
     get_provenance_gaps,
     infer_from_model_lineage,
+    inherit_training_datasets,
     scan_code_refs,
     scan_datasets,
     scan_dependencies,
@@ -369,6 +370,7 @@ def scan(
             if hf_count:
                 progress.update(t, description=f"Fetching HuggingFace metadata for {hf_count} model(s)...")
                 hub_cards = enrich_models(models)
+                inherit_training_datasets(hub_cards)
                 audit.record("hub_enriched", count=len(hub_cards))
 
         # Enrich datasets from model card metadata (CONFIRMED) + known lineage (INFERRED)
@@ -377,7 +379,7 @@ def scan(
         datasets.extend(card_datasets)
         lineage_datasets = infer_from_model_lineage(models, hub_cards, datasets)
         datasets.extend(lineage_datasets)
-        provenance_gaps = get_provenance_gaps(models, datasets)
+        provenance_gaps = get_provenance_gaps(models, hub_cards)
         if card_datasets or lineage_datasets:
             audit.record("dataset_provenance_enriched",
                          card=len(card_datasets), lineage=len(lineage_datasets),
@@ -848,11 +850,11 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
-        _section("PROVENANCE GAPS")
+        _section("TRAINING DATA NOT DECLARED")
         for gap_model in provenance_gaps:
             console.print(
                 f"  [#e06c6c]•[/] [bold white]{gap_model}[/]  "
-                f"[dim]dataset origin unknown — manual review recommended[/]"
+                f"[dim]the author does not say what it was trained on[/]"
             )
 
     # ── Missing dependencies ──────────────────────────────────────────────────
@@ -939,6 +941,8 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
             lines.append(
                 f"[{rc}]{getattr(f, 'risk_level', 'MEDIUM')}[/]  "
                 f"[bold white]{name}[/]  [dim]·[/]  {f.reason}"
+                + ("  [dim](training data of a model you use; information only)[/]"
+                   if f.origin == "model_training" else "")
             )
 
         console.print(Panel(

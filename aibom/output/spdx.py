@@ -276,6 +276,7 @@ def generate_spdx(
                 "regulation": getattr(f, "regulation", "GDPR"),
                 "riskLevel": getattr(f, "risk_level", "MEDIUM"),
                 "requiresDPA": f.requires_dpa,
+                "origin": getattr(f, "origin", "project"),
                 "sensitive": getattr(f, "sensitive", False),
             }
             for f in gdpr_flags

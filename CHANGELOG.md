@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Training data is no longer inferred from a model's architecture or tags, nor added to what its model card declares
+- Guesses about training data no longer raise privacy flags, and what a model's author declares is informational: neither changes the verdict
+- Training data is also read from the model card of the base model
 - Public web datasets are flagged under the LGPD as they already were under the GDPR; added `brWaC`
 - `cnpj`, `brasil` and `banco` in a dataset name no longer count as personal data
 - The dashboard's LGPD table was always empty

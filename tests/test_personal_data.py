@@ -7,10 +7,12 @@ import pytest
 
 from aibom.compliance.gdpr import flag_gdpr
 from aibom.compliance.verdict import evaluate
+from aibom.scanner import hub
 from aibom.scanner.datasets import (
     _KNOWN_DATASET_META,
     Dataset,
     enrich_datasets_from_model_cards,
+    get_provenance_gaps,
     infer_from_model_lineage,
 )
 from aibom.scanner.hub import HFModelCard
@@ -167,3 +169,30 @@ def test_brazilian_web_corpus_is_flagged():
     card = HFModelCard(model_id="m", training_datasets=["brWaC"])
     found = enrich_datasets_from_model_cards([], [SimpleNamespace(source_id="m")], {"m": card})
     assert found[0].lgpd_relevant and found[0].source_type == "web_scrape"
+
+
+def test_training_data_of_a_model_does_not_affect_the_verdict(minimal_bom):
+    card = HFModelCard(model_id="m", training_datasets=["brWaC"])
+    declared = enrich_datasets_from_model_cards([], [SimpleNamespace(source_id="m")], {"m": card})
+    guessed = infer_from_model_lineage([SimpleNamespace(name="Qwen/Qwen2.5-7B")], {}, [])
+    flags = flag_gdpr(declared + guessed)
+    assert [(f.dataset_name, f.origin) for f in flags] == [("brWaC", "model_training")]
+    minimal_bom["gdprFlags"] = [{"dataset": f.dataset_name, "riskLevel": f.risk_level,
+                                 "origin": f.origin} for f in flags]
+    assert evaluate(minimal_bom).overall == "COMPLIANT"
+
+
+def test_training_data_is_inherited_from_the_base_model(monkeypatch):
+    base = HFModelCard(model_id="org/base", training_datasets=["c4"])
+    middle = HFModelCard(model_id="org/middle", base_model="org/base")
+    hub_cards = {
+        "org/chat": HFModelCard(model_id="org/chat", base_model="org/middle"),
+        "org/silent": HFModelCard(model_id="org/silent"),
+    }
+    monkeypatch.setattr(hub, "_RATE_LIMIT_DELAY", 0)
+    monkeypatch.setattr(hub, "_fetch_model_card",
+                        {"org/base": base, "org/middle": middle}.get)
+    hub.inherit_training_datasets(hub_cards)
+    assert hub_cards["org/chat"].datasets_from == "org/base"
+    models = [SimpleNamespace(name=n, source_id=n) for n in hub_cards]
+    assert get_provenance_gaps(models, hub_cards) == ["org/silent"]

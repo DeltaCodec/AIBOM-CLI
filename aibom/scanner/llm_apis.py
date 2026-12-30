@@ -170,6 +170,22 @@ _NOT_CONTENT = {
     "reasoning_effort", "betas", "logprobs", "num_retries", "encoding_format", "dimensions",
 }
 _MASKING = re.compile(r"(?i)anonimi|anonymi|pseudon|mask|mascar|redact|scrub|ofusc|obfusc|sanitiz")
+# Methods whose result holds nothing beyond the object and the arguments. The result of any
+# other call is unknown: it may come from a database, a search or the user.
+_PURE_METHODS = {
+    "format", "join", "strip", "lstrip", "rstrip", "lower", "upper", "title", "replace", "split",
+    "splitlines", "encode", "decode", "dedent", "dumps", "copy", "deepcopy", "append", "items",
+    "values", "keys", "get", "to_string", "to_json", "to_csv", "to_dict", "to_markdown", "head",
+    "tail", "sample", "iterrows", "itertuples", "from_template", "from_messages",
+}
+_PURE_FUNCTIONS = {
+    "str", "list", "dict", "tuple", "set", "repr", "sorted", "reversed", "enumerate", "zip",
+    "len", "int", "float", "bool", "range", "min", "max", "sum", "HumanMessage", "SystemMessage",
+    "AIMessage", "PromptTemplate", "ChatPromptTemplate", "StrOutputParser", "JsonOutputParser",
+}
+_CHAIN_METHODS = {"invoke", "ainvoke", "stream", "astream", "batch", "abatch", "run", "predict",
+                  "apredict"}
+_SQL_COLUMNS = re.compile(r"(?is)\bselect\s+(.*?)\s+from\b")
 _READERS = {
     "read_csv", "read_json", "read_parquet", "read_table", "read_excel", "open", "load_dataset",
     "read_text", "Path", "scan_csv", "read_ndjson",
@@ -252,6 +268,10 @@ def scan_llm_apis(
 
     # A function that forwards its argument to an LLM is itself a place where data leaves.
     # Repeat until no new wrapper is found: ask() → send() → client.messages.create()
+    functions = {k: v for m in modules for k, v in m.functions.items()}
+    for module in modules:
+        module.functions = functions
+
     wrappers: dict[tuple[str, str], _Wrapper] = {}
     for _ in range(_MAX_ROUNDS):
         before = len(wrappers)
@@ -330,13 +350,25 @@ class _Flow:
 class _Scope:
     """Names assigned in a function (or at module level), whatever the order."""
 
-    def __init__(self, node: ast.AST, parent: Optional[_Scope], class_attrs: dict):
-        self.node, self.parent, self.class_attrs = node, parent, class_attrs
+    def __init__(self, node: ast.AST, parent: Optional[_Scope], class_name: str = ""):
+        self.node, self.parent, self.class_name = node, parent, class_name
+        self.returns: list[ast.AST] = []
         self.values: dict[str, list[ast.AST]] = {}
         self.params: tuple[str, ...] = ()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             self.params = tuple(p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs))
+
+    @property
+    def key(self) -> str:
+        """"ask" for a function, "Bot.ask" for a method."""
+        name = getattr(self.node, "name", "")
+        return f"{self.class_name}.{name}" if self.class_name else name
+
+    @property
+    def call_params(self) -> tuple[str, ...]:
+        """Parameters as the caller fills them, without "self"."""
+        return self.params[1:] if self.params[:1] in {("self",), ("cls",)} else self.params
 
     def lookup(self, name: str) -> tuple[list[ast.AST], Optional[_Scope]]:
         scope: Optional[_Scope] = self
@@ -354,19 +386,25 @@ class _Module:
         self.imports: dict[str, str] = {}
         self.class_attrs: dict[str, list[tuple[ast.AST, _Scope]]] = {}
         self.scopes: list[tuple[_Scope, list[ast.Call]]] = []
-        self._collect(tree, _Scope(tree, None, self.class_attrs))
+        # Every function in the project, by (file, name); shared by scan_llm_apis()
+        self.functions: dict[tuple[str, str], tuple[_Module, _Scope]] = {}
+        self._collect(tree, _Scope(tree, None))
 
     # ── collection ────────────────────────────────────────────────────────────
 
     def _collect(self, node: ast.AST, scope: _Scope) -> None:
         calls: list[ast.Call] = []
         self.scopes.append((scope, calls))
-        stack = list(ast.iter_child_nodes(node))
+        if scope.params or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.functions[(self.path, scope.key)] = (self, scope)
+        stack = [(c, "") for c in ast.iter_child_nodes(node)]
         while stack:
-            child = stack.pop()
+            child, cls = stack.pop()
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self._collect(child, _Scope(child, scope, self.class_attrs))
+                self._collect(child, _Scope(child, scope, cls))
                 continue
+            if isinstance(child, (ast.Return, ast.Yield)) and child.value:
+                scope.returns.append(child.value)
             if isinstance(child, ast.Import):
                 for a in child.names:
                     self.imports[a.asname or a.name.split(".")[0]] = (
@@ -392,7 +430,8 @@ class _Module:
                 if (isinstance(f, ast.Attribute) and f.attr in {"append", "extend", "insert"}
                         and child.args):
                     self._bind(f.value, child.args[-1], scope)
-            stack.extend(ast.iter_child_nodes(child))
+            cls = child.name if isinstance(child, ast.ClassDef) else cls
+            stack.extend((c, cls) for c in ast.iter_child_nodes(child))
 
     def _bind(self, target: ast.AST, value: ast.AST, scope: _Scope) -> None:
         if isinstance(target, ast.Name):
@@ -529,7 +568,7 @@ class _Module:
                     provider = _litellm_provider(model)
                 return _Client(provider, None, model), content
 
-        wrapper = self._wrapper(call, name, wrappers)
+        wrapper = self._resolve(call, scope, wrappers)
         if wrapper:
             bound = dict(zip(wrapper.params, call.args))
             bound.update({kw.arg: kw.value for kw in call.keywords if kw.arg})
@@ -553,6 +592,9 @@ class _Module:
             return None
         client = self._client(call.func.value, scope)
         if client:
+            if method in _CHAIN_METHODS:
+                # {"context": retriever} | prompt | llm: the chain adds content of its own
+                content = content + self._chain_content(call.func.value, scope)
             return _Client(client.provider, client.region, model or client.model), content
         roots = {v.split(".")[0] for v in self.imports.values()}
         if method in _VENDOR_METHODS:
@@ -564,26 +606,69 @@ class _Module:
                 return _Client(provider if imported else UNKNOWN, None, model), content
         return None
 
-    def _wrapper(self, call: ast.Call, name: str, wrappers: dict) -> Optional[_Wrapper]:
-        if isinstance(call.func, ast.Name) and call.func.id not in self.imports:
-            return wrappers.get((self.path, call.func.id))
-        if isinstance(call.func, ast.Attribute) and _is_self(call.func):
-            return wrappers.get((self.path, "self." + call.func.attr))
-        module, _, function = name.rpartition(".")
-        if not module or isinstance(call.func, ast.Name) and call.func.id not in self.imports:
+    def _resolve(self, call: ast.Call, scope: _Scope, table: dict):
+        """Entry of *table* for the project function or method that *call* runs, if known.
+
+        *table* is keyed by (file, "function" or "Class.method").
+        """
+        func = call.func
+        if isinstance(func, ast.Name):
+            return self._entry(self.imports.get(func.id, ""), func.id, "", table)
+        if not isinstance(func, ast.Attribute):
             return None
-        # "from app.llm import ask" → any project file ending in app/llm.py
+        if _is_self(func):
+            return table.get((self.path, f"{scope.class_name}.{func.attr}"))
+        if isinstance(func.value, ast.Name) and func.value.id in self.imports:
+            found = self._entry(f"{self.imports[func.value.id]}.{func.attr}", func.attr, "", table)
+            if found:
+                return found
+        owner = self._instance_of(func.value, scope)
+        return self._entry(*owner, "." + func.attr, table) if owner else None
+
+    def _entry(self, imported: str, local: str, suffix: str, table: dict):
+        """Look up a local name, or an imported one: "app.llm.ask" → app/llm.py, "ask"."""
+        if not imported:
+            return table.get((self.path, local + suffix))
+        module, _, name = imported.rpartition(".")
         tail = module.lstrip(".").replace(".", "/")
-        found = [w for (path, fn), w in wrappers.items() if fn == function and tail and (
+        if not tail:
+            return None
+        found = [v for (path, key), v in table.items() if key == name + suffix and (
             path == f"{tail}.py" or path.endswith(f"/{tail}.py"))]
         return found[0] if len(found) == 1 else None
+
+    def _instance_of(self, node: ast.AST, scope: _Scope, depth: int = 0) -> Optional[tuple[str, str]]:
+        """(imported name, local name) of the class an expression is an instance of."""
+        if depth > 5:
+            return None
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            return self.imports.get(node.func.id, ""), node.func.id
+        values: list[tuple[ast.AST, _Scope]] = []
+        if isinstance(node, ast.Name):
+            found, owner = scope.lookup(node.id)
+            values = [(v, owner) for v in found]
+        elif isinstance(node, ast.Attribute) and _is_self(node):
+            values = self.class_attrs.get(node.attr, [])
+        if len(values) == 1:
+            return self._instance_of(*values[0], depth + 1)
+        return None
+
+    def _chain_content(self, node: ast.AST, scope: _Scope, depth: int = 0) -> list[ast.AST]:
+        """Parts of a LangChain "a | b | llm" chain other than the model itself."""
+        if isinstance(node, ast.BinOp):
+            return (self._chain_content(node.left, scope, depth)
+                    + self._chain_content(node.right, scope, depth))
+        if isinstance(node, ast.Name) and depth < 5:
+            values, owner = scope.lookup(node.id)
+            if owner is scope and len(values) == 1 and isinstance(values[0], (ast.BinOp, ast.Name)):
+                return self._chain_content(values[0], scope, depth + 1)
+        return [] if self._client(node, scope) else [node]
 
     def find_wrappers(self, wrappers: dict) -> dict:
         found = {}
         for scope, calls in self.scopes:
             if not scope.params:
                 continue
-            method = scope.params[0] in {"self", "cls"}
             for call in calls:
                 sink = self._sink(call, scope, wrappers)
                 if not sink:
@@ -591,12 +676,11 @@ class _Module:
                 flow = self._flow(sink[1], scope)
                 sent = flow.params - {"self", "cls"}
                 if sent:
-                    key = (self.path, ("self." if method else "") + scope.node.name)
+                    key = (self.path, scope.key)
                     previous = found.get(key) or wrappers.get(key)
                     if previous:
                         sent |= previous.sent
-                    found[key] = _Wrapper(sink[0], scope.params[1:] if method else scope.params,
-                                          frozenset(sent))
+                    found[key] = _Wrapper(sink[0], scope.call_params, frozenset(sent))
         return found
 
     def find_calls(self, wrappers: dict) -> list[LLMCall]:
@@ -608,7 +692,7 @@ class _Module:
                     continue
                 client, content = sink
                 flow = self._flow(content, scope)
-                is_wrapper_call = self._wrapper(call, self._dotted(call.func), wrappers) is not None
+                is_wrapper_call = self._resolve(call, scope, wrappers) is not None
                 if is_wrapper_call and not flow.fields:
                     continue     # the call inside the wrapper is already listed
                 result = LLMCall(
@@ -628,9 +712,9 @@ class _Module:
 
     # ── what a value contains ─────────────────────────────────────────────────
 
-    def _flow(self, nodes: list[ast.AST], scope: _Scope) -> _Flow:
+    def _flow(self, nodes: list[ast.AST], scope: _Scope, seen: set[int] | None = None) -> _Flow:
         flow = _Flow()
-        seen: set[int] = set()
+        seen = set() if seen is None else seen
         for node in nodes:
             self._trace(node, scope, flow, seen)
         return flow
@@ -654,7 +738,10 @@ class _Module:
         return True
 
     def _trace(self, node: ast.AST, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
-        if id(node) in seen or len(seen) > 5000:
+        if id(node) in seen:
+            return
+        if len(seen) > 5000:
+            flow.undetermined = True      # gave up: never report that as "fixed"
             return
         seen.add(id(node))
 
@@ -741,10 +828,35 @@ class _Module:
                 flow.undetermined = True
             return
         parts = [*node.args, *(k.value for k in node.keywords)]
+        for text in (self._text(p, scope) for p in parts):
+            for columns in _SQL_COLUMNS.findall(text or ""):
+                for column in re.split(r"[,\s]+", columns):
+                    self._add(flow, column.rpartition(".")[2], is_key=True)
+
+        target = self._resolve(node, scope, self.functions)
+        if target:
+            # A function of this project: look at what it returns
+            module, inner = target
+            if inner.returns and id(inner) not in seen:
+                seen.add(id(inner))
+                result = module._flow(inner.returns, inner, seen)
+                flow.fields.update(result.fields)
+                flow.undetermined |= result.undetermined
+                flow.masked |= result.masked
+                bound = dict(zip(inner.call_params, node.args))
+                bound.update({k.arg: k.value for k in node.keywords if k.arg})
+                for param in result.params:
+                    if param in bound:
+                        self._trace(bound[param], scope, flow, seen)
+                    else:
+                        flow.undetermined = True
+                return
+            flow.undetermined = True
         if isinstance(node.func, ast.Attribute):
             parts.append(node.func.value)             # df.to_string(), "...".format(x)
-        elif name not in {"str", "list", "dict", "tuple", "repr", "sorted", "len", "join"}:
-            flow.undetermined = True                  # what the function returns is unknown
+        if method not in (_PURE_METHODS if "." in name or isinstance(node.func, ast.Attribute)
+                          else _PURE_FUNCTIONS) and method not in _PURE_FUNCTIONS:
+            flow.undetermined = True                  # what the call returns is unknown
         for part in parts:
             if isinstance(part, ast.Name) and part.id in self.imports:
                 continue                              # json.dumps(x): "json" is not data

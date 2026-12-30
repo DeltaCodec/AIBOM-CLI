@@ -153,3 +153,40 @@ def test_verdict(minimal_bom, provider, content, overall):
     minimal_bom["llmApiCalls"] = [
         {"provider": provider, "content": content, "personalFields": fields}]
     assert evaluate(minimal_bom).overall == overall
+
+
+BOT = OPENAI + "class Bot:\n    def ask(self, p):\n        return " + SEND % "p"
+
+
+@pytest.mark.parametrize("files", [
+    {"app": BOT + "bot = Bot()\nbot.ask(c.cpf)\n"},
+    {"llm": BOT, "app": "from llm import Bot\nBot().ask(c.cpf)\n"},
+    {"app": OPENAI + "def montar(c):\n    return f'{c.cpf}'\n" + SEND % "montar(x)"},
+    {"app": OPENAI + "def juntar(a):\n    return 'x' + a\n" + SEND % "juntar(c.cpf)"},
+    {"app": OPENAI + "rows = db.execute('SELECT nome, c.cpf FROM clientes c')\n" + SEND % "str(rows)"},
+])
+def test_personal_data_through_project_code(tmp_path, files):
+    assert "personal" in {c.content for c in scan(tmp_path, **files)}
+
+
+@pytest.mark.parametrize("before,expression", [
+    ("import sqlite3\nrows = sqlite3.connect('a.db').execute('select * from t').fetchall()\n", "str(rows)"),
+    ("import requests\nr = requests.get('https://example.com/api').json()\n", "json.dumps(r)"),
+    ("def carregar():\n    return db.all()\n", "carregar()"),
+    ("x = client.responses.create(model='gpt-4o', input='oi')\n", "x.output_text"),
+])
+def test_data_read_at_run_time_is_never_fixed(tmp_path, before, expression):
+    assert scan(tmp_path, app=OPENAI + before + SEND % expression)[-1].content == "undetermined"
+
+
+def test_chain_with_retriever_is_never_fixed(tmp_path):
+    call, = scan(tmp_path, app=(
+        "from langchain_openai import ChatOpenAI\nretriever = store.as_retriever()\n"
+        "chain = {'context': retriever} | ChatPromptTemplate.from_template('x') | ChatOpenAI()\n"
+        "chain.invoke('oi')\n"))
+    assert call.content == "undetermined"
+
+
+def test_same_method_name_in_two_classes(tmp_path):
+    calls = scan(tmp_path, app=BOT + "class Log:\n    def ask(self, p):\n        print(p)\nLog().ask(c.cpf)\n")
+    assert [c.content for c in calls] == ["undetermined"]

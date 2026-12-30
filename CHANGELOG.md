@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `resolve`: Bedrock ids without region, other geographies and providers, ARNs; bare `o1`/`o3`
 
 - Personal and sensitive data columns in data files, in the terminal, BOM (`personalData`), dashboard and verdict
+- Calls to LLM APIs in Python code and the personal data they may send, in the terminal, BOM (`llmApiCalls`), dashboard and verdict
 - `scan --inspect-values` to look for CPFs, emails and phones in a sample of values
 
 ### Fixed

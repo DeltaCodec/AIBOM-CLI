@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -36,6 +36,13 @@ _SKIP_DIRS = {
 }
 
 
+# "requirements-dev.txt", "tests/requirements.txt", "docs/package.json"
+_DEV_FILE = re.compile(
+    r"(?i)(?:^|/)(?:tests?|docs?|examples?|samples?|benchmarks?|\.github)/"
+    r"|(?:^|/)(?:requirements[-_.]?)?(?:dev|develop|development|tests?|testing|lint|docs?|ci)"
+    r"[-_.]?(?:requirements)?\.txt$")
+
+
 @dataclass
 class Dependency:
     name: str
@@ -46,6 +53,8 @@ class Dependency:
     # "checked" | "failed" (lookup error) | "unresolved" (no exact version) | "not_checked"
     cve_status: str = "not_checked"
     declared_in: list[str] = field(default_factory=list)     # manifests or lock files
+    direct: bool = False      # the project itself asks for it, not only another package
+    dev: bool = False         # only used to develop, test or document the project
 
     @property
     def ecosystem(self) -> str:
@@ -75,16 +84,36 @@ def scan_dependencies(
     found: dict[tuple[str, str], Dependency] = {}
     any_manifest = False
 
-    def add(name: str, version: str, origin: Path, is_installed: bool = False, lic: str = "") -> None:
+    def add(name: str, version: str, origin: Path, direct: bool, dev: bool | None,
+            is_installed: bool = False, lic: str = "") -> None:
         key = (name if name.startswith(NPM) else canonicalize_name(name), version)
-        dep = found.setdefault(key, Dependency(name, version, lic or None, installed=is_installed))
         where = origin.relative_to(root).as_posix()
+        dev = bool(dev) or bool(_DEV_FILE.search(where))
+        new = key not in found
+        dep = found.setdefault(key, Dependency(name, version, lic or None, installed=is_installed))
+        # Seen twice: one place that needs it in production is enough
+        dep.direct, dep.dev = dep.direct or direct, dev if new else dep.dev and dev
         if where not in dep.declared_in:
             dep.declared_in.append(where)
 
     # Folders come before the ones inside them, so a lock file is known to its subfolders
     python_locks: dict[Path, set[str]] = {}
     npm_locks: dict[Path, set[str]] = {}
+
+    def in_lock(name: str, folder: Path, locks: dict[Path, set[str]], dev: bool) -> bool:
+        """Whether a lock file above gives the version of a declared package; marks it direct."""
+        for p in (folder, *folder.parents):
+            if name in locks.get(p, ()):
+                where = p.relative_to(root).as_posix()
+                same = [d for (n, _), d in found.items() if n == name
+                        and any(PurePosixPath(m).parent.as_posix() == where for m in d.declared_in)]
+                if not any(d.direct for d in same):      # else the lock file already says which
+                    for d in same:
+                        d.direct = True
+                        d.dev = d.dev or dev
+                return True
+        return False
+
     for folder, names in _folders(root):
         for locks, prefix, seen in ((PYTHON_LOCKS, "", python_locks), (NPM_LOCKS, NPM, npm_locks)):
             for name in locks:
@@ -95,9 +124,10 @@ def scan_dependencies(
                 if locked is None:
                     continue
                 seen.setdefault(folder, set()).update(
-                    n if prefix else canonicalize_name(n) for n, _ in locked)
-                for (package, version), lic in locked.items():
-                    add(prefix + package, version, folder / name, lic=lic)
+                    prefix + n if prefix else canonicalize_name(n) for n, _ in locked)
+                for (package, version), info in locked.items():
+                    add(prefix + package, version, folder / name, bool(info.direct), info.dev,
+                        lic=info.license)
         for name in UNSUPPORTED_LOCKS:
             if name in names and folder not in npm_locks:
                 issues.append(f"{(folder / name).relative_to(root).as_posix()}: "
@@ -108,7 +138,7 @@ def scan_dependencies(
             any_manifest = True
         for req, origin in declared or []:
             name = canonicalize_name(req.name)
-            if any(name in python_locks[p] for p in (folder, *folder.parents) if p in python_locks):
+            if in_lock(name, folder, python_locks, False):
                 continue        # the lock file has the exact version
             inst_name, inst_version = by_name.get(name, (req.name, None))
             pin = _exact_pin(req.specifier)
@@ -121,18 +151,18 @@ def scan_dependencies(
                 version = inst_version
             else:
                 version = "unknown"
-            add(inst_name, version, origin, inst_version is not None)
+            add(inst_name, version, origin, True, False, inst_version is not None)
 
         if "package.json" in names:
             any_manifest = True
-            for name, version in (_guard(read_package_json, folder / "package.json", root, issues)
+            for name, (version, dev) in (_guard(read_package_json, folder / "package.json", root, issues)
                                   or {}).items():
-                if not any(name in npm_locks[p] for p in (folder, *folder.parents) if p in npm_locks):
-                    add(NPM + name, version or "unknown", folder / "package.json")
+                if not in_lock(NPM + name, folder, npm_locks, dev):
+                    add(NPM + name, version or "unknown", folder / "package.json", True, dev)
 
     if not any_manifest:
         if use_environment and installed:
-            return [Dependency(name=n, version=v) for n, v in installed.items()]
+            return [Dependency(name=n, version=v, direct=True) for n, v in installed.items()]
         issues.append("No dependency manifest found, so no dependency was checked. If this tool runs "
                       "in the project's own environment, use --use-environment")
 

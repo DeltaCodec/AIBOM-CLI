@@ -218,6 +218,18 @@ def enrich_cves(dependencies: list, max_workers: int = 24) -> dict[str, list[CVE
     return results
 
 
+def _release_of(version: str) -> str:
+    """"0.24.dev0" and "2.0.0-rc.1" are test versions: advise the release that follows them."""
+    semver = re.fullmatch(r"(v?\d+\.\d+\.\d+)-[\w.-]+", version)
+    if semver:
+        return semver[1]
+    try:
+        v = Version(version)
+    except InvalidVersion:
+        return version
+    return v.base_version if v.is_prerelease else version
+
+
 def _merge_aliases(found: list[CVEDetail]) -> list[CVEDetail]:
     """One entry per flaw: OSV lists the same one under GHSA, PYSEC and CVE ids."""
     groups: list[list[CVEDetail]] = []
@@ -258,7 +270,7 @@ def _make_suggestion(
         return f"Upgrade to {fix_versions[0]}"
     above = [v for v in fix_versions if _version_key(v) and _version_key(v) > inst]
     if above:
-        return f"Upgrade to {min(above, key=_version_key)}"
+        return f"Upgrade to {_release_of(min(above, key=_version_key))}"
     return "Already at or above fix version"
 
 
@@ -348,7 +360,7 @@ def _fetch_nvd_severity(cve_id: str) -> tuple[str, Optional[float], Optional[str
 
 def _fetch_osv(v: dict, installed: str, package: str) -> CVEDetail:
     vid = v.get("id", "")
-    cache_key = f"osv3-{vid}-{canonicalize_name(package)}-{installed}"
+    cache_key = f"osv4-{vid}-{canonicalize_name(package)}-{installed}"
 
     cached = vuln_cache.get(cache_key)
     if cached is not None:

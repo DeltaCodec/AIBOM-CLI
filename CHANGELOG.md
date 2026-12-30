@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- START HERE: up to five things to do first, with the version to upgrade to
+- Whether each package was chosen by the project and whether it is only used for development
+- `license_policy: strict` in `aibom.yaml`
 - Dependencies from subfolders, from `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock` and `setup.py`, and from npm, pnpm and Yarn lock files and `package.json`
 - AI services as supply chain components: provider, country, model, who trained it, pinned version and personal data, in the terminal, BOM, SPDX export and dashboard, including providers used from JavaScript and TypeScript
 - LGPD declaration: `lgpd:` section in `aibom.yaml`, `veribom lgpd init` to draft it, and rules that compare it with the scan (BOM section `lgpd`, dashboard and verdict)
@@ -43,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ACTION REQUIRED` now means something serious that can be solved now. A single license outside the allowlist, or a flaw without a fix, is `NEEDS ATTENTION`
+- The terminal report lists only the most urgent flaws; all of them are in the BOM file
 - The package and the command are now `veribom` (were `ai-bom`, a PyPI name that belongs to another project). The `aibom.yaml` config file, the `aibom` Python module and the `aibom-*.json` output names are unchanged. If you installed from source, run `pip uninstall ai-bom` first
 - `nonCompliantLicenses` no longer counts unknown licenses, now in `unknownLicenses`
 - The CLI and the dashboard share the same verdict logic

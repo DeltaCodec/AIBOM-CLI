@@ -661,8 +661,10 @@ class _Project:
                 for r in inner.returns:
                     out.add(self.trace(r, inner), with_params=False)
             return out
+        same = kind in ("await_expression", "parenthesized_expression", "as_expression", "non_null_expression",
+                        "satisfies_expression")
         for c in node.named_children:
-            out.add(self.trace(c, fn))
+            out.add(self.trace(c, fn, key if same else ""))
         return out
 
     def _origin(self, out: _Value, node: Node, kind: str, fn: _Function, key: str = "") -> None:

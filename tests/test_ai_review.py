@@ -132,6 +132,8 @@ OTHER_ADDRESS = "const ai = new OpenAI({ baseURL: env.%s });\nai.chat.completion
 @pytest.mark.parametrize("name,code,answer,provider", [
     ("deepseek.js", OTHER_ADDRESS % "DEEPSEEK_URL", "OpenAI", "DeepSeek"),
     ("a.js", "new OpenAI();\nawait replicate.run('openai/gpt-5', { prompt: ask })", "OpenAI", "Replicate"),
+    ("a.js", "const url = 'https://router.huggingface.co/v1'\nsend(url, 'Qwen/Qwen3-32B', ask)", "Qwen", "Hugging Face"),
+    ("a.py", "from litellm import completion\ncompletion(model='groq/llama-3.3-70b', messages=ask)", "OpenAI", "Groq"),
     ("a.js", "import x from '@aws-sdk/client-bedrock-runtime'\nnew InvokeModelCommand(ask)", "Amazon", "AWS (Bedrock)"),
 ])
 def test_who_really_receives_the_data(tmp_path, model, name, code, answer, provider):

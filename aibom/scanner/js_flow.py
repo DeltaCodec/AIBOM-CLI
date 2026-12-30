@@ -1135,7 +1135,7 @@ def scan_js(texts: dict[str, str], traced: set[str]) -> tuple[list[LLMCall], set
             users.setdefault(t, set()).add(p)
     chosen, edge = list(traced), set(traced)
     for depth in range(5):
-        near = {u for p in edge for u in users.get(p, ())} | ({t for p in edge for t in imports[p]} if depth < 3 else set())
+        near = {u for p in edge for u in users.get(p, ())} | ({t for p in edge for t in imports[p]} if depth < 4 else set())
         edge = near - set(chosen)
         chosen += sorted(edge)
         if len(chosen) > _MAX_FILES:

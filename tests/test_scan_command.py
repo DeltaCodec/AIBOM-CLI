@@ -1,0 +1,76 @@
+"""In-process tests for `ai-bom scan`: verdicts, exit codes and output files."""
+import json
+from unittest.mock import MagicMock
+
+import pytest
+import requests
+from click.testing import CliRunner
+from spdx_python_model import v3_0_1 as spdx3
+
+from aibom.cache import DiskCache
+from aibom.cli import main
+from aibom.compliance import cve
+
+
+@pytest.fixture(autouse=True)
+def offline(tmp_path, monkeypatch):
+    """No network, no shared cache, and a clean working directory."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    monkeypatch.setattr("aibom.cache._ROOT", tmp_path / "cache")
+    monkeypatch.setattr(cve, "osv_cache", DiskCache("osv", 60))
+    monkeypatch.setattr(cve, "vuln_cache", DiskCache("vulns", 60))
+    for method in ("get", "post"):
+        monkeypatch.setattr(requests, method, MagicMock(side_effect=requests.ConnectionError))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    return project
+
+
+def scan(*args):
+    return CliRunner().invoke(main, ["scan", ".", "--no-hub", "--no-cache", *args])
+
+
+def test_unreachable_osv_is_not_compliant(offline):
+    (offline / "requirements.txt").write_text("requests==2.25.0\n")
+    result = scan("-o", "bom.json")
+    assert "NOT VERIFIED" in result.output and "lookup failed" in result.output
+    assert json.loads((offline / "bom.json").read_text())["summary"]["totalDependencies"] == 1
+
+
+@pytest.mark.parametrize("threshold,code", [
+    (None, 0), ("action-required", 0), ("needs-attention", 0), ("not-verified", 1),
+])
+def test_fail_on(offline, threshold, code):
+    (offline / "requirements.txt").write_text("requests==2.25.0\n")
+    args = ["--fail-on", threshold] if threshold else []
+    result = scan("-q", "-o", "bom.json", *args)
+    assert result.exit_code == code
+    assert (offline / "bom.json").exists()
+
+
+def test_flags_win_over_config(offline):
+    (offline / "requirements.txt").write_text("")
+    (offline / "aibom.yaml").write_text("output:\n  path: config.json\n")
+    scan("-q", "-o", "flag.json")
+    assert (offline / "flag.json").exists() and not (offline / "config.json").exists()
+    scan("-q", "--output-dir", "out")
+    assert list((offline / "out").glob("aibom-*.json")) and not (offline / "config.json").exists()
+    scan("-q")
+    assert (offline / "config.json").exists()
+
+
+def test_spdx_export_is_readable_by_the_official_model(offline):
+    (offline / "requirements.txt").write_text("requests==2.25.0\nPyYAML>=5\n")
+    (offline / "aibom.yaml").write_text(
+        "datasets:\n  - {name: customer emails, license: CC-BY-4.0, version: 1.1, gdpr_relevant: true}\n"
+        "models:\n  - {name: org/bert, license: Apache-2.0}\n")
+    assert scan("-q", "-o", "bom.json", "--spdx", "out.spdx.json").exit_code == 0
+
+    objects = spdx3.SHACLObjectSet()
+    with (offline / "out.spdx.json").open("rb") as fh:
+        spdx3.JSONLDDeserializer().read(fh, objects)
+    assert not objects.link()    # every reference points to an element in the file
+    names = {o.name for o in objects.foreach_type("software_Package") if o.name}
+    assert {"project", "requests", "PyYAML", "org/bert", "customer emails"} <= names

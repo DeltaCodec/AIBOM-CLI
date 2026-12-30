@@ -6,6 +6,8 @@ docs/vendor-disclosure-scanner-design.md — one row per surface. No network
 access or vendor API key is required or used anywhere in this file.
 """
 
+import pytest
+
 from aibom.scanner.vendor_resolver import resolve_model_id
 
 
@@ -53,6 +55,10 @@ class TestOpenAIDirect:
         assert r.floating_alias is True
 
 
+    def test_bare_o_series(self):
+        assert resolve_model_id("o3").model_provider == "OpenAI"
+
+
 class TestGoogleAI:
     def test_floating_no_snapshot(self):
         r = resolve_model_id("gemini-1.5-pro")
@@ -83,6 +89,26 @@ class TestBedrock:
         assert r.snapshot == "20241022"
         assert r.floating_alias is False
         assert "AWS" in r.note
+
+
+    @pytest.mark.parametrize("model_id,provider,snapshot", [
+        ("anthropic.claude-3-5-sonnet-20241022-v2:0", "Anthropic", "20241022"),
+        ("apac.anthropic.claude-3-5-sonnet-20241022-v2:0", "Anthropic", "20241022"),
+        ("global.anthropic.claude-sonnet-4-5-20250929-v1:0", "Anthropic", "20250929"),
+        ("us.meta.llama3-1-70b-instruct-v1:0", "Meta", "v1:0"),
+        ("us-gov.amazon.nova-pro-v1:0", "Amazon", "v1:0"),
+        ("mistral.mistral-large-2402-v1:0", "Mistral AI", "v1:0"),
+        ("arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0", "Amazon", "v1:0"),
+    ])
+    def test_all_id_shapes(self, model_id, provider, snapshot):
+        r = resolve_model_id(model_id)
+        assert r.resolved
+        assert (r.model_provider, r.hosting_provider) == (provider, "AWS (Bedrock)")
+        assert r.snapshot == snapshot
+        assert r.floating_alias is False
+
+    def test_dotted_direct_ids_are_not_bedrock(self):
+        assert resolve_model_id("gpt-4.1-mini").hosting_provider == "OpenAI"
 
 
 class TestAzureOpenAI:

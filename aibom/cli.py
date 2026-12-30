@@ -10,6 +10,7 @@ import click
 import rich.box
 import yaml
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.rule import Rule
@@ -17,13 +18,16 @@ from rich.table import Table
 
 from aibom.banner import print_banner
 from aibom.compliance import (
+    FAIL_ON,
     check_licenses,
     enrich_cves,
+    evaluate,
     flag_gdpr,
     scan_cves_direct,
     summarize_vulnerabilities,
 )
-from aibom.output import AuditTrail, generate_spdx
+from aibom.compliance.cve import has_no_fix
+from aibom.output import AuditTrail, generate_spdx, to_spdx3
 from aibom.scanner import (
     classify_eu_ai_act,
     detect_frameworks,
@@ -252,6 +256,10 @@ def main():
 @click.option("--no-hub", is_flag=True, help="Skip HuggingFace Hub API enrichment")
 @click.option("--no-cache", is_flag=True, help="Skip HuggingFace local cache scanning")
 @click.option("--no-cve", is_flag=True, help="Skip OSV CVE enrichment")
+@click.option("--spdx", "spdx_output", default=None, type=click.Path(dir_okay=False),
+              help="Also write a standard SPDX 3.0.1 JSON-LD document to this path")
+@click.option("--fail-on", type=click.Choice(list(FAIL_ON)), default=None,
+              help="Exit with code 1 when the verdict is this or worse (default: always exit 0)")
 @click.option("--quiet", "-q", is_flag=True, help="Suppress progress output")
 def scan(
     project_path: str,
@@ -264,6 +272,8 @@ def scan(
     no_hub: bool,
     no_cve: bool,
     no_cache: bool,
+    spdx_output: Optional[str],
+    fail_on: Optional[str],
     quiet: bool,
 ):
     """Scan a project directory and generate an AI-BOM."""
@@ -273,8 +283,11 @@ def scan(
     cfg = _load_config(config)
     project_name = cfg.get("project", {}).get("name") or Path(project_path).resolve().name
     project_version = cfg.get("project", {}).get("version") or "0.0.0"
-    output_path = cfg.get("output", {}).get("path") or output or _auto_output_name(project_name, output_dir)
+    # Command-line flags win over the config file
+    config_output = None if output_dir else (cfg.get("output") or {}).get("path")
+    output_path = output or config_output or _auto_output_name(project_name, output_dir)
 
+    scan_issues: list[str] = []
     audit = AuditTrail()
     audit.record("scan_started", project=project_name, path=project_path)
 
@@ -302,13 +315,13 @@ def scan(
             # otherwise it falls back to the full env and bleeds every installed package.
             has_reqs = any(scan_target.glob("requirements*.txt"))
             if has_reqs:
-                deps = scan_dependencies(str(scan_target))
+                deps = scan_dependencies(str(scan_target), scan_issues)
             else:
                 progress.update(t, description="Inferring model runtime requirements...")
                 deps = _infer_snapshot_deps(scan_target)
             progress.update(t, description=f"Found {len(deps)} inferred requirement(s)")
         else:
-            deps = scan_dependencies(project_path)
+            deps = scan_dependencies(project_path, scan_issues)
             progress.update(t, description=f"Found {len(deps)} packages")
         audit.record("deps_scanned", count=len(deps))
 
@@ -383,7 +396,7 @@ def scan(
         frameworks = detect_frameworks(project_path, pkg_map, dep_names={d.name for d in deps})
         audit.record("frameworks_detected", names=[f.name for f in frameworks])
 
-        missing_deps = check_missing_deps(models, pkg_map)
+        missing_deps = check_missing_deps(models, {d.name: d.version for d in deps if d.installed})
 
         progress.update(t, description="Fetching licenses from PyPI..." if not no_pypi else "Checking licenses...")
         extra_allows = set(allowlist) | set(cfg.get("license_allowlist", []))
@@ -404,19 +417,18 @@ def scan(
             progress.update(t, description=f"Querying OSV for CVEs ({len(deps)} package(s))...")
             scan_cves_direct(deps)
 
-        progress.update(t, description="Summarizing vulnerabilities...")
-        vuln_summary = summarize_vulnerabilities(deps)
-        audit.record("vulns_summarized", count=vuln_summary.total_vulnerabilities)
-
         cves_by_package = {}
-        if not no_cve and vuln_summary.total_vulnerabilities:
+        if any(d.vulnerabilities for d in deps):
             progress.update(t, description="Enriching CVE details from OSV...")
             cves_by_package = enrich_cves(deps)
-            vuln_summary.by_package = cves_by_package
-            total_cves = sum(len(v) for v in cves_by_package.values())
-            audit.record("cves_enriched", count=total_cves)
+            audit.record("cves_enriched", count=sum(len(v) for v in cves_by_package.values()))
 
-        progress.update(t, description="Generating SPDX 3.0 AI-BOM...")
+        # After enrichment, which fills in the fix versions
+        vuln_summary = summarize_vulnerabilities(deps)
+        vuln_summary.by_package = cves_by_package
+        audit.record("vulns_summarized", count=vuln_summary.total_vulnerabilities)
+
+        progress.update(t, description="Generating AI-BOM...")
         audit.record("bom_generated", output=output_path)
 
         bom = generate_spdx(
@@ -433,11 +445,16 @@ def scan(
             hub_cards=hub_cards,
             cves_by_package=cves_by_package,
             provenance_gaps=provenance_gaps,
+            scan_issues=scan_issues,
         )
 
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(bom, indent=2))
+        if spdx_output:
+            spdx_path = Path(spdx_output)
+            spdx_path.parent.mkdir(parents=True, exist_ok=True)
+            spdx_path.write_text(json.dumps(to_spdx3(bom), indent=2), encoding="utf-8")
         try:
             Path.home().joinpath(".aibom_last_scan").write_text(str(out.resolve()), encoding="utf-8")
         except OSError:
@@ -447,13 +464,17 @@ def scan(
         _scan_elapsed = time.perf_counter() - _scan_start
         progress.update(t, description=f"[green]Done → {out.resolve()}[/]")
 
+    verdict = evaluate(bom)
     if not quiet:
         _print_summary(bom, license_results, gdpr_flags, vuln_summary, provenance_gaps, missing_deps)
-        _print_compliance_summary(bom)
+        _print_compliance_summary(verdict)
         console.print(
             f"\n[dim]Scan completed in {_scan_elapsed:.1f}s  ·  {out.resolve()}[/]"
         )
 
+    if fail_on and verdict.overall in FAIL_ON[fail_on]:
+        click.echo(f"ai-bom: verdict is {verdict.overall} (--fail-on {fail_on})", err=True)
+        sys.exit(1)
     sys.exit(0)
 
 
@@ -609,6 +630,8 @@ def _target_version(suggestion: str) -> str:
         return f"[green]{suggestion[len('Upgrade to'):].strip()}[/]"
     if "No fix" in suggestion:
         return "[red]no fix[/]"
+    if has_no_fix(suggestion):
+        return "[red]none confirmed[/]"
     return "[dim]—[/]"
 
 
@@ -695,6 +718,12 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
             dt.add_row(r.package, ver, lic, comp, cve_cell)
 
         console.print(dt)
+
+    # ── Scan issues ───────────────────────────────────────────────────────────
+    if bom.get("scanIssues"):
+        _section("NOT VERIFIED")
+        for issue in bom["scanIssues"]:
+            console.print(f"  [#78b4f0]?[/] {escape(issue)}")
 
     # ── CVE details ───────────────────────────────────────────────────────────
     cves_by_package = bom.get("cvesByPackage", {})
@@ -910,148 +939,33 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
 
 _EU_RISK_COLOR = {"high": "#e06c6c", "limited": "#f0c070", "minimal": "dim white", "unknown": "dim"}
-_PICKLE_COLOR = {"safe": "#7dd3b0", "unsafe": "#e06c6c", "skipped": "dim"}
-_SYM_COLOR = {"green": "#7dd3b0", "amber": "#f0c070", "red": "#e06c6c"}
+_PICKLE_COLOR = {"safe": "#7dd3b0", "unsafe": "#e06c6c", "unverified": "#78b4f0", "skipped": "dim"}
+_STATUS_STYLE = {
+    "green":      ("✓", "#7dd3b0"),
+    "amber":      ("⚠", "#f0c070"),
+    "red":        ("✗", "#e06c6c"),
+    "unverified": ("?", "#78b4f0"),
+}
+_VERDICT_STATUS = {
+    "COMPLIANT": "green", "NEEDS ATTENTION": "amber",
+    "ACTION REQUIRED": "red", "NOT VERIFIED": "unverified",
+}
 
 
-def _print_compliance_summary(bom: dict) -> None:
-    s = bom.get("summary", {})
-    elements = bom.get("elements", [])
-
-    # ── 1. Licenses ───────────────────────────────────────────────────────────
-    non_compliant = s.get("nonCompliantLicenses", 0)
-    if non_compliant == 0:
-        lic_sym, lic_text, lic_st = "✓", "[#7dd3b0]All compliant[/]", "green"
-    else:
-        n = non_compliant
-        lic_sym, lic_text, lic_st = (
-            "✗", f"[#e06c6c]{n} non-compliant package{'s' if n != 1 else ''}[/]", "red"
-        )
-
-    # ── 2. Vulnerabilities ────────────────────────────────────────────────────
-    sev_counts = s.get("cveSeverityCounts", {})
-    total_cves = s.get("totalCVEs", 0)
-    critical_high = sev_counts.get("CRITICAL", 0) + sev_counts.get("HIGH", 0)
-    no_fix_count = sum(
-        1 for cve_list in bom.get("cvesByPackage", {}).values()
-        for c in cve_list
-        if "No fix" in c.get("suggestion", "") and c.get("severity") in ("CRITICAL", "HIGH")
-    )
-    if total_cves == 0:
-        vuln_sym, vuln_text, vuln_st = "✓", "[#7dd3b0]None found[/]", "green"
-    elif no_fix_count > 0:
-        vuln_sym, vuln_text, vuln_st = (
-            "✗",
-            f"[#e06c6c]{no_fix_count} unpatched (no fix available)[/]",
-            "red",
-        )
-    elif critical_high > 0:
-        vuln_sym, vuln_text, vuln_st = (
-            "⚠",
-            f"[#f0c070]{critical_high} high/critical — fix available[/]",
-            "amber",
-        )
-    else:
-        vuln_sym, vuln_text, vuln_st = (
-            "⚠", f"[#f0c070]{total_cves} moderate[/]", "amber"
-        )
-
-    # ── 3. Privacy ────────────────────────────────────────────────────────────
-    gdpr_flags = bom.get("gdprFlags", [])
-    high_flags = [f for f in gdpr_flags if f.get("riskLevel") == "HIGH"]
-    high_privacy = len(high_flags)
-    if not gdpr_flags:
-        priv_sym, priv_text, priv_st = "✓", "[#7dd3b0]No flags[/]", "green"
-    elif high_privacy > 0:
-        _names = [f.get("dataset", "?") for f in high_flags[:3]]
-        _suffix = ", ..." if len(high_flags) > 3 else ""
-        _names_str = ", ".join(_names) + _suffix
-        priv_sym, priv_text, priv_st = (
-            "⚠",
-            f"[#f0c070]{high_privacy} dataset{'s' if high_privacy != 1 else ''} flagged HIGH risk ({_names_str})[/]",
-            "amber",
-        )
-    else:
-        n = len(gdpr_flags)
-        _names = [f.get("dataset", "?") for f in gdpr_flags[:3]]
-        _suffix = ", ..." if n > 3 else ""
-        _names_str = ", ".join(_names) + _suffix
-        priv_sym, priv_text, priv_st = (
-            "⚠", f"[#f0c070]{n} dataset{'s' if n != 1 else ''} flagged ({_names_str})[/]", "amber"
-        )
-
-    # ── 4. Datasets ───────────────────────────────────────────────────────────
-    dataset_elems = [e for e in elements if e.get("type") == "dataset"]
-    review_req = sum(1 for e in dataset_elems if e.get("reviewRequired"))
-    if review_req == 0:
-        ds_sym, ds_text, ds_st = "✓", "[#7dd3b0]All documented[/]", "green"
-    else:
-        ds_sym, ds_text, ds_st = (
-            "⚠",
-            f"[#f0c070]{review_req} dataset{'s' if review_req != 1 else ''} require manual review[/]",
-            "amber",
-        )
-
-    # ── 5. Models ─────────────────────────────────────────────────────────────
-    model_elems = [e for e in elements if e.get("type") == "ai_model"]
-    tampered  = sum(1 for e in model_elems if e.get("tamperDetected") is True)
-    unverified = sum(
-        1 for e in model_elems
-        if e.get("tamperDetected") is None and e.get("checksums")
-    )
-    if tampered > 0:
-        mdl_sym, mdl_text, mdl_st = (
-            "✗",
-            f"[#e06c6c]{tampered} model{'s' if tampered != 1 else ''} TAMPERED[/]",
-            "red",
-        )
-    elif model_elems:
-        # unverified = no expected_hash set → no baseline established, not a problem
-        mdl_sym, mdl_text, mdl_st = (
-            "✓",
-            "[#7dd3b0]All verified[/]" if not unverified
-            else f"[dim white]{unverified} unverified (no baseline set)[/]",
-            "green",
-        )
-    else:
-        mdl_sym, mdl_text, mdl_st = "✓", "[dim]No models scanned[/]", "green"
-
-    # ── Overall verdict ───────────────────────────────────────────────────────
-    statuses = [lic_st, vuln_st, priv_st, ds_st, mdl_st]
-    if "red" in statuses:
-        ov_sym  = "✗"
-        ov_text = "[bold #e06c6c]ACTION REQUIRED[/]"
-        ov_col  = "#e06c6c"
-    elif "amber" in statuses:
-        ov_sym  = "⚠"
-        ov_text = "[bold #f0c070]NEEDS ATTENTION[/]"
-        ov_col  = "#f0c070"
-    else:
-        ov_sym  = "✓"
-        ov_text = "[bold #7dd3b0]COMPLIANT[/]"
-        ov_col  = "#7dd3b0"
-
-    # ── Render ────────────────────────────────────────────────────────────────
+def _print_compliance_summary(verdict) -> None:
     _section("COMPLIANCE SUMMARY")
-
-    rows = [
-        ("Licenses",        lic_sym,  lic_st,  lic_text),
-        ("Vulnerabilities", vuln_sym, vuln_st, vuln_text),
-        ("Privacy",         priv_sym, priv_st, priv_text),
-        ("Datasets",        ds_sym,   ds_st,   ds_text),
-        ("Models",          mdl_sym,  mdl_st,  mdl_text),
-    ]
 
     t = Table(show_header=False, box=rich.box.SIMPLE, padding=(0, 1))
     t.add_column("Label", style="dim white", width=20, no_wrap=True)
-    t.add_column("Value", no_wrap=True)
+    t.add_column("Value")
 
-    for label, sym, status, text in rows:
-        col = _SYM_COLOR.get(status, "dim")
-        t.add_row(label, f"[{col}]{sym}[/]  {text}")
+    for row in verdict.rows:
+        sym, col = _STATUS_STYLE[row.status]
+        t.add_row(row.label, f"[{col}]{sym}  {escape(row.text)}[/]")
 
+    sym, col = _STATUS_STYLE[_VERDICT_STATUS[verdict.overall]]
     t.add_row("", "")
-    t.add_row("[bold white]Overall[/]", f"[bold {ov_col}]{ov_sym}[/]  {ov_text}")
+    t.add_row("[bold white]Overall[/]", f"[bold {col}]{sym}  {verdict.overall}[/]")
 
     console.print(t)
 
@@ -1101,7 +1015,8 @@ def _print_model_inspections(bom: dict) -> None:
             pc = _PICKLE_COLOR.get(ps, "dim")
             pickle_cell = f"[{pc}]{ps}[/]"
             if insp.get("pickleThreats"):
-                pickle_cell += f" [{pc}]({len(insp['pickleThreats'])} threat(s))[/]"
+                noun = "threat(s)" if ps == "unsafe" else "unknown import(s)"
+                pickle_cell += f" [{pc}]({len(insp['pickleThreats'])} {noun})[/]"
 
         risk = insp.get("euAiActRisk") or "unknown"
         rc = _EU_RISK_COLOR.get(risk, "dim")
@@ -1136,9 +1051,11 @@ def _print_model_inspections(bom: dict) -> None:
     for elem in inspected:
         threats = elem["inspection"].get("pickleThreats", [])
         if threats:
-            console.print(f"[#e06c6c]Pickle threats in {elem['name']}:[/]")
+            unsafe = elem["inspection"].get("pickleSafe") == "unsafe"
+            title = "Pickle threats in" if unsafe else "Pickle imports to review in"
+            console.print(f"[{'#e06c6c' if unsafe else '#78b4f0'}]{title} {elem['name']}:[/]")
             for thr in threats:
-                console.print(f"  • {thr}")
+                console.print(f"  • {escape(thr)}")
 
 
 if __name__ == "__main__":

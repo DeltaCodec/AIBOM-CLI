@@ -33,6 +33,28 @@ _KNOWN_MODEL_PROVIDERS = {
     "cohere": "Cohere",
 }
 
+# Provider segment of a Bedrock model id ("meta.llama3-1-70b-instruct-v1:0")
+_BEDROCK_PROVIDERS = {
+    "ai21": "AI21 Labs",
+    "amazon": "Amazon",
+    "anthropic": "Anthropic",
+    "cohere": "Cohere",
+    "deepseek": "DeepSeek",
+    "google": "Google",
+    "luma": "Luma AI",
+    "meta": "Meta",
+    "minimax": "MiniMax",
+    "mistral": "Mistral AI",
+    "moonshot": "Moonshot AI",
+    "moonshotai": "Moonshot AI",
+    "nvidia": "NVIDIA",
+    "openai": "OpenAI",
+    "qwen": "Alibaba (Qwen)",
+    "stability": "Stability AI",
+    "twelvelabs": "TwelveLabs",
+    "writer": "Writer",
+}
+
 _DIRECT_PREFIXES = {
     "claude-": "Anthropic",
     "gpt-": "OpenAI",
@@ -45,7 +67,12 @@ _DIRECT_PREFIXES = {
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{8}")  # 2024-08-06 or 20241022
 _AT_DATE_RE = re.compile(r"@(\d{8})$")        # Vertex "...@20241022"
 _NUMERIC_SNAPSHOT_RE = re.compile(r"-(\d{3})$")  # gemini-1.5-pro-002
-_BEDROCK_RE = re.compile(r"^([a-z]{2}(?:-gov)?)\.([a-z0-9]+)\.(.+?)(?::(\d+))?$")
+# Optional geography ("us.", "apac.", "global."), provider, model, optional ":0" / ":0:200k"
+_BEDROCK_RE = re.compile(r"^(?:([a-z]{2,6}(?:-gov)?)\.)?([a-z0-9]+)\.([^:]+)((?::[a-z0-9]+)*)$")
+_BEDROCK_ARN_RE = re.compile(
+    r"^arn:aws[a-z-]*:bedrock:[^:]*:[^:]*:(?:foundation-model|inference-profile)/(.+)$")
+_BEDROCK_VERSION_RE = re.compile(r"-(v\d+)$")
+_O_SERIES_RE = re.compile(r"^o[134]$")
 _VERTEX_RE = re.compile(r"^publishers/([a-z0-9\-]+)/models/(.+)$")
 _ORG_MODEL_RE = re.compile(r"^([A-Za-z0-9_\-]+)/([A-Za-z0-9._\-]+)$")
 
@@ -77,19 +104,30 @@ def resolve_model_id(raw: str) -> ResolvedIdentifier:
     if not s:
         return ResolvedIdentifier(raw=raw, resolved=False, note="Empty identifier.")
 
-    # Bedrock inference-profile form: "us.anthropic.claude-3-5-sonnet-20241022-v2:0"
-    m = _BEDROCK_RE.match(s)
-    if m and m.group(2) in _KNOWN_MODEL_PROVIDERS:
-        _region, provider_key, rest, _ver = m.groups()
+    # Bedrock model id or inference profile, bare or inside an ARN:
+    # "anthropic.claude-3-5-sonnet-20241022-v2:0", "us.meta.llama3-1-70b-instruct-v1:0"
+    arn = _BEDROCK_ARN_RE.match(s)
+    m = _BEDROCK_RE.match(arn.group(1) if arn else s)
+    if m and m.group(2) in _BEDROCK_PROVIDERS:
+        geography, provider_key, rest, revision = m.groups()
         family, snapshot, floating = _split_direct(rest)
+        if floating and not rest.endswith("-latest"):
+            # No date, but Bedrock's own "-v1:0" version suffix also pins the model
+            version_m = _BEDROCK_VERSION_RE.search(rest)
+            if version_m:
+                family = rest[: version_m.start()]
+                snapshot, floating = version_m.group(1) + revision, False
+            elif revision:
+                snapshot, floating = revision[1:], False
+        kind = "Bedrock cross-region inference profile" if geography else "Bedrock model"
         return ResolvedIdentifier(
             raw=raw,
-            model_provider=_KNOWN_MODEL_PROVIDERS[provider_key],
+            model_provider=_BEDROCK_PROVIDERS[provider_key],
             hosting_provider="AWS (Bedrock)",
             family=family,
             snapshot=snapshot,
             floating_alias=floating,
-            note="Region-prefixed Bedrock inference profile — governed by AWS's DPA/terms, "
+            note=f"{kind} — governed by AWS's DPA/terms, "
                  "not the model provider's directly." + (f" {_FLOATING_NOTE}" if floating else ""),
         )
 
@@ -119,7 +157,7 @@ def resolve_model_id(raw: str) -> ResolvedIdentifier:
 
     # Direct-vendor forms: claude-*, gpt-*, o1-/o3-/o4-*, gemini-*
     for prefix, provider in _DIRECT_PREFIXES.items():
-        if s.startswith(prefix):
+        if s.startswith(prefix) or (prefix == "o1-" and _O_SERIES_RE.match(s)):
             family, snapshot, floating = _split_direct(s)
             return ResolvedIdentifier(
                 raw=raw,

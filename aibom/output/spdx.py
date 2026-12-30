@@ -1,6 +1,8 @@
 """
-Generates SPDX 3.0 compliant AI-BOM JSON.
-Spec: https://spdx.github.io/spdx-spec/v3.0/
+Generates the native AI-BOM JSON read by the dashboard.
+
+It borrows SPDX vocabulary but is not a conformant SPDX 3 document;
+spdx3.py converts it to one.
 """
 import uuid
 from datetime import datetime, timezone
@@ -20,6 +22,7 @@ def generate_spdx(
     hub_cards: dict | None = None,
     cves_by_package: dict | None = None,
     provenance_gaps: list[str] | None = None,
+    scan_issues: list[str] | None = None,
 ) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     doc_id = f"SPDXRef-DOCUMENT-{uuid.uuid4().hex[:8]}"
@@ -89,13 +92,21 @@ def generate_spdx(
             "type": "software_package",
             "name": dep.name,
             "versionInfo": dep.version,
-            "licenseConcluded": lr.spdx_id if lr else "NOASSERTION",
+            "licenseConcluded": (lr.spdx_id if lr else None) or "NOASSERTION",
             "licenseDeclared": lr.license if lr else "NOASSERTION",
-            "complianceStatus": "compliant" if (lr and lr.allowed) else "non-compliant",
+            "complianceStatus": (
+                "compliant" if lr and lr.allowed
+                else "non-compliant" if lr and lr.spdx_id
+                else "unknown"
+            ),
+            "installed": getattr(dep, "installed", True),
+            "cveStatus": getattr(dep, "cve_status", "not_checked"),
         }
         if dep.vulnerabilities:
             elem["vulnerabilities"] = dep.vulnerabilities
-        pkg_cves = cves_by_package.get(dep.name)
+        # The same package may appear in two versions (e.g. prod and dev requirements)
+        pkg_cves = [c for c in cves_by_package.get(dep.name, [])
+                    if c.installed_version == dep.version]
         if pkg_cves:
             elem["cves"] = [
                 {
@@ -246,7 +257,13 @@ def generate_spdx(
             "cveSeverityCounts": severity_counts,
             "gdprFlags": sum(1 for f in gdpr_flags if getattr(f, "regulation", "GDPR") in ("GDPR", "GDPR+LGPD")),
             "lgpdFlags": sum(1 for f in gdpr_flags if getattr(f, "regulation", "") in ("LGPD", "GDPR+LGPD")),
-            "nonCompliantLicenses": sum(1 for r in license_results if not r.allowed),
+            "nonCompliantLicenses": sum(1 for r in license_results if not r.allowed and r.spdx_id),
+            "unknownLicenses": sum(1 for r in license_results if not r.spdx_id),
+            "cveNotChecked": {
+                status: n for status in ("failed", "unresolved", "not_checked")
+                if (n := sum(1 for d in dependencies
+                             if getattr(d, "cve_status", "not_checked") == status))
+            },
             "hubEnrichedModels": len(hub_cards),
         },
         "elements": elements,
@@ -263,7 +280,7 @@ def generate_spdx(
         ],
         "vulnerabilities": vuln_summary.all_vulns,
         "cvesByPackage": {
-            f"{pkg}=={cve_list[0].installed_version}": [
+            f"{pkg}=={version}": [
                 {
                     "vulnId": c.vuln_id,
                     "cveId": c.cve_id,
@@ -278,12 +295,14 @@ def generate_spdx(
                     "published": c.published,
                     "modified": c.modified,
                 }
-                for c in cve_list
+                for c in cve_list if c.installed_version == version
             ]
-            for pkg, cve_list in cves_by_package.items() if cve_list
+            for pkg, cve_list in cves_by_package.items()
+            for version in sorted({c.installed_version for c in cve_list})
         },
         "auditTrail": audit_trail,
         "provenanceGaps": provenance_gaps or [],
+        "scanIssues": scan_issues or [],
     }
 
 

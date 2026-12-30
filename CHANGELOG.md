@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `NOT VERIFIED` verdict for scans where a check could not run
+- `scan --fail-on` to fail CI on a given verdict (the default exit code is still 0)
+- `scan --spdx` to export standard SPDX 3.0.1 JSON-LD
+- Poetry dependencies, `-r` includes, and environments without pip
+- `resolve`: Bedrock ids without region, other geographies and providers, ARNs; bare `o1`/`o3`
+
+### Fixed
+
+- Fix versions are now read from OSV; every CVE used to be shown as "No fix available"
+- Failed OSV lookups are no longer reported as "None found"
+- Declared dependencies that are not installed are no longer dropped, and exact pins win over the version installed next to `ai-bom`
+- Dangerous pickles are detected in every protocol, in `.bin`/`.joblib` files and without a `config.json`; unsafe ones now fail the verdict
+- License expressions are evaluated (`AND`/`OR`/`WITH`); `GPL-3.0-only AND BSD-3-Clause` used to pass as BSD
+- `--output` and `--output-dir` win over `output.path` in the config file
+
+### Changed
+
+- `nonCompliantLicenses` no longer counts unknown licenses, now in `unknownLicenses`
+- The CLI and the dashboard share the same verdict logic
+
 ## [0.1.0] - 2026-05-09
 
 ### Added

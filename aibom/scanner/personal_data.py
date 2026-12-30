@@ -80,6 +80,10 @@ CATEGORIES: tuple[Category, ...] = (
         "certidao nascimento", "matricula", "national id", "tax id", "titulo eleitoral", "nit",
         "inscricao", "num doc", "nr doc", "nr documento", "doc identidade", "ra aluno",
     )),
+    Category("person_document", "document about a person", False, (
+        "curriculo", "curriculum vitae", "resume text", "resume content", "resume data",
+        "resume details", "raw resume", "parsed resume", "resumes", "cv text", "ficha cadastral",
+    )),
     Category("name", "person's name", False, (
         "nome completo", "nm completo", "nome cliente", "nome paciente", "nome usuario", "nome aluno",
         "nome mae", "nome pai", "nome social", "nome titular", "nome funcionario", "sobrenome",
@@ -118,7 +122,7 @@ CATEGORIES: tuple[Category, ...] = (
         "resume url", "escol", "nivel escolar",
     )),
     Category("demographic", "demographic data", False, (
-        "sexo", "sex", "genero", "gender", "gen", "estado civil", "marital status", "escolaridade",
+        "sexo", "sex", "genero", "gender", "estado civil", "marital status", "escolaridade",
         "nacionalidade", "nationality", "naturalidade", "dependentes", "dependents", "filhos",
     )),
 )
@@ -154,7 +158,7 @@ _PEOPLE = {
 # Words that turn a personal term into something about a thing or a company
 _NOT_PERSONAL = {
     "produto", "product", "arquivo", "file", "empresa", "company", "cnpj", "fornecedor",
-    "forn", "supplier", "modelo", "model", "loja", "store", "host", "server", "servidor", "template",
+    "forn", "supplier", "modelo", "model", "loja", "store", "growth", "revenue", "statement", "comprehensive", "host", "server", "servidor", "template",
 }
 
 
@@ -284,12 +288,17 @@ def classify_column(column: str) -> Optional[Category]:
         return None
     for term, category_id in _TERMS:
         n = len(term)
-        if any(tuple(words[i:i + n]) == term for i in range(len(words) - n + 1)):
+        if any(_same_term(words[i:i + n], term) for i in range(len(words) - n + 1)):
             return _BY_ID[category_id]
     people = set(words) & _PEOPLE
     if people and (set(words) & (_NAME_WORDS | _ID_WORDS) or len(words) == 1):
         return _BY_ID["name" if set(words) & _NAME_WORDS or len(words) == 1 else "online_id"]
     return None
+
+
+def _same_term(words: list[str], term: tuple[str, ...]) -> bool:
+    """Compare word by word, accepting a plural "s": "prontuarios" is "prontuario"."""
+    return all(w == t or (len(t) > 3 and w == t + "s") for w, t in zip(words, term))
 
 
 def _is_plausible_name(column: str) -> bool:

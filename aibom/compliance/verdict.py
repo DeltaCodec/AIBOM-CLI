@@ -47,10 +47,12 @@ class Verdict:
 
 def evaluate(bom: dict) -> Verdict:
     rows = [_licenses(bom), _vulnerabilities(bom), _privacy(bom), _datasets(bom), _models(bom)]
+    if bom.get("llmApiCalls"):
+        rows.append(_llm_apis(bom))
     issues = bom.get("scanIssues") or []
     if issues:
-        rows.insert(0, Row("Dependencies", "unverified",
-                           f"{_n(len(issues), 'problem')} reading the project's dependencies"))
+        rows.insert(0, Row("Coverage", "unverified",
+                           f"{_n(len(issues), 'item')} could not be analyzed"))
     statuses = {r.status for r in rows}
     overall = next((v for status, v in _VERDICTS if status in statuses), COMPLIANT)
     return Verdict(rows, overall)
@@ -127,6 +129,28 @@ def _privacy(bom: dict) -> Row:
     label = "flagged HIGH risk" if high else "flagged"
     parts.append(f"{_n(len(shown), 'dataset')} {label} ({names})")
     return Row("Privacy", "amber", "; ".join(parts + unchecked))
+
+
+def _llm_apis(bom: dict) -> Row:
+    """Calling an LLM is not a finding; what the code puts in the call may be."""
+    calls = bom["llmApiCalls"]
+
+    def names(selected: list[dict]) -> str:
+        return ", ".join(sorted({c["provider"] for c in selected}))
+
+    external = [c for c in calls if c["provider"] != "local model"]
+    personal = [c for c in external if c["content"] == "personal"]
+    unknown = [c for c in external if c["content"] == "undetermined"]
+    if personal:
+        fields = {f["field"] for c in personal for f in c["personalFields"]}
+        sensitive = any(f["sensitive"] for c in personal for f in c["personalFields"])
+        kind = "personal data, some sensitive," if sensitive else "personal data"
+        return Row("LLM APIs", "amber", f"{kind} may be sent to {names(personal)} "
+                                        f"({', '.join(sorted(fields)[:4])})")
+    if unknown:
+        return Row("LLM APIs", "unverified",
+                   f"content of {_n(len(unknown), 'call')} to {names(unknown)} not determined")
+    return Row("LLM APIs", "green", "No personal data found in calls")
 
 
 def _datasets(bom: dict) -> Row:

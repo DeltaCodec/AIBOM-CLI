@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .cve import has_no_fix
+from .priorities import ACT, RECORD, REVIEW, SOON, priority_of
 
 COMPLIANT = "COMPLIANT"
 NOT_VERIFIED = "NOT VERIFIED"
@@ -47,8 +47,10 @@ class Verdict:
 
 def evaluate(bom: dict) -> Verdict:
     rows = [_licenses(bom), _vulnerabilities(bom), _privacy(bom), _datasets(bom), _models(bom)]
-    if bom.get("llmApiCalls"):
+    if bom.get("llmApiCalls") or bom.get("aiNotAnalyzed") or bom.get("aiReview"):
         rows.append(_llm_apis(bom))
+    if bom.get("lgpd"):
+        rows.append(_lgpd(bom["lgpd"]))
     issues = bom.get("scanIssues") or []
     if issues:
         rows.insert(0, Row("Coverage", "unverified",
@@ -63,11 +65,14 @@ def _n(count: int, noun: str) -> str:
 
 
 def _licenses(bom: dict) -> Row:
+    """A license outside the list needs a decision, which is rarely "stop everything"."""
     s = bom.get("summary", {})
-    bad = s.get("nonCompliantLicenses", 0)
+    bad = s.get("nonCompliantLicenses", 0) - s.get("nonCompliantLicensesDev", 0)
     unknown = s.get("unknownLicenses", 0)
     if bad:
-        return Row("Licenses", "red", _n(bad, "non-compliant package"))
+        strict = s.get("licensePolicy") == "strict"
+        return Row("Licenses", "red" if strict else "amber",
+                   f"{_n(bad, 'package')} with a license {'not allowed' if strict else 'to review'}")
     if unknown:
         return Row("Licenses", "unverified", f"{_n(unknown, 'package')} with unknown license")
     return Row("Licenses", "green", "All compliant")
@@ -75,35 +80,32 @@ def _licenses(bom: dict) -> Row:
 
 def _vulnerabilities(bom: dict) -> Row:
     s = bom.get("summary", {})
-    total = s.get("totalCVEs", 0)
-    severities = s.get("cveSeverityCounts", {})
-    serious = severities.get("CRITICAL", 0) + severities.get("HIGH", 0)
-    no_fix = sum(
-        1 for cves in bom.get("cvesByPackage", {}).values() for c in cves
-        if has_no_fix(c.get("suggestion", "")) and c.get("severity") in ("CRITICAL", "HIGH")
-    )
+    count = {ACT: 0, SOON: 0, REVIEW: 0, RECORD: 0}
+    for cves in bom.get("cvesByPackage", {}).values():
+        for c in cves:
+            count[priority_of(c)] += 1
     not_checked = {k: n for k, n in s.get("cveNotChecked", {}).items() if n}
     unchecked = sum(not_checked.values())
     reasons = ", ".join(_UNCHECKED_REASONS.get(k, k) for k in not_checked)
-    suffix = f"; {_n(unchecked, 'package')} not checked ({reasons})" if unchecked else ""
 
-    if no_fix:
-        status, text = "red", f"{no_fix} high/critical with no confirmed fix"
-    elif serious:
-        status, text = "amber", f"{serious} high/critical — fix available"
-    elif total:
-        status, text = "amber", f"{total} found, none rated high/critical"
-    elif unchecked:
-        return Row("Vulnerabilities", "unverified", suffix.lstrip("; "))
-    else:
-        status, text = "green", "None found"
-    return Row("Vulnerabilities", status, text + suffix)
+    parts = [f"{count[ACT]} to fix now"] if count[ACT] else []
+    parts += [f"{count[SOON]} to fix soon"] if count[SOON] else []
+    parts += [f"{count[REVIEW]} to review"] if count[REVIEW] else []
+    parts += [f"{count[RECORD]} minor or in development tools"] if count[RECORD] else []
+    parts += [f"{_n(unchecked, 'package')} not checked ({reasons})"] if unchecked else []
+    status = ("red" if count[ACT] else "amber" if count[SOON] or count[REVIEW] else
+              "unverified" if unchecked else "green")
+    return Row("Vulnerabilities", status, "; ".join(parts) or "None found")
 
 
 def _privacy(bom: dict) -> Row:
     # What a third-party model was trained on is information, not a finding about the project
     flags = [f for f in bom.get("gdprFlags", []) if f.get("origin") != "model_training"]
     files = bom.get("personalData", [])
+    # Files covered by the LGPD declaration are judged by its own rules
+    declared = {f["path"].rpartition("/")[2] for f in files if f.get("declaredBy")}
+    files = [f for f in files if not f.get("declaredBy")]
+    flags = [f for f in flags if str(f.get("dataset", "")).rpartition("/")[2] not in declared]
     parts = []
     with_personal = [f for f in files if f.get("personalColumns")]
     if with_personal:
@@ -122,6 +124,9 @@ def _privacy(bom: dict) -> Row:
             return Row("Privacy", "amber", "; ".join(parts + unchecked))
         if unchecked:
             return Row("Privacy", "unverified", "; ".join(unchecked))
+        if declared:
+            return Row("Privacy", "green", f"{_n(len(declared), 'data file')} covered by the LGPD "
+                                           "declaration, see LGPD")
         return Row("Privacy", "green", "No flags")
     high = [f for f in flags if f.get("riskLevel") == "HIGH"]
     shown = high or flags
@@ -133,24 +138,58 @@ def _privacy(bom: dict) -> Row:
 
 def _llm_apis(bom: dict) -> Row:
     """Calling an LLM is not a finding; what the code puts in the call may be."""
-    calls = bom["llmApiCalls"]
+    calls = bom.get("llmApiCalls", [])
 
     def names(selected: list[dict]) -> str:
         return ", ".join(sorted({c["provider"] for c in selected}))
 
-    external = [c for c in calls if c["provider"] != "local model"]
+    external = [c for c in calls if c["provider"] != "local model" and not c.get("declaredBy")]
     personal = [c for c in external if c["content"] == "personal"]
     unknown = [c for c in external if c["content"] == "undetermined"]
+    people = [c for c in external if c["content"] == "user_content"]
+    ignored = bom.get("summary", {}).get("userInput") == "ignore"
+    flows = (bom.get("aiReview") or {}).get("flows", [])
+    unread = bom.get("aiNotAnalyzed", [])
     if personal:
         fields = {f["field"] for c in personal for f in c["personalFields"]}
         sensitive = any(f["sensitive"] for c in personal for f in c["personalFields"])
         kind = "personal data, some sensitive," if sensitive else "personal data"
         return Row("LLM APIs", "amber", f"{kind} may be sent to {names(personal)} "
                                         f"({', '.join(sorted(fields)[:4])})")
+    if flows:
+        proven = sum(f["supported"] for f in flows)
+        return Row("LLM APIs", "amber",
+                   f"personal data may be sent to {names(flows)}, according to a language model "
+                   f"({proven} of {len(flows)} with evidence in the code)")
+    if people and not ignored:
+        return Row("LLM APIs", "amber", f"what people type, say or upload is sent to {names(people)}; "
+                                        "it may hold personal data")
     if unknown:
         return Row("LLM APIs", "unverified",
                    f"content of {_n(len(unknown), 'call')} to {names(unknown)} not determined")
+    if unread:
+        return Row("LLM APIs", "unverified",
+                   f"{_n(len(unread), 'file')} using AI, what they send was not determined")
+    covered = [c for c in calls if c.get("declaredBy")]
+    if covered:
+        return Row("LLM APIs", "green", f"{_n(len(covered), 'call')} to {names(covered)} covered by "
+                                        "the LGPD declaration, see LGPD")
+    if people:
+        return Row("LLM APIs", "green", f"what people send goes to {names(people)}; not reviewed, by configuration "
+                                        "(user_input: ignore)")
     return Row("LLM APIs", "green", "No personal data found in calls")
+
+
+def _lgpd(lgpd: dict) -> Row:
+    """What the project declares about the LGPD, checked against the scan."""
+    count = {s: sum(1 for f in lgpd["findings"] if f["status"] == s)
+             for s in ("contradiction", "confirm", "pending")}
+    parts = [_n(count["contradiction"], "contradiction")] if count["contradiction"] else []
+    parts += [f"{count['confirm']} to confirm"] if count["confirm"] else []
+    parts += [f"{count['pending']} unanswered"] if count["pending"] else []
+    if not parts:
+        return Row("LGPD", "green", "Declaration complete in the points checked (not legal advice)")
+    return Row("LGPD", "red" if count["contradiction"] else "amber", ", ".join(parts))
 
 
 def _datasets(bom: dict) -> Row:

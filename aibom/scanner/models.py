@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional
 
 from .model_inspector import ModelInspection, inspect_model_dir, inspect_pickle_file
+from .textfile import read_text
 
 MODEL_EXTENSIONS = {
     ".pt", ".pth", ".bin", ".ckpt", ".safetensors",
@@ -208,7 +209,7 @@ def _guess_hf_id(path: Path) -> Optional[str]:
     if config.exists():
         try:
             import json
-            data = json.loads(config.read_text())
+            data = json.loads(read_text(config))
             val = data.get("_name_or_path", "")
             # Only use it if it looks like an HF model ID (org/name), not a local path
             if val and "/" in val and not val.startswith("/") and not val.startswith("."):

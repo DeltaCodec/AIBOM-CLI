@@ -1,7 +1,9 @@
 import json
+import os
 import re
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -11,23 +13,36 @@ import rich.box
 import yaml
 from rich.console import Console
 from rich.markup import escape
+from rich.padding import Padding
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.rule import Rule
 from rich.table import Table
 
+from aibom import __version__
 from aibom.banner import print_banner
 from aibom.compliance import (
     FAIL_ON,
     check_licenses,
     enrich_cves,
     evaluate,
+    first_actions,
     flag_gdpr,
+    known_exploited,
     scan_cves_direct,
     summarize_vulnerabilities,
 )
 from aibom.compliance.cve import has_no_fix
-from aibom.output import AuditTrail, generate_spdx, to_spdx3
+from aibom.compliance.lgpd import apply_declaration, draft_section
+from aibom.compliance.priorities import ACT, RECORD, REVIEW, SOON, priority_of
+from aibom.output import (
+    AuditTrail,
+    add_ai_services,
+    count_user_content_as_personal,
+    generate_spdx,
+    to_spdx3,
+)
+from aibom.report import LANGUAGES, ai_use, contents, default_language, describe, gaps, text
 from aibom.scanner import (
     classify_eu_ai_act,
     detect_frameworks,
@@ -42,11 +57,14 @@ from aibom.scanner import (
     scan_hf_cache,
     scan_models,
 )
+from aibom.scanner.ai_review import MAX_REQUESTS, Plan, review_ai_use
+from aibom.scanner.ai_traces import find_ai_traces
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
 from aibom.scanner.llm_apis import scan_llm_apis
 from aibom.scanner.personal_data import scan_personal_data
+from aibom.scanner.usage import mark_imported
 
 console = Console()
 
@@ -237,15 +255,46 @@ def _infer_snapshot_deps(snapshot: Path) -> list[Dependency]:
         if not version:
             version = _pypi_latest_version(pkg)
         # 5. unknown
-        deps.append(Dependency(name=pkg, version=version or "unknown"))
+        deps.append(Dependency(name=pkg, version=version or "unknown", direct=True))
 
     return deps
 
 
+def _grouped(issues: list[str]) -> list[str]:
+    """The same problem once, with how many times it happened."""
+    count = Counter(issues)
+    return [issue if n == 1 else f"{issue} ({n} times)" for issue, n in count.items()]
+
+
 @click.group()
-@click.version_option("0.1.0", prog_name="veribom")
+@click.version_option(__version__, prog_name="veribom")
 def main():
     """AI Bill of Materials generator for ML projects."""
+
+
+def _accepts(plan: Plan, lang: str) -> bool:
+    """Ask before sending code to a service that may charge for it."""
+    count = f"{plan.tokens:,}"
+    if lang == "pt":
+        count = count.replace(",", ".")
+        text = (f"\nO --ai-review vai enviar código deste projeto para {plan.host} (modelo {plan.model}):\n"
+                f"  {plan.files} arquivo(s), em pelo menos {plan.requests} pedidos e no máximo {plan.limit}\n"
+                f"  cerca de {count} tokens só na primeira leitura; as respostas e as conferências somam mais\n"
+                "O veribom não sabe o preço. Se o serviço for pago, a cobrança vai para a sua conta.")
+        question = "Enviar? [s/N]"
+    else:
+        text = (f"\n--ai-review will send code of this project to {plan.host} (model {plan.model}):\n"
+                f"  {plan.files} file(s), in at least {plan.requests} requests and at most {plan.limit}\n"
+                f"  about {count} tokens in the first reading alone; answers and checks add more\n"
+                "veribom does not know the price. If the service is paid, it is charged to your account.")
+        question = "Send? [y/N]"
+    click.echo(text, err=True)
+    try:
+        answer = click.prompt(question, default="", show_default=False, err=True)
+        return answer.strip().lower() in {"s", "sim", "y", "yes"}
+    except click.Abort:            # nobody to answer, as in CI: --yes is needed
+        click.echo("", err=True)
+        return False
 
 
 @main.command()
@@ -263,9 +312,24 @@ def main():
               help="Also write a standard SPDX 3.0.1 JSON-LD document to this path")
 @click.option("--fail-on", type=click.Choice(list(FAIL_ON)), default=None,
               help="Exit with code 1 when the verdict is this or worse (default: always exit 0)")
+@click.option("--use-environment", is_flag=True,
+              help="Take versions from the packages installed next to veribom. Only for when it "
+                   "runs in the project's own environment")
 @click.option("--inspect-values", is_flag=True,
               help="Also look for CPFs, emails and phones in a sample of data values "
                    "(values are never stored; default: column names only)")
+@click.option("--ai-review", is_flag=True,
+              help="Send the code that uses AI to a language model, which says what personal data it "
+                   "sends. Needs --ai-url and --ai-model; the key goes in VERIBOM_AI_KEY")
+@click.option("--ai-url", envvar="VERIBOM_AI_URL", default=None,
+              help="OpenAI-compatible address, e.g. http://localhost:11434/v1 for a local model")
+@click.option("--ai-model", envvar="VERIBOM_AI_MODEL", default=None, help="Model used by --ai-review")
+@click.option("--ai-max-requests", type=click.IntRange(min=1), default=MAX_REQUESTS, show_default=True,
+              help="--ai-review never makes more requests than this, retries included")
+@click.option("--yes", "-y", is_flag=True, help="Send the code to the --ai-url service without asking first")
+@click.option("--details", is_flag=True, help="Print every table instead of the one-screen report")
+@click.option("--lang", type=click.Choice(LANGUAGES), default=None,
+              help="Language of the report (default: `language` in the config, or the system's)")
 @click.option("--quiet", "-q", is_flag=True, help="Suppress progress output")
 def scan(
     project_path: str,
@@ -280,21 +344,43 @@ def scan(
     no_cache: bool,
     spdx_output: Optional[str],
     fail_on: Optional[str],
+    use_environment: bool,
+    ai_review: bool,
+    ai_url: Optional[str],
+    ai_model: Optional[str],
+    ai_max_requests: int,
+    yes: bool,
+    details: bool,
+    lang: Optional[str],
     inspect_values: bool,
     quiet: bool,
 ):
     """Scan a project directory and generate an AI-BOM."""
+    # Only from the user: a scanned project must not choose where its code, or a key, is sent
+    if ai_review and not (ai_url and ai_model):
+        raise click.UsageError("--ai-review needs --ai-url and --ai-model")
     _scan_start = time.perf_counter()
-    if not quiet:
+    if details and not quiet:
         print_banner(console)
-    cfg = _load_config(config)
+    config_issues: list[str] = []
+    cfg = _load_config(_find_config(config, project_path), config_issues)
+    if lang is None:
+        lang = cfg.get("language") if cfg.get("language") in LANGUAGES else default_language()
     project_name = cfg.get("project", {}).get("name") or Path(project_path).resolve().name
     project_version = cfg.get("project", {}).get("version") or "0.0.0"
     # Command-line flags win over the config file
     config_output = None if output_dir else (cfg.get("output") or {}).get("path")
     output_path = output or config_output or _auto_output_name(project_name, output_dir)
 
-    scan_issues: list[str] = []
+    scan_issues: list[str] = config_issues
+    license_policy = cfg.get("license_policy", "review")
+    if license_policy not in ("review", "strict"):
+        scan_issues.append("aibom.yaml: license_policy must be review or strict; strict was used")
+        license_policy = "strict"
+    user_input = cfg.get("user_input", "review")
+    if user_input not in ("review", "personal", "ignore"):
+        scan_issues.append("aibom.yaml: user_input must be review, personal or ignore; review was used")
+        user_input = "review"
     audit = AuditTrail()
     audit.record("scan_started", project=project_name, path=project_path)
 
@@ -322,14 +408,15 @@ def scan(
             # otherwise it falls back to the full env and bleeds every installed package.
             has_reqs = any(scan_target.glob("requirements*.txt"))
             if has_reqs:
-                deps = scan_dependencies(str(scan_target), scan_issues)
+                deps = scan_dependencies(str(scan_target), scan_issues, use_environment)
             else:
                 progress.update(t, description="Inferring model runtime requirements...")
                 deps = _infer_snapshot_deps(scan_target)
             progress.update(t, description=f"Found {len(deps)} inferred requirement(s)")
         else:
-            deps = scan_dependencies(project_path, scan_issues)
+            deps = scan_dependencies(project_path, scan_issues, use_environment)
             progress.update(t, description=f"Found {len(deps)} packages")
+            mark_imported(project_path, deps)
         audit.record("deps_scanned", count=len(deps))
 
         progress.update(t, description="Scanning source code for model/dataset references...")
@@ -426,8 +513,41 @@ def scan(
         audit.record("personal_data_scanned", files=len(personal_data), values=inspect_values)
 
         progress.update(t, description="Looking for LLM API calls...")
-        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues)
-        audit.record("llm_apis_scanned", calls=len(llm_calls))
+        sdk_uses: list = []
+        analyzed: set[str] = set()
+        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues, sdk_uses, analyzed)
+        traces, addresses = find_ai_traces(effective_scan_path)
+        known = {(u.provider, u.file) for u in sdk_uses} | {(c.provider, c.file) for c in llm_calls}
+        sdk_uses += [u for u in addresses if (u.provider, u.file) not in known]
+        not_analyzed = sorted(set(traces) - analyzed)
+        audit.record("llm_apis_scanned", calls=len(llm_calls), notAnalyzed=len(not_analyzed))
+        review = None
+        if ai_review and traces:
+            def approve(plan: Plan) -> bool:
+                if not (yes or plan.local):
+                    progress.stop()
+                    accepted = _accepts(plan, lang)
+                    progress.start()
+                    if not accepted:
+                        return False
+                progress.update(t, description=f"Sending code that uses AI to {plan.host}...")
+                return True
+
+            review = review_ai_use(
+                effective_scan_path, traces, {u.provider for u in sdk_uses} | {c.provider for c in llm_calls},
+                ai_url, ai_model, os.environ.get("VERIBOM_AI_KEY"), ai_max_requests, approve)
+            if review is None:
+                scan_issues.append("--ai-review was not run: the code was not sent")
+        if review:
+            if review.limit_reached:
+                scan_issues.append(f"The language model review stopped at the limit of {ai_max_requests} request(s) "
+                                   "(--ai-max-requests): it is incomplete")
+            if review.errors:
+                scan_issues.append(f"The language model did not answer {len(review.errors)} request(s) "
+                                   f"({', '.join(sorted(set(review.errors)))})")
+            if review.files_left_out:
+                scan_issues.append(f"{review.files_left_out} file(s) were not read by the language model")
+            audit.record("ai_review", host=review.host, model=ai_model, files=review.files_read)
 
         if not no_cve and deps:
             progress.update(t, description=f"Querying OSV for CVEs ({len(deps)} package(s))...")
@@ -437,6 +557,8 @@ def scan(
         if any(d.vulnerabilities for d in deps):
             progress.update(t, description="Enriching CVE details from OSV...")
             cves_by_package = enrich_cves(deps)
+            if known_exploited() is None:
+                scan_issues.append("The list of flaws used in real attacks (CISA KEV) could not be read")
             audit.record("cves_enriched", count=sum(len(v) for v in cves_by_package.values()))
 
         # After enrichment, which fills in the fix versions
@@ -466,6 +588,19 @@ def scan(
             llm_calls=llm_calls,
         )
 
+        bom["scanIssues"] = _grouped(bom["scanIssues"])
+        bom["aiNotAnalyzed"] = not_analyzed
+        if review:
+            bom["aiReview"] = review.to_dict()
+        bom["summary"]["userInput"] = user_input
+        if user_input == "personal":
+            count_user_content_as_personal(bom)
+        if cfg.get("lgpd") is not None:
+            apply_declaration(bom, cfg["lgpd"], sdk_uses=sdk_uses)
+        add_ai_services(bom, sdk_uses)
+        bom["summary"]["licensePolicy"] = license_policy
+        bom["firstActions"] = first_actions(bom)
+
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(bom, indent=2))
@@ -483,7 +618,9 @@ def scan(
         progress.update(t, description=f"[green]Done → {out.resolve()}[/]")
 
     verdict = evaluate(bom)
-    if not quiet:
+    if not quiet and not details:
+        _print_report(bom, verdict.overall, project_name, lang, str(out), project_path)
+    if not quiet and details:
         _print_summary(bom, license_results, gdpr_flags, vuln_summary, provenance_gaps, missing_deps)
         _print_compliance_summary(verdict)
         console.print(
@@ -601,6 +738,42 @@ def resolve(model_ids: tuple[str, ...]):
     sys.exit(exit_code)
 
 
+@main.group()
+def lgpd():
+    """Declare how personal data is used, for the LGPD checks."""
+
+
+@lgpd.command("init")
+@click.argument("project_path", default=".", type=click.Path(exists=True, file_okay=False))
+@click.option("--stdout", is_flag=True, help="Print the draft instead of writing it")
+def lgpd_init(project_path: str, stdout: bool):
+    """Add a draft `lgpd:` section to the project's aibom.yaml, from what a scan finds."""
+    root = Path(project_path)
+    target = root / "aibom.yaml"
+    issues: list[str] = []
+    cfg = _load_config(target, issues)
+    if issues or cfg.get("lgpd") is not None:
+        reason = "could not be read" if issues else "already has an lgpd section"
+        raise click.ClickException(f"{target} {reason}; nothing was changed")
+
+    files = scan_personal_data(project_path)
+    sdk_uses: list = []
+    bom = {
+        "personalData": [f.to_dict() for f in files],
+        "llmApiCalls": [c.to_dict() for c in scan_llm_apis(project_path, files, sdk_uses=sdk_uses)],
+    }
+    draft = draft_section(bom, sdk_uses)
+    if stdout:
+        click.echo(draft, nl=False)
+        return
+    before = target.read_text(encoding="utf-8") if target.exists() else ""
+    if before and not before.endswith("\n"):
+        before += "\n"
+    target.write_text(before + ("\n" if before else "") + draft, encoding="utf-8")
+    console.print(f"[#7dd3b0]Rascunho adicionado a[/] {escape(str(target))}\n"
+                  "Complete os campos vazios e rode [bold]veribom scan[/] de novo.")
+
+
 _MODEL_WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".onnx", ".h5"}
 
 
@@ -622,13 +795,23 @@ def _auto_output_name(project_name: str, output_dir: Optional[str]) -> str:
     return filename
 
 
-def _load_config(path: str) -> dict:
+def _find_config(path: str, project_path: str) -> Path:
+    """The given path, or a file of that name in the scanned project."""
     p = Path(path)
+    in_project = Path(project_path) / path
+    return in_project if not p.exists() and not p.is_absolute() and in_project.exists() else p
+
+
+def _load_config(p: Path, issues: list[str]) -> dict:
     if not p.exists():
         return {}
     try:
-        return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        if not isinstance(cfg, dict):
+            raise ValueError("expected key: value pairs")
+        return cfg
     except Exception as exc:
+        issues.append(f"{p.name}: could not be read, so nothing declared in it was used")
         console.print(f"[#f0c070]Warning:[/] could not parse config {p}: {exc}")
         return {}
 
@@ -690,6 +873,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         f"Packages [bold white]{s['totalDependencies']}[/]  [dim]·[/]  "
         f"Datasets [bold white]{s['totalDatasets']}[/]  [dim]·[/]  "
         f"Models [bold white]{s['totalModels']}[/]  [dim]·[/]  "
+        f"AI services [bold white]{s.get('totalAiServices', 0)}[/]  [dim]·[/]  "
         f"{fw_part}"
         f"{cve_part}"
     )
@@ -700,6 +884,8 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         border_style="#7dd3b0",
         padding=(0, 2),
     ))
+
+    _print_first_actions(bom)
 
     # ── Dependencies table ────────────────────────────────────────────────────
     if license_results:
@@ -717,7 +903,13 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         dt.add_column("Compliance", no_wrap=True)
         dt.add_column("CVEs",       no_wrap=True, justify="right")
 
-        for r in sorted(license_results, key=lambda x: x.package.lower()):
+        shown = sorted(license_results, key=lambda x: x.package.lower())
+        if len(shown) > 60:
+            # Real projects lock hundreds of packages: show the ones that need a look
+            urgent = {p.partition("==")[0] for p, cves in cves_by_package.items()
+                      if any(priority_of(c) in (ACT, SOON) for c in cves)}
+            shown = [r for r in shown if r.package in urgent]
+        for r in shown:
             if r.allowed:
                 comp = "[#7dd3b0]compliant[/]"
             elif r.spdx_id:
@@ -736,6 +928,9 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
             dt.add_row(r.package, ver, lic, comp, cve_cell)
 
         console.print(dt)
+        if len(shown) < len(license_results):
+            console.print(f"[dim]{len(license_results) - len(shown)} other packages "
+                          "are listed in the BOM file[/]")
 
     # ── Scan issues ───────────────────────────────────────────────────────────
     if bom.get("scanIssues"):
@@ -765,28 +960,24 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         t.add_column("CVE ID",     no_wrap=True)
         t.add_column("Severity",   no_wrap=True)
 
-        no_fix_packages: list[str] = []
-        for pinned, cve_list in sorted(cves_by_package.items()):
+        # A real project can have hundreds: the table shows the ones to act on, or else to review
+        rows = [(pinned, c) for pinned, cve_list in sorted(cves_by_package.items()) for c in cve_list]
+        count = {p: sum(priority_of(c) == p for _, c in rows) for p in (ACT, SOON, REVIEW, RECORD)}
+        level = next((p for p in count if count[p]), RECORD)
+        shown = [r for r in rows if priority_of(r[1]) == level][:40]
+        for pinned, c in shown:
             pkg, _, ver = pinned.partition("==")
-            for c in cve_list:
-                sev = c["severity"]
-                color = _SEVERITY_COLOR.get(sev, "white")
-                fix = _target_version(c["suggestion"])
-                if "No fix" in c.get("suggestion", ""):
-                    no_fix_packages.append(f"{pkg} ({c['cveId'] or c['vulnId']})")
-                t.add_row(
-                    pkg,
-                    ver or c["installedVersion"],
-                    fix,
-                    c["vulnId"],
-                    c["cveId"] or "[dim]—[/]",
-                    f"[{color}]{sev}[/]",
-                )
+            sev = c["severity"]
+            t.add_row(
+                pkg, ver or c["installedVersion"], _target_version(c["suggestion"]),
+                c["vulnId"], c["cveId"] or "[dim]—[/]",
+                f"[{_SEVERITY_COLOR.get(sev, 'white')}]{sev}[/]",
+            )
+        console.print(f"[#e06c6c]{count[ACT]} to fix now[/]  ·  [#f0c070]{count[SOON]} soon[/]  ·  [#f0c070]{count[REVIEW]} to review[/]  ·  "
+                      f"[dim]{count[RECORD]} minor or in development tools[/]")
         console.print(t)
-        if no_fix_packages:
-            console.print()
-            for entry in no_fix_packages:
-                console.print(f"  [#e06c6c bold]⚠ No fix available:[/] {entry} — no upstream patch exists, consider removing or isolating this dependency")
+        if len(shown) < len(rows):
+            console.print(f"[dim]Showing {len(shown)} of {len(rows)}. All are in the BOM file[/]")
 
     # ── Model inspection ──────────────────────────────────────────────────────
     _print_model_inspections(bom)
@@ -853,12 +1044,14 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         console.print(dst)
 
     _print_personal_data(bom)
+    _print_ai_services(bom)
     _print_llm_calls(bom)
+    _print_lgpd(bom)
 
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
         _section("TRAINING DATA NOT LISTED")
-        for gap_model in provenance_gaps:
+        for gap_model in provenance_gaps[:10]:
             console.print(
                 f"  [#e06c6c]•[/] [bold white]{gap_model}[/]  "
                 f"[dim]no datasets listed in its Hugging Face metadata; check the model page[/]"
@@ -961,13 +1154,64 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         ))
 
 
+def _print_first_actions(bom: dict) -> None:
+    if bom.get("firstActions"):
+        _section("START HERE")
+        _print_actions(bom["firstActions"], "en")
+
+
+_LEVEL_COLOR = {ACT: "#e06c6c", SOON: "#f0c070", REVIEW: "#78b4f0"}
+
+
+def _print_actions(actions: list[dict], lang: str) -> None:
+    for i, action in enumerate(actions, 1):
+        item = describe(action, lang)
+        color = _LEVEL_COLOR[item.level]
+        console.print(f"  [bold white]{i}. {escape(item.title)}[/]  [{color}]{text(item.level, lang)}[/]")
+        for line in [item.why, *item.how.splitlines()]:
+            style = "white" if line == item.why else "dim"
+            console.print(Padding(f"[{style}]{escape(line)}[/]", (0, 0, 0, 5)))
+
+
+def _print_report(bom: dict, verdict: str, name: str, lang: str, file: str, path: str) -> None:
+    """One screen: the verdict, what to do first, what is there and what was not checked."""
+    color = _STATUS_STYLE[_VERDICT_STATUS[verdict]][1]
+    console.print(f"\n[bold white]{escape(name)}[/]  [bold {color}]{text(verdict, lang)}[/]")
+    _section(text("ai", lang))
+    for line in ai_use(bom, lang):
+        console.print(Padding(escape(line), (0, 0, 0, 2)))
+    actions = bom.get("firstActions", [])
+    _section(text("first", lang))
+    if actions:
+        _print_actions(actions, lang)
+    else:
+        console.print(f"  {text('nothing', lang)}")
+    _section(text("project", lang))
+    table = Table(show_header=False, box=None, padding=(0, 2))
+    table.add_column(style="dim", no_wrap=True)
+    table.add_column()
+    for label, value in contents(bom, lang):
+        table.add_row(label, escape(value))
+    console.print(table)
+    missing = gaps(bom, lang)
+    if missing:
+        _section(text("gaps", lang))
+        for line in missing:
+            console.print(f"  [#78b4f0]?[/] {escape(line)}")
+    console.print(f"\n[dim]{escape(text('details', lang).format(file=file, path=path))}[/]")
+
+
 def _print_personal_data(bom: dict) -> None:
     files = [f for f in bom.get("personalData", [])
              if f["personalColumns"] or f["freeTextColumns"] or f["status"] == "not_analyzed"]
     if not files:
         return
     _section("PERSONAL DATA IN FILES")
-    for f in files:
+    # Files with a finding come first; the rest may be hundreds of test samples
+    files.sort(key=lambda f: not f["personalColumns"])
+    findings = sum(bool(f["personalColumns"]) for f in files)
+    limit = max(5, min(findings, 15))
+    for f in files[:limit]:
         in_git = "  [#e06c6c]committed to git[/]" if f["trackedByGit"] and f["personalColumns"] else ""
         console.print(f"  [bold white]{escape(f['path'])}[/]{in_git}")
         if f["status"] == "not_analyzed":
@@ -980,6 +1224,67 @@ def _print_personal_data(bom: dict) -> None:
             hint = "" if f["valuesInspected"] else "; try --inspect-values"
             console.print(f"    [#78b4f0]?[/] free text, may hold personal data{hint}: "
                           f"{escape(', '.join(f['freeTextColumns'][:5]))}")
+    if len(files) > limit:
+        console.print(f"  [dim]... and {len(files) - limit} more in the BOM file[/]")
+
+
+_LGPD_STATUS = {
+    "contradiction": ("Contradição", "#e06c6c"),
+    "confirm": ("A confirmar", "#f0c070"),
+    "pending": ("Pendente", "#78b4f0"),
+}
+
+
+def _print_lgpd(bom: dict) -> None:
+    lgpd = bom.get("lgpd")
+    if lgpd is None:
+        found = any(f["personalColumns"] for f in bom.get("personalData", [])) or any(
+            c["content"] == "personal" and c["provider"] != "local model"
+            for c in bom.get("llmApiCalls", []))
+        if found:
+            console.print("\n[dim]Personal data found. Run [bold]veribom lgpd init[/] to declare "
+                          "its purpose and legal basis (LGPD).[/]")
+        return
+    _section("LGPD")
+    findings = lgpd["findings"]
+    if not findings:
+        console.print("  Nenhuma pendência nos pontos verificados. Isto não é parecer jurídico.")
+    for status, (label, color) in _LGPD_STATUS.items():
+        for f in (f for f in findings if f["status"] == status):
+            where = f" {escape(f['treatment'])}:" if f["treatment"] else ""
+            console.print(f"  [{color}]{label}[/]{where} {escape(f['message'])} [dim]({escape(f['article'])})[/]")
+            for e in f["evidence"][:4]:
+                console.print(f"      [dim]{escape(e)}[/]")
+    for d in lgpd["dismissed"]:
+        console.print(f"  [dim]Marcado como não pessoal: {escape(d['field'])} "
+                      f"({d['occurrences']}x) — {escape(d['reason'])}[/]")
+
+
+def _print_ai_services(bom: dict) -> None:
+    services = [e for e in bom.get("elements", []) if e.get("type") == "ai_service"]
+    if not services:
+        return
+    _section("AI SERVICES")
+    t = Table(show_header=True, header_style="bold white", box=rich.box.SIMPLE)
+    for name in ("Provider", "Based in", "Model", "Version", "Personal data", "Seen in"):
+        t.add_column(name, overflow="fold")
+    version = {True: "[#7dd3b0]pinned[/]", False: "[#f0c070]unpinned[/]", None: "[dim]unknown[/]"}
+    for s in services:
+        model = escape(s["model"]) if s["model"] else "[dim]not determined[/]"
+        if s["modelProvider"] and s["modelProvider"] != s["provider"]:
+            model += f" [dim](by {escape(s['modelProvider'])})[/]"
+        data = {"found": "[#f0c070]yes[/]", "none found": "none found"}.get(
+            s["personalData"], "[#78b4f0]not determined[/]")
+        if s["sensitiveData"]:
+            data = "[#e06c6c]yes, sensitive[/]"
+        seen = escape(s["detectedIn"][0])
+        if len(s["detectedIn"]) > 1:
+            seen += f" [dim]+{len(s['detectedIn']) - 1}[/]"
+        if s["testOnly"]:
+            seen += " [dim](tests only)[/]"
+        t.add_row(escape(s["provider"]), s["providerCountry"] or "[dim]—[/]", model,
+                  version[s["versionPinned"]], data, seen)
+    console.print(t)
 
 
 def _print_llm_calls(bom: dict) -> None:
@@ -995,7 +1300,7 @@ def _print_llm_calls(bom: dict) -> None:
         based = f"  [dim]company based in {country}[/]" if country else ""
         console.print(f"  [bold white]{escape(provider)}[/]{based}")
         # Findings first: a long list of undetermined calls must not hide them
-        order = {"personal": 0, "undetermined": 1, "fixed": 2}
+        order = {"personal": 0, "user_content": 1, "undetermined": 2, "fixed": 3}
         group = sorted(group, key=lambda c: (order[c["content"]], c["file"], c["line"]))
         # The same data often reaches several calls: show it once
         merged: dict[tuple, list[dict]] = {}
@@ -1018,6 +1323,11 @@ def _print_llm_calls(bom: dict) -> None:
                 seen = f["seenAt"]
                 seen = f"  [dim]seen at {escape(seen)}[/]" if seen != f"{c['file']}:{c['line']}" else ""
                 console.print(f"      [{color}]{kind}[/]  {escape(f['field'])}{source} — {f['label']}{seen}")
+            for o in c.get("userContent", []) if c["content"] == "user_content" else []:
+                what = {"typed": "what people type", "message": "messages", "file": "uploaded files",
+                        "voice": "voice", "page": "content of the open page"}.get(o["kind"], o["kind"])
+                how = "" if o["proven"] else ", path to this call not seen" if not o.get("linked", True) else ", likely connected, not proven"
+                console.print(f"      [#f0c070]from people[/]  {what}, comes in at {escape(o['where'])}{how}")
             if c["content"] == "undetermined":
                 console.print("      [#78b4f0]?[/] content not determined"
                               + (" (goes through a masking function, not checked)"
@@ -1089,7 +1399,8 @@ def _print_model_inspections(bom: dict) -> None:
     t.add_column("EU AI Act",    no_wrap=True, min_width=9)
     t.add_column("Integrity",    no_wrap=True, min_width=19)
 
-    for elem in inspected:
+    inspected.sort(key=lambda e: (e["inspection"].get("pickleSafe") != "unsafe", not e.get("tamperDetected")))
+    for elem in inspected[:15]:
         insp = elem["inspection"]
         arch = insp.get("architecture") or insp.get("modelType") or "[dim]—[/]"
         params = _fmt_params(insp.get("paramCountEstimate"))
@@ -1136,7 +1447,9 @@ def _print_model_inspections(bom: dict) -> None:
         if elem.get("tamperDetected") is True:
             console.print(f"[#e06c6c bold]TAMPER ALERT:[/] {elem['name']} — SHA256 mismatch vs expected hash")
 
-    for elem in inspected:
+    if len(inspected) > 15:
+        console.print(f"[dim]... and {len(inspected) - 15} more in the BOM file[/]")
+    for elem in inspected[:15]:
         threats = elem["inspection"].get("pickleThreats", [])
         if threats:
             unsafe = elem["inspection"].get("pickleSafe") == "unsafe"

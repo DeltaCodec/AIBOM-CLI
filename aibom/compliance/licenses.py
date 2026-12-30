@@ -17,7 +17,7 @@ _CLASSIFIER_PREFIX = "License :: OSI Approved :: "
 DEFAULT_ALLOWLIST = {
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause",
     "ISC", "Python-2.0", "PSF-2.0", "MPL-2.0", "LGPL-2.1",
-    "Unlicense", "CC0-1.0", "0BSD",
+    "Unlicense", "CC0-1.0", "0BSD", "MIT-0", "BlueOak-1.0.0", "HPND", "Zlib",
 }
 
 SPDX_ALIASES = {
@@ -26,6 +26,11 @@ SPDX_ALIASES = {
     "Apache License 2.0": "Apache-2.0",
     "Apache Software License": "Apache-2.0",
     "MIT License": "MIT",
+    "Expat": "MIT",
+    "Expat License": "MIT",
+    "PSFL": "PSF-2.0",
+    "The Unlicense (Unlicense)": "Unlicense",
+    "The Unlicense": "Unlicense",
     "BSD": "BSD-3-Clause",
     "BSD License": "BSD-3-Clause",
     "BSD-2": "BSD-2-Clause",
@@ -45,6 +50,10 @@ SPDX_ALIASES = {
 }
 
 COPYLEFT = {"GPL-2.0", "GPL-3.0", "LGPL-2.1", "LGPL-3.0", "AGPL-3.0", "MPL-2.0"}
+
+
+# "SEE LICENSE IN LICENSE.md", "Dual License": the terms are somewhere else
+_SAYS_NOTHING = re.compile(r"(?i)see license\b|dual[- ]licen[sc]ed?$|(?:other|custom|license)$")
 
 
 @dataclass
@@ -76,14 +85,19 @@ def check_licenses(
     results = []
     for dep in packages:
         key = dep.name.lower()
+        stated = getattr(dep, "license", None)      # npm lock files include it
 
-        if pypi_map.get(key, ("UNKNOWN", ""))[0] != "UNKNOWN":
+        if stated:
+            raw, source = stated, "lock file"
+        elif pypi_map.get(key, ("UNKNOWN", ""))[0] != "UNKNOWN":
             raw, source = pypi_map[key]
         else:
             raw_local = local_map.get(canonicalize_name(dep.name))
             raw = raw_local or "UNKNOWN"
             source = "local" if raw_local else "unknown"
 
+        if raw and _SAYS_NOTHING.match(raw):
+            raw = "UNKNOWN"
         spdx = _normalize(raw) if raw and raw != "UNKNOWN" else None
         allowed = bool(spdx) and (raw in allowlist or _is_allowed(spdx, allowlist))
         copyleft = bool(spdx) and any(_base_id(i) in COPYLEFT for i in _license_ids(spdx))
@@ -110,6 +124,14 @@ def _fetch_pypi_licenses(
 
     def fetch(name: str, version: str) -> tuple[str, Optional[str]]:
         try:
+            if name.startswith("npm:"):
+                package = quote(name.removeprefix("npm:"), safe="@")
+                tag = "latest" if version == "unknown" else quote(version, safe="")
+                resp = requests.get(f"https://registry.npmjs.org/{package}/{tag}", timeout=10)
+                resp.raise_for_status()
+                lic = resp.json().get("license")
+                lic = lic.get("type") if isinstance(lic, dict) else lic
+                return name.lower(), lic if isinstance(lic, str) else "UNKNOWN"
             safe_name = quote(name, safe="")
             safe_version = quote(version, safe="")
             if version == "unknown":
@@ -138,7 +160,7 @@ def _fetch_pypi_licenses(
         futures = {
             pool.submit(fetch, dep.name, dep.version): dep.name
             for dep in packages
-            if dep.version != "editable"
+            if dep.version != "editable" and not getattr(dep, "license", None)
         }
         for future in as_completed(futures):
             key, raw = future.result()

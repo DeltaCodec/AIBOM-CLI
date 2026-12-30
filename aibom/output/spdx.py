@@ -7,6 +7,9 @@ spdx3.py converts it to one.
 import uuid
 from datetime import datetime, timezone
 
+from aibom import __version__
+from aibom.compliance.priorities import cve_priority
+
 
 def generate_spdx(
     project_name: str,
@@ -38,7 +41,7 @@ def generate_spdx(
         "spdxVersion": "SPDX-3.0",
         "creationInfo": {
             "created": now,
-            "creators": ["Tool: veribom-0.1.0"],
+            "creators": [f"Tool: veribom-{__version__}"],
             "licenseListVersion": "3.23",
         },
         "name": f"AI-BOM for {project_name}",
@@ -86,6 +89,16 @@ def generate_spdx(
 
     cves_by_package = cves_by_package or {}
 
+    by_version = {(d.name, d.version): d for d in dependencies}
+
+    def priority(cve, package: str) -> str:
+        dep = by_version.get((package, cve.installed_version))
+        return cve_priority(cve.severity, cve.suggestion, getattr(dep, "direct", True),
+                            getattr(dep, "dev", False),
+                            getattr(dep, "imported", True), getattr(cve, "exploited", False),
+                            # The registry itself records that the finding is contested
+                            "disputed" in cve.description[:600].lower())
+
     # Dependencies
     for dep in dependencies:
         lr = license_map.get(dep.name)
@@ -102,6 +115,11 @@ def generate_spdx(
                 else "unknown"
             ),
             "installed": getattr(dep, "installed", True),
+            "ecosystem": getattr(dep, "ecosystem", "PyPI"),
+            "direct": getattr(dep, "direct", True),
+            "developmentOnly": getattr(dep, "dev", False),
+            "imported": getattr(dep, "imported", True),
+            "declaredIn": getattr(dep, "declared_in", []),
             "cveStatus": getattr(dep, "cve_status", "not_checked"),
         }
         if dep.vulnerabilities:
@@ -121,6 +139,9 @@ def generate_spdx(
                     "installedVersion": c.installed_version,
                     "fixVersions": c.fix_versions,
                     "suggestion": c.suggestion,
+                    "summary": c.summary,
+                    "exploited": c.exploited,
+                    "priority": priority(c, dep.name),
                     "description": c.description,
                     "published": c.published,
                     "modified": c.modified,
@@ -260,6 +281,9 @@ def generate_spdx(
             "gdprFlags": sum(1 for f in gdpr_flags if getattr(f, "regulation", "GDPR") in ("GDPR", "GDPR+LGPD")),
             "lgpdFlags": sum(1 for f in gdpr_flags if getattr(f, "regulation", "") in ("LGPD", "GDPR+LGPD")),
             "nonCompliantLicenses": sum(1 for r in license_results if not r.allowed and r.spdx_id),
+            "nonCompliantLicensesDev": sum(
+                1 for r in license_results if not r.allowed and r.spdx_id and getattr(
+                    by_version.get((r.package, r.version)), "dev", False)),
             "unknownLicenses": sum(1 for r in license_results if not r.spdx_id),
             "cveNotChecked": {
                 status: n for status in ("failed", "unresolved", "not_checked")
@@ -295,6 +319,9 @@ def generate_spdx(
                     "installedVersion": c.installed_version,
                     "fixVersions": c.fix_versions,
                     "suggestion": c.suggestion,
+                    "summary": c.summary,
+                    "exploited": c.exploited,
+                    "priority": priority(c, pkg),
                     "description": c.description,
                     "published": c.published,
                     "modified": c.modified,

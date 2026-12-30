@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from .pickle_scan import PICKLE_SUFFIXES, scan_pickle, worst_status
+from .textfile import read_text
 
 _EU_HIGH_RISK_PIPELINE = {
     "image-segmentation", "object-detection", "image-classification",
@@ -78,7 +79,7 @@ def inspect_model_dir(directory: Path) -> Optional[ModelInspection]:
         return None
 
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = json.loads(read_text(config_path))
     except Exception:
         return None
 
@@ -251,7 +252,7 @@ def _extract_tokenizer_type(directory: Path, insp: ModelInspection) -> None:
     tc = directory / "tokenizer_config.json"
     if tc.exists():
         try:
-            data = json.loads(tc.read_text(encoding="utf-8"))
+            data = json.loads(read_text(tc))
             insp.tokenizer_type = data.get("tokenizer_class") or data.get("model_type")
         except Exception:
             pass

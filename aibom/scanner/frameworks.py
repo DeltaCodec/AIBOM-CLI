@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .textfile import read_text
+
 # Maps import_name → (display_name, pip_package_name)
 FRAMEWORKS: dict[str, tuple[str, str]] = {
     "ray":        ("Ray", "ray"),
@@ -108,7 +110,7 @@ def detect_frameworks(
     for py_file in root.rglob("*.py"):
         py_files_found = True
         try:
-            source = py_file.read_text(errors="ignore")
+            source = read_text(py_file)
         except (OSError, PermissionError):
             continue
         _process_imports(_extract_imports(source), str(py_file.relative_to(root)))
@@ -147,7 +149,7 @@ def detect_frameworks(
 
 def _extract_notebook_imports(nb_path: Path) -> list[str]:
     try:
-        data = json.loads(nb_path.read_text(errors="ignore"))
+        data = json.loads(read_text(nb_path))
         imports = []
         for cell in data.get("cells", []):
             if cell.get("cell_type") == "code":

@@ -75,3 +75,52 @@ def test_result_pages_are_followed(monkeypatch):
 def test_last_affected_is_not_reported_as_no_patch():
     text = cve._make_suggestion("1.0", [], ["2.6.0"])
     assert "2.6.0" in text and cve.has_no_fix(text) and "No fix available" not in text
+
+
+def test_same_flaw_under_two_ids_counts_once(monkeypatch):
+    ghsa = {**DETAIL, "aliases": ["CVE-2024-1", "PYSEC-1"]}
+    pysec = {"id": "PYSEC-1", "aliases": ["CVE-2024-1"], "details": "same", "affected": [],
+             "database_specific": {"severity": "LOW"}}
+    monkeypatch.setattr(cve.requests, "get", lambda url, **k: response(pysec if "PYSEC" in url else ghsa))
+    dep = Dependency("demo", "1.9", vulnerabilities=[{"id": "PYSEC-1"}, {"id": "GHSA-1"}])
+    detail, = cve.enrich_cves([dep])["demo"]
+    assert (detail.vuln_id, detail.severity, detail.fix_versions) == ("GHSA-1", "HIGH", ["1.10", "2.0"])
+    assert "PYSEC-1" in detail.aliases and [v["id"] for v in dep.vulnerabilities] == ["GHSA-1"]
+
+
+def test_npm_package(monkeypatch):
+    sent = []
+    detail = {"id": "GHSA-2", "database_specific": {"severity": "HIGH"}, "affected": [
+        {"package": {"name": "@a/b", "ecosystem": "npm"},
+         "ranges": [{"type": "SEMVER", "events": [{"fixed": "2.0.0-rc.10"}, {"fixed": "1.10.0"}]}]}]}
+    monkeypatch.setattr(cve.requests, "post", lambda url, json, **k: (
+        sent.append(json), response({"results": [{"vulns": [{"id": "GHSA-2"}]}]}))[1])
+    monkeypatch.setattr(cve.requests, "get", lambda *a, **k: response(detail))
+    dep = Dependency("npm:@a/b", "1.9.0")
+    cve.scan_cves_direct([dep])
+    assert sent[0]["queries"][0]["package"] == {"name": "@a/b", "ecosystem": "npm"}
+    assert cve.enrich_cves([dep])["npm:@a/b"][0].suggestion == "Upgrade to 1.10.0"
+
+
+def test_version_order():
+    ordered = ["1.0.0-beta.9", "1.0.0-beta.10", "1.0.0", "1.2", "1.10", "2.0.0rc1", "2.0.0", "2.0.0.post1"]
+    assert sorted(reversed(ordered), key=cve._version_key) == ordered
+    assert cve._version_key("74ea7cf") is None
+
+
+@pytest.mark.parametrize("fix,advice", [
+    ("0.24.dev0", "0.24"), ("2.0.0-rc.1", "2.0.0"), ("2.0rc1", "2.0"), ("2.0.post1", "2.0.post1"), ("2.0.1", "2.0.1"),
+])
+def test_test_versions_are_not_advised(fix, advice):
+    assert cve._make_suggestion("0.1.0", [fix]) == f"Upgrade to {advice}"
+
+
+def test_flaws_used_in_real_attacks(monkeypatch):
+    kev = {"vulnerabilities": [{"cveID": "CVE-2024-1"}]}
+    monkeypatch.setattr(cve.requests, "get", lambda url, **k: response(kev if "kev" in url else DETAIL))
+    dep = Dependency("demo", "1.9", vulnerabilities=[{"id": "GHSA-1"}])
+    assert cve.enrich_cves([dep])["demo"][0].exploited
+    monkeypatch.setattr(cve.vuln_cache, "get", lambda key: None)
+    monkeypatch.setattr(cve.requests, "get", MagicMock(side_effect=cve.requests.ConnectionError))
+    assert cve.known_exploited() is None
+    assert cve._make_suggestion("5.0.0-beta.25", ["5.0.0-beta.30"]) == "Upgrade to 5.0.0-beta.30"

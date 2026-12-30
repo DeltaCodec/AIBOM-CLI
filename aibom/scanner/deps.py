@@ -1,21 +1,49 @@
 from __future__ import annotations
 
+import ast
 import configparser
+import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from .lockfiles import (
+    NPM_LOCKS,
+    PYTHON_LOCKS,
+    UNSUPPORTED_LOCKS,
+    read_lock,
+    read_package_json,
+)
+from .textfile import read_text
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
+
+
+NPM = "npm:"      # prefix in the name of a JavaScript package, so "openai" can be both
+
+_SKIP_DIRS = {
+    ".git", ".hg", ".venv", "venv", "env", "node_modules", "site-packages", "__pycache__", ".tox",
+    ".next", ".nuxt", "bower_components",
+}
+
+
+# "requirements-dev.txt", "tests/requirements.txt", "docs/package.json"
+_DEV_FILE = re.compile(
+    r"(?i)(?:^|/)(?:tests?|docs?|examples?|samples?|benchmarks?|demos?|evals?|scripts|notebooks|"
+    r"tutorials?|cookbooks?|playground|\.github)/"
+    r"|(?:^|/)(?:requirements[-_.]?)?(?:dev|develop|development|tests?|testing|lint|docs?|ci)"
+    r"[-_.]?(?:requirements)?\.txt$")
 
 
 @dataclass
@@ -27,53 +55,160 @@ class Dependency:
     installed: bool = True             # False: declared by the project but not installed here
     # "checked" | "failed" (lookup error) | "unresolved" (no exact version) | "not_checked"
     cve_status: str = "not_checked"
+    declared_in: list[str] = field(default_factory=list)     # manifests or lock files
+    direct: bool = False      # the project itself asks for it, not only another package
+    dev: bool = False         # only used to develop, test or document the project
+    imported: bool = True     # the project's code imports it, as far as could be seen
+
+    @property
+    def ecosystem(self) -> str:
+        return "npm" if self.name.startswith(NPM) else "PyPI"
+
+    @property
+    def package(self) -> str:
+        """The name in its own registry."""
+        return self.name.removeprefix(NPM)
 
 
-def scan_dependencies(project_path: str, issues: list[str] | None = None) -> list[Dependency]:
-    """Collect the project's dependencies.
+def scan_dependencies(
+    project_path: str, issues: list[str] | None = None, use_environment: bool = False,
+) -> list[Dependency]:
+    """Collect the Python and JavaScript dependencies declared anywhere in the project.
 
-    When the project declares requirements, every declared package is reported,
-    installed or not. Without any manifest, the whole environment is reported.
+    Versions come from lock files or exact pins. Otherwise the version is "unknown": what
+    happens to be installed next to this tool says nothing about the project, unless
+    use_environment says that the tool runs in the project's own environment.
     Anything that could not be read is described in *issues*.
     CVE data is populated separately via scan_cves_direct().
     """
-    if issues is None:
-        issues = []
-    declared = _read_requirements(project_path, issues)
-    installed = _pip_freeze()
-
-    if declared is None:
-        if not installed:
-            issues.append("No dependency manifest found and installed packages could not be listed")
-        return [Dependency(name=n, version=v) for n, v in installed.items()]
-
+    issues = issues if issues is not None else []
+    root = Path(project_path)
+    installed = _pip_freeze() if use_environment else {}
     by_name = {canonicalize_name(n): (n, v) for n, v in installed.items()}
-    deps: dict[tuple[str, str], Dependency] = {}
-    for req in declared:
-        key = canonicalize_name(req.name)
-        inst_name, inst_version = by_name.get(key, (req.name, None))
-        pin = _exact_pin(req.specifier)
+    found: dict[tuple[str, str], Dependency] = {}
+    any_manifest = False
 
-        if not pin and req.marker is not None and not _marker_applies(req):
-            continue   # e.g. "pywin32; sys_platform == 'win32'" on Linux
+    def add(name: str, version: str, origin: Path, direct: bool, dev: bool | None,
+            is_installed: bool = False, lic: str = "") -> None:
+        key = (name if name.startswith(NPM) else canonicalize_name(name), version)
+        where = origin.relative_to(root).as_posix()
+        dev = bool(dev) or bool(_DEV_FILE.search(where))
+        new = key not in found
+        dep = found.setdefault(key, Dependency(name, version, lic or None, installed=is_installed))
+        # Seen twice: one place that needs it in production is enough
+        dep.direct, dep.dev = dep.direct or direct, dev if new else dep.dev and dev
+        if where not in dep.declared_in:
+            dep.declared_in.append(where)
 
-        if pin:
-            # The pin is what the project ships; the scanner's environment may differ.
-            version = pin
-        elif inst_version and _satisfies(inst_version, req.specifier):
-            version = inst_version
-        else:
-            version = "unknown"
-        deps.setdefault((key, version), Dependency(
-            name=inst_name, version=version, installed=inst_version is not None,
-        ))
+    # Folders come before the ones inside them, so a lock file is known to its subfolders
+    python_locks: dict[Path, set[str]] = {}
+    npm_locks: dict[Path, set[str]] = {}
+
+    def in_lock(name: str, folder: Path, locks: dict[Path, set[str]], dev: bool) -> bool:
+        """Whether a lock file above gives the version of a declared package; marks it direct."""
+        for p in (folder, *folder.parents):
+            if name in locks.get(p, ()):
+                where = p.relative_to(root).as_posix()
+                same = [d for (n, _), d in found.items() if n == name
+                        and any(PurePosixPath(m).parent.as_posix() == where for m in d.declared_in)]
+                if not any(d.direct for d in same):      # else the lock file already says which
+                    for d in same:
+                        d.direct = True
+                        d.dev = d.dev or dev
+                return True
+        return False
+
+    for folder, names in _folders(root):
+        for locks, prefix, seen in ((PYTHON_LOCKS, "", python_locks), (NPM_LOCKS, NPM, npm_locks)):
+            for name in locks:
+                if name not in names:
+                    continue
+                any_manifest = True
+                locked = _guard(read_lock, folder / name, root, issues)
+                if locked is None:
+                    continue
+                seen.setdefault(folder, set()).update(
+                    prefix + n if prefix else canonicalize_name(n) for n, _ in locked)
+                for (package, version), info in locked.items():
+                    add(prefix + package, version, folder / name, bool(info.direct), info.dev,
+                        lic=info.license)
+        for name in UNSUPPORTED_LOCKS:
+            if name in names and folder not in npm_locks:
+                issues.append(f"{(folder / name).relative_to(root).as_posix()}: "
+                              "lock file format not supported")
+
+        declared = _read_requirements(folder, root, issues)
+        if declared is not None:
+            any_manifest = True
+        for req, origin in declared or []:
+            name = canonicalize_name(req.name)
+            if in_lock(name, folder, python_locks, False):
+                continue        # the lock file has the exact version
+            inst_name, inst_version = by_name.get(name, (req.name, None))
+            pin = _exact_pin(req.specifier)
+            if not pin and req.marker is not None and not _marker_applies(req):
+                continue        # e.g. "pywin32; sys_platform == 'win32'" on Linux
+            if pin:
+                # The pin is what the project ships; the environment may differ
+                version = pin
+            elif inst_version and _satisfies(inst_version, req.specifier):
+                version = inst_version
+            else:
+                version = "unknown"
+            add(inst_name, version, origin, name not in _brought_in(origin), False,
+                inst_version is not None)
+
+        if "package.json" in names:
+            any_manifest = True
+            for name, (version, dev) in (_guard(read_package_json, folder / "package.json", root, issues)
+                                  or {}).items():
+                if not in_lock(NPM + name, folder, npm_locks, dev):
+                    add(NPM + name, version or "unknown", folder / "package.json", True, dev)
+
+    if not any_manifest:
+        if use_environment and installed:
+            return [Dependency(name=n, version=v, direct=True) for n, v in installed.items()]
+        issues.append("No dependency manifest found, so no dependency was checked. If this tool runs "
+                      "in the project's own environment, use --use-environment")
 
     # The same package may be declared twice, once loosely and once pinned: keep the pin.
-    resolved = {key for key, version in deps if version != "unknown"}
-    return [
-        d for (key, version), d in deps.items()
-        if version != "unknown" or key not in resolved
-    ]
+    resolved = {name for name, version in found if version != "unknown"}
+    return [d for (name, version), d in found.items() if version != "unknown" or name not in resolved]
+
+
+@lru_cache(maxsize=256)
+def _brought_in(path: Path) -> frozenset[str]:
+    """Packages a compiled requirements file marks as needed only by other packages.
+
+    pip-compile and uv write "# via requests" for those, and "# via -r requirements.in" or
+    "# via myapp (pyproject.toml)" for the ones the project itself asked for.
+    """
+    if path.suffix != ".txt":
+        return frozenset()
+    text = read_text(path)
+    out = set()
+    for name, notes in re.findall(
+            r"(?m)^([A-Za-z0-9][\w.-]*)[^\n#]*((?:#[^\n]*)?(?:\n[ \t]+[^\n]*)*)", text):
+        via = re.search(r"#\s*via\b(.*)", notes, re.S)
+        if via and not re.search(r"(?:^|\s)-[rc]\s|\((?:pyproject\.toml|setup\.(?:py|cfg))\)|\.in\b", via[1]):
+            out.add(canonicalize_name(name))
+    return frozenset(out)
+
+
+def _folders(root: Path) -> list[tuple[Path, set[str]]]:
+    out = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+        out.append((Path(folder), {f for f in files if not (Path(folder) / f).is_symlink()}))
+    return out
+
+
+def _guard(read, path: Path, root: Path, issues: list[str]):
+    try:
+        return read(path)
+    except Exception as exc:
+        issues.append(f"{path.relative_to(root).as_posix()}: could not be read ({type(exc).__name__})")
+        return None
 
 
 def _marker_applies(req: Requirement) -> bool:
@@ -99,32 +234,58 @@ def _satisfies(version: str, spec: SpecifierSet) -> bool:
         return False
 
 
-def _read_requirements(project_path: str, issues: list[str]) -> Optional[list[Requirement]]:
-    """Return declared requirements, or None if the project has no manifest."""
-    root = Path(project_path)
-    reqs: list[Requirement] = []
+def _read_requirements(
+    folder: Path, root: Path, issues: list[str],
+) -> Optional[list[tuple[Requirement, Path]]]:
+    """Return the Python requirements declared in a folder, or None if it has no manifest."""
+    reqs: list[tuple[Requirement, Path]] = []
     found = False
 
     seen: set[Path] = set()
-    for req_file in sorted(root.glob("requirements*.txt")) + sorted(root.glob("requirements/*.txt")):
+    files = sorted(folder.glob("requirements*.txt"))
+    if folder.name == "requirements":
+        files = sorted(folder.glob("*.txt"))
+    for req_file in files:
         found = True
-        reqs.extend(_parse_requirements_txt(req_file, issues, seen))
+        reqs += [(r, req_file) for r in _parse_requirements_txt(req_file, issues, seen)]
 
-    pyproject = root / "pyproject.toml"
-    if pyproject.exists():
-        parsed = _parse_pyproject(pyproject, issues)
-        if parsed is not None:
-            found = True
-            reqs.extend(parsed)
-
-    setup_cfg = root / "setup.cfg"
-    if setup_cfg.exists():
-        parsed = _parse_setup_cfg(setup_cfg, issues)
-        if parsed is not None:
-            found = True
-            reqs.extend(parsed)
-
+    for name, parse in (("pyproject.toml", _parse_pyproject), ("setup.cfg", _parse_setup_cfg),
+                        ("setup.py", _parse_setup_py)):
+        path = folder / name
+        if path.is_file():
+            before = len(issues)
+            parsed = parse(path, issues)
+            where = path.parent.relative_to(root).as_posix()
+            if where != ".":
+                issues[before:] = [f"{where}/{i}" for i in issues[before:]]
+            if parsed is not None:
+                found = True
+                reqs += [(r, path) for r in parsed]
     return reqs if found else None
+
+
+def _parse_setup_py(path: Path, issues: list[str]) -> Optional[list[Requirement]]:
+    """Read install_requires when it is written out in setup.py. The file is never run."""
+    try:
+        tree = ast.parse(read_text(path))
+    except (OSError, SyntaxError, ValueError) as exc:
+        issues.append(f"setup.py: could not be read ({type(exc).__name__})")
+        return []
+    names = {t.id: n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+             for t in n.targets if isinstance(t, ast.Name)}
+    value = next((k.value for n in ast.walk(tree) if isinstance(n, ast.Call)
+                  for k in n.keywords if k.arg == "install_requires"), None)
+    if value is None:
+        return None
+    value = names.get(value.id, value) if isinstance(value, ast.Name) else value
+    try:
+        lines = ast.literal_eval(value)
+    except ValueError:
+        issues.append("setup.py: install_requires is computed when it runs and was not read")
+        return []
+    lines = lines.splitlines() if isinstance(lines, str) else lines
+    reqs = [_parse_requirement(str(line).strip(), "setup.py", issues) for line in lines if str(line).strip()]
+    return [r for r in reqs if r]
 
 
 def _parse_requirement(text: str, origin: str, issues: list[str]) -> Optional[Requirement]:
@@ -137,8 +298,12 @@ def _parse_requirement(text: str, origin: str, issues: list[str]) -> Optional[Re
     if egg:
         name = egg.group(1)
     else:
-        tail = re.split(r"[?#]", text)[0].rstrip("/").rsplit("/", 1)[-1]
-        name = re.sub(r"\.git$", "", tail.split("@")[0])
+        path = re.split(r"[?#]", text)[0].rstrip("/")
+        # "github.com/org/repo/archive/1.2.zip" is a copy of "repo", not a package "1.2.zip"
+        path = re.sub(r"/(?:archive|zipball|tarball|releases)/.*$", "", path)
+        tail = path.rsplit("/", 1)[-1]
+        name = re.sub(r"\.git$|(?:-\d[\w.]*)?\.(?:zip|whl|tar\.gz|tgz)$", "", tail.split("@")[0])
+        name = re.sub(r"-\d.*$", "", name) if tail.endswith(".whl") else name
     try:
         return Requirement(name)
     except InvalidRequirement:
@@ -156,7 +321,7 @@ def _parse_requirements_txt(
         return []
     seen.add(resolved)
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="ignore")
+        text = read_text(path)
     except OSError as exc:
         issues.append(f"{path.name}: could not be read ({type(exc).__name__})")
         return []
@@ -187,7 +352,7 @@ def _parse_requirements_txt(
 def _parse_pyproject(path: Path, issues: list[str]) -> Optional[list[Requirement]]:
     """Return requirements, or None when the file declares no project (tool config only)."""
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(read_text(path))
     except (OSError, ValueError) as exc:
         issues.append(f"pyproject.toml: could not be read ({type(exc).__name__})")
         return []
@@ -201,9 +366,11 @@ def _parse_pyproject(path: Path, issues: list[str]) -> Optional[list[Requirement
     if project is not None:
         if "dependencies" in project.get("dynamic", []):
             issues.append("pyproject.toml: dependencies are dynamic and were not read")
-        for dep in project.get("dependencies", []):
+        extras = project.get("optional-dependencies") or {}
+        own = canonicalize_name(str(project.get("name", "")))
+        for dep in [*project.get("dependencies", []), *(d for g in extras.values() for d in g)]:
             req = _parse_requirement(dep, "pyproject.toml", issues)
-            if req:
+            if req and canonicalize_name(req.name) != own:      # "x[all]" inside x's own extras
                 reqs.append(req)
     if poetry is not None:
         for name, spec in poetry.get("dependencies", {}).items():

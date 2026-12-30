@@ -22,6 +22,7 @@ from aibom.scanner.deps import Dependency
     ("BSD License and GPLv3", "BSD License and GPLv3", False),
     ("GNU General Public License v3 (GPLv3)", "GPL-3.0", False),
     ("BSD-3", "BSD-3-Clause", True),
+    ("Expat license", "MIT", True), ("MIT-0", "MIT-0", True),
     ("Proprietary", "Proprietary", False),
     ("MIT AND", "MIT", True),
 ])
@@ -34,3 +35,10 @@ def test_local_metadata_uses_distribution_name():
     """PyYAML is imported as `yaml`; its license must still be found offline."""
     result = check_licenses([Dependency("PyYAML", "6.0")], use_pypi=False)[0]
     assert result.spdx_id == "MIT" and result.allowed
+
+
+def test_license_stated_in_the_lock_file_is_used():
+    ok, elsewhere = check_licenses([Dependency("npm:a", "1.0.0", "ISC"),
+                                    Dependency("npm:b", "1.0.0", "SEE LICENSE IN LICENSE.md")], use_pypi=False)
+    assert ok.allowed and ok.source == "lock file"
+    assert elsewhere.spdx_id is None and not elsewhere.allowed

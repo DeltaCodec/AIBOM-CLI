@@ -17,7 +17,7 @@
 
 | Category | What it detects |
 |---|---|
-| **Dependencies** | Every declared package, installed or not: versions, SPDX licenses, copyleft flags, CVE exposure via OSV |
+| **Dependencies** | Python and JavaScript packages from every manifest and lock file in the project, subfolders included: versions, SPDX licenses, copyleft flags, CVE exposure via OSV |
 | **CVE enrichment** | OSV batch API → GHSA severity → NVD CVSS score, fix versions, no-fix warnings |
 | **Model inspection** | Architecture, parameter count, context length, dtype, pickle safety, safetensors validation |
 | **Integrity** | SHA-256 fingerprint per model; tamper detection against expected hashes |
@@ -80,6 +80,7 @@ veribom dashboard bom.json
 | `--output / -o` | auto-named | Output JSON path |
 | `--output-dir` | `.` | Directory for auto-named output |
 | `--spdx` | — | Also write a standard SPDX 3.0.1 JSON-LD document to this path |
+| `--use-environment` | off | Take versions from the packages installed next to veribom, when it runs in the project's own environment |
 | `--inspect-values` | off | Also look for CPFs, emails and phones in a sample of data values |
 | `--fail-on` | — | Exit with code 1 when the verdict is this or worse: `action-required`, `needs-attention` or `not-verified` |
 | `--allowlist` | — | Extra SPDX IDs to allow (repeatable) |
@@ -88,6 +89,12 @@ veribom dashboard bom.json
 | `--no-hub` | off | Skip HuggingFace Hub API enrichment |
 | `--no-cache` | off | Skip HuggingFace local cache scan |
 | `--no-cve` | off | Skip OSV CVE enrichment |
+| `--ai-review` | off | Send the code that uses AI to a language model, which says what personal data it sends |
+| `--ai-max-requests` | 100 | `--ai-review` never makes more requests than this, retries included |
+| `--yes`, `-y` | off | Send without asking first. Needed in CI |
+| `--ai-url`, `--ai-model` | - | Where `--ai-review` sends the code (OpenAI-compatible) and the model to use |
+| `--details` | off | Print every table instead of the one-screen report |
+| `--lang` | system | Language of the report: `pt` or `en` |
 | `--quiet / -q` | off | Suppress all terminal output |
 
 `--output` and `--output-dir` take precedence over `output.path` in the config file.
@@ -96,10 +103,51 @@ veribom dashboard bom.json
 
 | Verdict | Meaning |
 |---|---|
-| `ACTION REQUIRED` | Disallowed license, high/critical CVE with no confirmed fix, tampered model or unsafe pickle |
-| `NEEDS ATTENTION` | Other CVEs, privacy flags, or datasets to review |
+| `ACTION REQUIRED` | Urgent: a flaw already used in real attacks (CISA's KEV list), a critical one with a fix in a package the project chose and its code imports, a tampered model, an unsafe pickle, or an LGPD contradiction |
+| `NEEDS ATTENTION` | Something a person has to look at: other CVEs, licenses outside the allowlist, privacy flags, or datasets to review |
 | `NOT VERIFIED` | Nothing wrong was found, but some check could not run: a lookup failed or was skipped, a dependency has no exact version, a license is unknown, or a pickle could not be cleared |
 | `COMPLIANT` | Every check ran and found nothing |
+
+Flaws of low severity, and anything only used to develop the project, are recorded without
+changing the verdict. By default the report is one screen: up to five things to do first, what is in the project, and
+what could not be checked. It is in Portuguese or English, by the system's language, `language`
+in `aibom.yaml` or `--lang`. Use `--details` for every table.
+
+### What personal data goes to which AI
+
+The report opens with each AI provider and the personal data it receives. Fixed rules, with no
+language model, follow data in Python code from where it comes in to the call that sends it:
+
+- fields with personal names, such as `cpf` or `diagnosis`, columns of data files and SQL queries
+- what people type, say or upload: web forms and APIs, Streamlit, Gradio, chat apps, e-mail, microphone.
+  This works whatever the variable is called, and the report shows where it comes in and goes out
+
+A message may or may not hold personal data, so by default it is to review. Say in `aibom.yaml` what
+it means in your project. It is always listed, whatever you choose:
+
+```yaml
+user_input: review     # review (default) | personal (a clinic) | ignore (a tool for developers)
+```
+
+This is done in Python, JavaScript and TypeScript. What cannot be followed is shown as unknown, and the
+verdict is then never `COMPLIANT`. A language model can read the rest:
+
+```bash
+# A model on your own machine: the code does not leave it
+veribom scan . --ai-review --ai-url http://localhost:11434/v1 --ai-model llama3.3
+```
+
+With a remote address, **source code is sent to that company**: the files that use AI and the ones
+that call them, with recognised keys and passwords removed. Data files are not sent. The key goes in
+`VERIBOM_AI_KEY`. These settings are read only from the command line and the environment, never from
+the project's `aibom.yaml`.
+
+A finding counts as evidence only when the lines the model quotes exist in the code, the provider is
+seen there too, and a second question confirms it. Even so it is an opinion to check. The model can add findings, but
+never clear a file.
+
+Set `license_policy: strict` in `aibom.yaml` to make a license outside the allowlist
+`ACTION REQUIRED`.
 
 To block a CI pipeline:
 
@@ -108,8 +156,8 @@ veribom scan . --fail-on not-verified
 ```
 
 With `--fail-on action-required` or `needs-attention`, a `NOT VERIFIED` result does
-not fail the build. Pin your dependencies: a version range can only be checked for
-CVEs when a matching version is installed next to `veribom`.
+not fail the build. Commit a lock file or pin your dependencies: a version range alone
+cannot be checked for CVEs.
 
 #### Personal data (LGPD / GDPR)
 
@@ -122,9 +170,16 @@ columns more often than others. Free text, such as chat logs used for fine-tunin
 for review: `--inspect-values` finds numbers and emails in it, but not a name or an illness
 written in prose.
 
+#### AI services
+
+Hosted models are part of the supply chain too. `scan` lists each provider and model a project
+uses as a component of the BOM and of the SPDX export: who supplies it, where that company is
+based, who trained the model, whether the version is pinned, and whether personal data was found
+going to it. Python, JavaScript and TypeScript are analyzed.
+
 #### Data sent to LLM APIs
 
-`scan` finds calls to LLM APIs in Python files and notebooks (OpenAI, Anthropic, Google,
+`scan` finds calls to LLM APIs in Python files and notebooks, JavaScript and TypeScript (OpenAI, Anthropic, Google,
 Bedrock, Azure, Mistral, LangChain, LiteLLM and OpenAI-compatible endpoints, among others)
 and follows what the code puts in them, including through your own helper functions. Each
 finding gives the file and line, the provider, the country where that company is based, the
@@ -132,9 +187,35 @@ model, and the personal data fields, judging by their names.
 
 - Calling an LLM is not a problem in itself. Only personal data that may be sent to an
   external provider changes the verdict to `NEEDS ATTENTION`.
-- Content that cannot be followed, such as whatever a user types, is "not determined".
+- Content that cannot be followed is "not determined".
 - The provider's country is not proof of where data is processed. Check your contract.
-- JavaScript and TypeScript are not analyzed; files that use an LLM SDK are listed as such.
+- When the code does not show the whole path, a finding is marked as likely. It may be wrong.
+- When a project holds a conversation with people and calls an AI, but the path between the two
+  is not seen, the report says exactly that.
+- These rules get about 8 in 10 projects right. In 101 public projects not used to write them,
+  they found 45 of the 58 that send what people type, say or upload, and wrongly pointed at 8
+  of the 43 that do not. The answers were read from the code by hand. Read the finding before acting on it.
+- Bundled or minified JavaScript and other languages are not followed.
+
+### `veribom lgpd init [PROJECT_PATH]`
+
+Adds a draft `lgpd:` section to the project's `aibom.yaml`, with the files, sensitive data and
+LLM providers a scan finds. A person completes it: role, purpose, legal basis, retention, who
+receives the data and by which transfer mechanism. Use `--stdout` to only print it.
+
+From then on, `veribom scan` compares the answers with the code and reports, in Portuguese:
+
+| Status | Example | Verdict |
+|---|---|---|
+| Contradição | Health data declared under legitimate interest, which art. 11 does not allow | `ACTION REQUIRED` |
+| A confirmar | The code sends data to a provider that is not declared | `NEEDS ATTENTION` |
+| Pendente | No legal basis given | `NEEDS ATTENTION` |
+
+Declared files and calls no longer count as findings on their own. Fields flagged by mistake can
+be listed under `nao_pessoais`, with a reason that is kept in the BOM.
+
+This is experimental and is not legal advice. The rules have not been reviewed by a lawyer, a
+declaration is what someone states and not proof, and most LGPD duties cannot be checked in code.
 
 ### `veribom resolve MODEL_ID [MODEL_ID ...]`
 
@@ -191,6 +272,9 @@ datasets:
     lgpd_relevant: false
     confidential: false
 
+# "review" (default) or "strict": what a license outside the allowlist means
+license_policy: review
+
 # Extra SPDX license IDs to allow beyond the default permissive list
 license_allowlist:
   - LicenseRef-custom-internal
@@ -216,7 +300,7 @@ reasons and the audit trail.
 
 The main output contains:
 
-- `elements` — one entry per dependency, dataset, and model
+- `elements` — one entry per dependency, dataset, model, and AI service
 - `cvesByPackage` — full CVE detail with CVSS scores and fix suggestions
 - `gdprFlags` — per-dataset privacy flags with risk level and regulation
 - `provenanceGaps` — models with no traceable dataset origin

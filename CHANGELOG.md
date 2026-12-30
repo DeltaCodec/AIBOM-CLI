@@ -7,8 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
+- What people type, say or upload is followed to the AI call in Python, JavaScript and TypeScript, by fixed rules, and shown with where it comes in and goes out (`userContent` in `llmApiCalls`)
+- `user_input` in `aibom.yaml`: whether that content is to review, personal or not reviewed
+- Sensitive columns are recognised with the help of the other columns of the table, including the abbreviations of public health data
+- Files saved as UTF-16 are read; a list of packages that cannot be read is no longer shown as empty
+- The report opens with each AI provider and the personal data it receives, or says that this is unknown
+- `scan --ai-review`: a language model reads the code that uses AI, and its answers are checked against the code (BOM section `aiReview`). It shows how much will be sent and asks first, unless the model is on the same machine, and never goes over `--ai-max-requests`
+- Signs of AI use in more languages and in calls without an SDK. Files whose data could not be followed are in `aiNotAnalyzed`, and the verdict is then never `COMPLIANT`
+- One-screen report in Portuguese or English (`--lang`): up to five things to do first, what is in the project and what could not be checked. `--details` prints every table
+- Flaws already used in real attacks, from CISA's KEV list, come first
+- Whether the project's code imports each package
+- Whether each package was chosen by the project and whether it is only used for development
+- `license_policy: strict` in `aibom.yaml`
+- Dependencies from subfolders, from `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock` and `setup.py`, and from npm, pnpm and Yarn lock files and `package.json`
+- AI services as supply chain components: provider, country, model, who trained it, pinned version and personal data, in the terminal, BOM, SPDX export and dashboard, including providers used from JavaScript and TypeScript
+- LGPD declaration: `lgpd:` section in `aibom.yaml`, `veribom lgpd init` to draft it, and rules that compare it with the scan (BOM section `lgpd`, dashboard and verdict)
+- `aibom.yaml` is also read from the scanned project when there is none in the current directory; if it cannot be read, the verdict is at least `NOT VERIFIED`
 - `NOT VERIFIED` verdict for scans where a check could not run
 - `scan --fail-on` to fail CI on a given verdict (the default exit code is still 0)
 - `scan --spdx` to export standard SPDX 3.0.1 JSON-LD
@@ -21,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Packages installed next to veribom were listed as the project's when it had no Python manifest in its root folder, which could end in "no vulnerabilities found". They are only used with `--use-environment` now
+- The same flaw listed under GHSA, PYSEC and CVE ids counts once
+- More spellings of permissive licenses are recognised; "see license in" counts as unknown
 - Training data is no longer inferred from a model's architecture or tags, nor added to what its model card declares
 - Guesses about training data no longer raise privacy flags, and what a model's author declares is informational: neither changes the verdict
 - Training data is also read from the model card of the base model
@@ -36,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ACTION REQUIRED` now means something urgent: exploited in real attacks, or critical, fixable and in use. A single license outside the allowlist, or a flaw without a fix, is `NEEDS ATTENTION`
 - The package and the command are now `veribom` (were `ai-bom`, a PyPI name that belongs to another project). The `aibom.yaml` config file, the `aibom` Python module and the `aibom-*.json` output names are unchanged. If you installed from source, run `pip uninstall ai-bom` first
 - `nonCompliantLicenses` no longer counts unknown licenses, now in `unknownLicenses`
 - The CLI and the dashboard share the same verdict logic
@@ -69,5 +91,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/AIBOM-CLI/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/DeltaCodec/AIBOM-CLI/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.2.0
 [0.1.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.1.0

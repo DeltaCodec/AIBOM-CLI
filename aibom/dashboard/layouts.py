@@ -4,6 +4,7 @@ from __future__ import annotations
 from dash import html
 
 from aibom.compliance.cve import has_no_fix
+from aibom.report import describe
 
 from .charts import (
     confidence_donut,
@@ -67,8 +68,14 @@ def _section_compliance_cve(bom: dict) -> html.Div:
 
     history = bom.get("scanHistory", bom.get("history", []))
 
+    actions = bom.get("firstActions", [])
+    first = _pad(bi_table(th("Start here", "Why", "How"), [
+        tr([td(a.title), td(a.why, muted=True), td(a.how, mono=True)], idx=i)
+        for i, a in enumerate(describe(a, "en") for a in actions)])) if actions else html.Div()
+
     return html.Div([
         section_anchor("compliance", "COMPLIANCE OVERVIEW"),
+        first,
         _row(
             html.Div(compliance_table(bom)),
             html.Div(chart_box(cve_donut(bom), height=220)),
@@ -163,6 +170,26 @@ def _section_models(bom: dict) -> html.Div:
     ]
     if len(models) >= 2:
         children.append(_pad(chart_box(params_bar(bom), height=220)))
+    services = [e for e in elements if e.get("type") == "ai_service"]
+    if services:
+        pinned = {True: "pinned", False: "unpinned", None: "unknown"}
+        rows = [tr([
+            td(s["provider"]),
+            td(s["providerCountry"] or "—", muted=True),
+            td(s["model"] or "not determined", mono=True),
+            td(pinned[s["versionPinned"]], muted=True),
+            td({"found": "yes, sensitive" if s["sensitiveData"] else "yes",
+                "undetermined": "not determined", "possible": "possible"}.get(s["personalData"], s["personalData"])),
+            td(s["detectedIn"][0] + (f" +{len(s['detectedIn']) - 1}" if len(s["detectedIn"]) > 1 else ""),
+               mono=True),
+        ], idx=i) for i, s in enumerate(services)]
+        children += [
+            html.Div("AI SERVICES", style={
+                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
+                "letterSpacing": "0.12em", "padding": "6px 24px 4px",
+            }),
+            _pad(bi_table(th("Provider", "Based in", "Model", "Version", "Personal data", "Seen in"), rows)),
+        ]
     if script_table:
         children += [
             html.Div("TRAINING SCRIPTS", style={
@@ -286,7 +313,8 @@ def _section_privacy(bom: dict) -> html.Div:
             td(f"{c['file']}:{c['line']}", mono=True),
             td(c["model"] or "—", mono=True),
             td(", ".join(f["field"] for f in c["personalFields"]) or {
-                "undetermined": "not determined", "fixed": "none found"}.get(c["content"], "—")),
+                "undetermined": "not determined", "fixed": "none found",
+                "user_content": "what people send (may hold personal data)"}.get(c["content"], "—")),
         ], idx=i) for i, c in enumerate(llm_calls)]
         children += [
             html.Div("DATA SENT TO LLM APIS", style={
@@ -295,6 +323,24 @@ def _section_privacy(bom: dict) -> html.Div:
             }),
             _pad(bi_table(
                 th("Provider", "Based in", "Where", "Model", "Personal data"), rows)),
+        ]
+    lgpd = bom.get("lgpd")
+    if lgpd and lgpd["findings"]:
+        labels = {"contradiction": ("Contradição", RED), "confirm": ("A confirmar", AMBER),
+                  "pending": ("Pendente", DIM)}
+        rows = [tr([
+            td(html.Span(labels[f["status"]][0], style={"color": labels[f["status"]][1]})),
+            td(f["treatment"] or "—"),
+            td(f["message"]),
+            td(f["article"], muted=True),
+            td("; ".join(f["evidence"][:4]) or "—", mono=True),
+        ], idx=i) for i, f in enumerate(lgpd["findings"])]
+        children += [
+            html.Div("LGPD DECLARATION", style={
+                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
+                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
+            }),
+            _pad(bi_table(th("Status", "Tratamento", "O que foi visto", "Norma", "Onde"), rows)),
         ]
     if eu_items:
         eu_panel = html.Div([

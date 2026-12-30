@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Optional
 from urllib.parse import quote
 
@@ -24,6 +25,9 @@ _SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MODERATE": 2, "MEDIUM": 2, "LOW": 
 _nvd_lock = threading.Lock()
 _nvd_last_call: float = 0.0
 _NVD_MIN_INTERVAL = 7.0
+# Real projects have hundreds of advisories; past this, an unrated one stays "UNKNOWN"
+_NVD_MAX_LOOKUPS = 8
+_nvd_lookups = 0
 
 
 @dataclass
@@ -40,9 +44,11 @@ class CVEDetail:
     suggestion: str
     published: Optional[str]
     modified: Optional[str]
+    summary: str = ""            # the advisory's title
+    exploited: bool = False      # in CISA's list of flaws used in real attacks
 
 
-def scan_cves_direct(deps: list, batch_size: int = 100) -> None:
+def scan_cves_direct(deps: list, batch_size: int = 500) -> None:
     """Query OSV batch API and populate dep.vulnerabilities in-place.
 
     Works for any package/version — no pip-audit, no installation required.
@@ -75,7 +81,7 @@ def scan_cves_direct(deps: list, batch_size: int = 100) -> None:
     for i in range(0, len(uncached), batch_size):
         batch = uncached[i : i + batch_size]
         queries = [
-            {"package": {"name": d.name, "ecosystem": "PyPI"}, "version": d.version}
+            {"package": {"name": d.package, "ecosystem": d.ecosystem}, "version": d.version}
             for d in batch
         ]
         try:
@@ -126,24 +132,61 @@ def _osv_query(queries: list[dict]) -> list[Optional[list[str]]]:
 
 def _osv_event_versions(vuln: dict, package: str, event_type: str) -> list[str]:
     """Extract the versions of *package* named by "fixed" or "last_affected" events."""
+    npm = package.startswith("npm:")
+    name = package.removeprefix("npm:")
     versions: set[str] = set()
     for affected in vuln.get("affected", []):
         pkg = affected.get("package", {})
-        if pkg.get("ecosystem") != "PyPI":
+        if pkg.get("ecosystem") != ("npm" if npm else "PyPI"):
             continue
-        if canonicalize_name(pkg.get("name", "")) != canonicalize_name(package):
+        other = pkg.get("name", "")
+        if other != name and (npm or canonicalize_name(other) != canonicalize_name(name)):
             continue
         for r in affected.get("ranges", []):
             if r.get("type") == "GIT":
                 continue    # commit hashes, not versions
             for event in r.get("events", []):
                 v = event.get(event_type)
-                if v and _is_valid_version(v):
+                if v and _version_key(v) is not None:
                     versions.add(v)
-    return sorted(versions, key=Version)
+    return sorted(versions, key=_version_key)
 
 
-def enrich_cves(dependencies: list, max_workers: int = 8) -> dict[str, list[CVEDetail]]:
+def _version_key(version: str) -> Optional[tuple]:
+    """Sort key for a PEP 440 or a semver version, or None when it is neither."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?", version)
+    if m:
+        # Zero-padded, so that beta.10 comes after beta.9; a release comes after its previews
+        pre = re.sub(r"\d+", lambda d: d.group().zfill(9), m[4]) if m[4] else "~"
+        return (0, int(m[1]), int(m[2]), int(m[3]), 0, pre)
+    try:
+        v = Version(version)
+    except InvalidVersion:
+        return None
+    major, minor, patch, *rest = (*v.release, 0, 0, 0)
+    pre = "~" if not v.is_prerelease else f"{(v.pre or ('dev', v.dev))[0]}{str((v.pre or ('', v.dev))[1]).zfill(9)}"
+    return (v.epoch, major, minor, patch, (rest or [0])[0] * 1000 + (v.post or 0), pre)
+
+
+_KEV_URL = ("https://raw.githubusercontent.com/cisagov/kev-data/main/"
+            "known_exploited_vulnerabilities.json")
+
+
+def known_exploited() -> Optional[set[str]]:
+    """CVE ids that CISA knows to be used in real attacks, or None if the list is unreachable."""
+    cached = vuln_cache.get("kev")
+    if cached is None:
+        try:
+            resp = requests.get(_KEV_URL, timeout=20)
+            resp.raise_for_status()
+            cached = [v["cveID"] for v in resp.json()["vulnerabilities"]]
+        except Exception:
+            return None
+        vuln_cache.set("kev", cached)
+    return set(cached)
+
+
+def enrich_cves(dependencies: list, max_workers: int = 24) -> dict[str, list[CVEDetail]]:
     """Query OSV API for each vuln and return {package: [CVEDetail]}.
 
     Vulns are already scoped to the installed version by scan_cves_direct(); their
@@ -173,17 +216,64 @@ def enrich_cves(dependencies: list, max_workers: int = 8) -> dict[str, list[CVED
                 pkg, ver, v = futures[future]
                 results.setdefault(pkg, []).append(_fallback(v, ver))
 
-    details = {(pkg, d.vuln_id): d for pkg, lst in results.items() for d in lst}
-    for pkg, _, v in tasks:
-        detail = details.get((pkg, v.get("id", "")))
-        if detail:
-            v["description"] = detail.description[:300]
-            v["fix_versions"] = detail.fix_versions
+    exploited = known_exploited() or set()
+    for pkg, found in results.items():
+        results[pkg] = _merge_aliases(found)
+        for d in results[pkg]:
+            d.exploited = bool(exploited & {d.vuln_id, d.cve_id, *d.aliases})
+
+    details = {(pkg, d.installed_version, i): d
+               for pkg, lst in results.items() for d in lst for i in (d.vuln_id, *d.aliases)}
+    for dep in dependencies:
+        merged = {}
+        for v in dep.vulnerabilities:
+            d = details.get((dep.name, dep.version, v.get("id", "")))
+            if d:
+                merged[d.vuln_id] = {"id": d.vuln_id, "description": d.description[:300],
+                                     "fix_versions": d.fix_versions}
+            else:
+                merged[v.get("id", "")] = v
+        dep.vulnerabilities = list(merged.values())
 
     for pkg in results:
         results[pkg].sort(key=lambda d: _SEVERITY_ORDER.get(d.severity, 0), reverse=True)
 
     return results
+
+
+def _release_of(version: str) -> str:
+    """"0.24.dev0" and "2.0.0-rc.1" are test versions: advise the release that follows them."""
+    semver = re.fullmatch(r"(v?\d+\.\d+\.\d+)-[\w.-]+", version)
+    if semver:
+        return semver[1]
+    try:
+        v = Version(version)
+    except InvalidVersion:
+        return version
+    return v.base_version if v.is_prerelease else version
+
+
+def _merge_aliases(found: list[CVEDetail]) -> list[CVEDetail]:
+    """One entry per flaw: OSV lists the same one under GHSA, PYSEC and CVE ids."""
+    groups: list[list[CVEDetail]] = []
+    for d in found:
+        ids = {d.vuln_id, *d.aliases}
+        same = [g for g in groups if g[0].installed_version == d.installed_version
+                and any(ids & {o.vuln_id, *o.aliases} for o in g)]
+        groups = [g for g in groups if g not in same] + [[d, *(o for g in same for o in g)]]
+    merged = []
+    for group in groups:
+        # Prefer the entry that says how to fix it, then the one with a known severity
+        best = max(group, key=lambda d: (bool(d.fix_versions), _SEVERITY_ORDER.get(d.severity, 0) > 0,
+                                         d.vuln_id.startswith("GHSA-"), d.vuln_id))
+        worst = max(group, key=lambda d: _SEVERITY_ORDER.get(d.severity, 0))
+        ids = {i for d in group for i in (d.vuln_id, *d.aliases)}
+        merged.append(replace(
+            best, summary=best.summary or next((d.summary for d in group if d.summary), ""), aliases=sorted(ids - {best.vuln_id}), severity=worst.severity,
+            cvss_score=worst.cvss_score or best.cvss_score,
+            cvss_vector=worst.cvss_vector or best.cvss_vector,
+            cve_id=best.cve_id or next((i for i in sorted(ids) if i.startswith("CVE-")), None)))
+    return merged
 
 
 def has_no_fix(suggestion: str) -> bool:
@@ -198,23 +288,15 @@ def _make_suggestion(
             # Later releases may be fixed, or may just not have been assessed yet
             return f"No confirmed fix — last version known to be affected is {last_affected[-1]}"
         return "No fix available — monitor for patches"
-    try:
-        inst = Version(installed)
-        candidates = sorted(Version(fv) for fv in fix_versions if _is_valid_version(fv))
-        above = [v for v in candidates if v > inst]
-        if above:
-            return f"Upgrade to {above[0]}"
-        return "Already at or above fix version"
-    except InvalidVersion:
+    inst = _version_key(installed)
+    if inst is None:
         return f"Upgrade to {fix_versions[0]}"
-
-
-def _is_valid_version(v: str) -> bool:
-    try:
-        Version(v)
-        return True
-    except InvalidVersion:
-        return False
+    above = [v for v in fix_versions if _version_key(v) and _version_key(v) > inst]
+    if above:
+        fix = min(above, key=_version_key)
+        # A project already on test versions can take one; the final release may not exist yet
+        return f"Upgrade to {fix if _release_of(installed) != installed else _release_of(fix)}"
+    return "Already at or above fix version"
 
 
 def _parse_cvss_severity(vector: str) -> tuple[str, Optional[float]]:
@@ -270,8 +352,11 @@ def _fetch_nvd_severity(cve_id: str) -> tuple[str, Optional[float], Optional[str
     cached = vuln_cache.get(f"nvd-{cve_id}")
     if cached is not None:
         return tuple(cached)  # type: ignore[return-value]
-    global _nvd_last_call
+    global _nvd_last_call, _nvd_lookups
     with _nvd_lock:
+        if _nvd_lookups >= _NVD_MAX_LOOKUPS:
+            return "UNKNOWN", None, None
+        _nvd_lookups += 1
         wait = _NVD_MIN_INTERVAL - (time.monotonic() - _nvd_last_call)
         if wait > 0:
             time.sleep(wait)
@@ -291,6 +376,8 @@ def _fetch_nvd_severity(cve_id: str) -> tuple[str, Optional[float], Optional[str
                     result = (sev, score, vector)
                     vuln_cache.set(f"nvd-{cve_id}", list(result))
                     return result
+        except requests.ConnectionError:
+            _nvd_lookups = _NVD_MAX_LOOKUPS      # not reachable: do not wait for it again
         except Exception:
             _nvd_last_call = time.monotonic()
     return "UNKNOWN", None, None
@@ -298,7 +385,7 @@ def _fetch_nvd_severity(cve_id: str) -> tuple[str, Optional[float], Optional[str
 
 def _fetch_osv(v: dict, installed: str, package: str) -> CVEDetail:
     vid = v.get("id", "")
-    cache_key = f"osv2-{vid}-{canonicalize_name(package)}-{installed}"
+    cache_key = f"osv6-{vid}-{canonicalize_name(package)}-{installed}"
 
     cached = vuln_cache.get(cache_key)
     if cached is not None:
@@ -363,6 +450,7 @@ def _fetch_osv(v: dict, installed: str, package: str) -> CVEDetail:
             suggestion=_make_suggestion(installed, fix_versions, last_affected),
             published=published,
             modified=modified,
+            summary=(data.get("summary") or "").strip(),
         )
         vuln_cache.set(cache_key, asdict(detail))
         return detail

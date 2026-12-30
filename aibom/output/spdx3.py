@@ -2,7 +2,7 @@
 Exports a native BOM (see spdx.py) as SPDX 3.0.1 JSON-LD.
 
 Spec: https://spdx.github.io/spdx-spec/v3.0.1/
-Covers what the standard can express: packages, AI models, datasets, licenses,
+Covers what the standard can express: packages, AI models and services, datasets, licenses,
 checksums and vulnerabilities. Verdicts, privacy reasons and the audit trail
 exist only in the native format.
 """
@@ -70,13 +70,26 @@ def to_spdx3(bom: dict) -> dict:
         software_packageVersion=root_elem.get("versionInfo"),
     )
 
+    organizations: dict[str, str] = {}
+
+    def organization(name: str | None) -> str | None:
+        if not name or name in ("local model", "unknown provider"):
+            return None
+        if name not in organizations:
+            organizations[name] = add("Organization", f"org-{name}", name=name)
+        return organizations[name]
+
     vulns: dict[str, str] = {}
+    service_ids: list[str] = []
     dep_ids, model_ids, dataset_ids = [], [], []
     for e in native:
         if e.get("SPDXID", "").startswith("SPDXRef-Dep-"):
             version = e.get("versionInfo")
             version = None if version in ("unknown", "editable") else version
-            purl = f"pkg:pypi/{re.sub(r'[-_.]+', '-', e['name']).lower()}"
+            if e["name"].startswith("npm:"):
+                purl = f"pkg:npm/{quote(e['name'].removeprefix('npm:'), safe='/')}"
+            else:
+                purl = f"pkg:pypi/{re.sub(r'[-_.]+', '-', e['name']).lower()}"
             if version:
                 purl += f"@{quote(version, safe='')}"
             dep = add("software_Package", f"dep-{e['name']}", name=e["name"],
@@ -107,6 +120,17 @@ def to_spdx3(bom: dict) -> dict:
             )
             model_ids.append(model)
             license_of(model, e.get("licenseConcluded"))
+        elif e.get("type") == "ai_service":
+            trained_by = organization(e.get("modelProvider"))
+            service_ids.append(add(
+                "ai_AIPackage", f"service-{e['name']}", name=e["name"],
+                comment=("Hosted service called over the network; not distributed with the project"
+                         if e.get("hosted") else "Model served at a local address"),
+                software_packageVersion=e.get("model"),
+                suppliedBy=organization(e["provider"]),
+                originatedBy=[trained_by] if trained_by else None,
+                ai_useSensitivePersonalInformation="yes" if e.get("sensitiveData") else "noAssertion",
+            ))
         elif e.get("type") == "dataset":
             ds = add(
                 "dataset_DatasetPackage", f"dataset-{e['name']}", name=e["name"],
@@ -119,7 +143,7 @@ def to_spdx3(bom: dict) -> dict:
             dataset_ids.append(ds)
             license_of(ds, e.get("licenseConcluded"))
 
-    relate(root, "dependsOn", dep_ids)
+    relate(root, "dependsOn", dep_ids + service_ids)
     relate(root, "contains", model_ids + dataset_ids)
 
     members = [e["spdxId"] for e in elements]

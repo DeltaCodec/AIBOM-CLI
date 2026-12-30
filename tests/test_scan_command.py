@@ -1,4 +1,4 @@
-"""In-process tests for `ai-bom scan`: verdicts, exit codes and output files."""
+"""In-process tests for `veribom scan`: verdicts, exit codes and output files."""
 import json
 from unittest.mock import MagicMock
 

@@ -48,7 +48,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: pypi
-      url: https://pypi.org/p/ai-bom
+      url: https://pypi.org/p/veribom
     permissions:
       id-token: write   # OIDC trusted publishing
 

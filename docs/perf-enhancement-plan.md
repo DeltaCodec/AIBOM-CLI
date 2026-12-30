@@ -1,11 +1,11 @@
-# ai-bom — Processing Performance Enhancement Plan
+# veribom — Processing Performance Enhancement Plan
 
 Status: **draft for review** · Target: v0.2.0 · Scope: processing/perf only (output-format
 and coverage work tracked separately).
 
 ## Baseline (measured 2026-09-03)
 
-Machine: Windows 11, Python 3.12. Test corpus = the `ai-bom` repo itself (429 tree entries,
+Machine: Windows 11, Python 3.12. Test corpus = the `veribom` repo itself (429 tree entries,
 ~15 first-party deps).
 
 | Operation | Measured | Notes |
@@ -206,7 +206,7 @@ CI drift gating and makes `aibom-history.jsonl` hard to use.
 
 **Files.** `output/spdx.py`, `output/audit.py`, `cli.py`.
 
-**Acceptance.** `aibom scan X --reproducible` twice → byte-identical files. `contentHash`
+**Acceptance.** `veribom scan X --reproducible` twice → byte-identical files. `contentHash`
 stable across runs when inputs unchanged, changes when a dep/model/dataset changes.
 
 **Effort.** S–M.

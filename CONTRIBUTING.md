@@ -1,4 +1,4 @@
-# Contributing to ai-bom
+# Contributing to veribom
 
 Thanks for your interest in contributing. Here's how to get set up.
 

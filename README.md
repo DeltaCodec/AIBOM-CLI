@@ -1,15 +1,15 @@
-# ai-bom
+# veribom
 
 [![CI](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/codeql.yml)
-[![PyPI version](https://img.shields.io/pypi/v/ai-bom.svg)](https://pypi.org/project/ai-bom/)
-[![Python versions](https://img.shields.io/pypi/pyversions/ai-bom.svg)](https://pypi.org/project/ai-bom/)
+[![PyPI version](https://img.shields.io/pypi/v/veribom.svg)](https://pypi.org/project/veribom/)
+[![Python versions](https://img.shields.io/pypi/pyversions/veribom.svg)](https://pypi.org/project/veribom/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SPDX 3.0](https://img.shields.io/badge/export-SPDX_3.0.1-teal.svg)](https://spdx.github.io/spdx-spec/v3.0.1/)
 
 **AI Bill of Materials generator for ML projects.**
 
-`ai-bom` scans your machine learning project and produces a structured, auditable inventory of everything it contains: Python dependencies with CVE exposure, HuggingFace models with integrity hashes and EU AI Act risk classification, training datasets with LGPD/GDPR privacy flags, and ML frameworks. Output is a detailed JSON BOM, an optional standard SPDX 3.0.1 export, and a rich terminal summary designed for quick compliance review.
+`veribom` scans your machine learning project and produces a structured, auditable inventory of everything it contains: Python dependencies with CVE exposure, HuggingFace models with integrity hashes and EU AI Act risk classification, training datasets with LGPD/GDPR privacy flags, and ML frameworks. Output is a detailed JSON BOM, an optional standard SPDX 3.0.1 export, and a rich terminal summary designed for quick compliance review.
 
 ---
 
@@ -33,7 +33,7 @@
 ## Installation
 
 ```bash
-pip install ai-bom
+pip install veribom
 ```
 
 From source:
@@ -47,7 +47,7 @@ pip install -e .
 For the Dash dashboard:
 
 ```bash
-pip install "ai-bom[dashboard]"
+pip install "veribom[dashboard]"
 ```
 
 ---
@@ -56,23 +56,23 @@ pip install "ai-bom[dashboard]"
 
 ```bash
 # Scan the current project
-ai-bom scan .
+veribom scan .
 
 # Scan a specific directory, write output to a fixed path
-ai-bom scan ./my-ml-project --output bom.json
+veribom scan ./my-ml-project --output bom.json
 
 # Scan without hitting external APIs (offline mode)
-ai-bom scan . --no-hub --no-cve --no-pypi
+veribom scan . --no-hub --no-cve --no-pypi
 
 # Launch the interactive dashboard
-ai-bom dashboard bom.json
+veribom dashboard bom.json
 ```
 
 ---
 
 ## CLI reference
 
-### `ai-bom scan [PROJECT_PATH]`
+### `veribom scan [PROJECT_PATH]`
 
 | Flag | Default | Description |
 |---|---|---|
@@ -80,6 +80,7 @@ ai-bom dashboard bom.json
 | `--output / -o` | auto-named | Output JSON path |
 | `--output-dir` | `.` | Directory for auto-named output |
 | `--spdx` | — | Also write a standard SPDX 3.0.1 JSON-LD document to this path |
+| `--inspect-values` | off | Also look for CPFs, emails and phones in a sample of data values |
 | `--fail-on` | — | Exit with code 1 when the verdict is this or worse: `action-required`, `needs-attention` or `not-verified` |
 | `--allowlist` | — | Extra SPDX IDs to allow (repeatable) |
 | `--no-audit` | off | Skip writing the audit trail |
@@ -103,14 +104,39 @@ ai-bom dashboard bom.json
 To block a CI pipeline:
 
 ```bash
-ai-bom scan . --fail-on not-verified
+veribom scan . --fail-on not-verified
 ```
 
 With `--fail-on action-required` or `needs-attention`, a `NOT VERIFIED` result does
 not fail the build. Pin your dependencies: a version range can only be checked for
-CVEs when a matching version is installed next to `ai-bom`.
+CVEs when a matching version is installed next to `veribom`.
 
-### `ai-bom resolve MODEL_ID [MODEL_ID ...]`
+#### Personal data (LGPD / GDPR)
+
+`scan` reads the column names of CSV, TSV, JSON, JSONL and Parquet files (Parquet needs
+`pyarrow`) and reports the ones that look like personal or sensitive data, in Portuguese
+or English, and whether the file is committed to git. Reports never contain data values.
+
+This is a first pass, not a legal opinion. Unusual abbreviations are missed, and sensitive
+columns more often than others. Free text, such as chat logs used for fine-tuning, is marked
+for review: `--inspect-values` finds numbers and emails in it, but not a name or an illness
+written in prose.
+
+#### Data sent to LLM APIs
+
+`scan` finds calls to LLM APIs in Python files and notebooks (OpenAI, Anthropic, Google,
+Bedrock, Azure, Mistral, LangChain, LiteLLM and OpenAI-compatible endpoints, among others)
+and follows what the code puts in them, including through your own helper functions. Each
+finding gives the file and line, the provider, the country where that company is based, the
+model, and the personal data fields, judging by their names.
+
+- Calling an LLM is not a problem in itself. Only personal data that may be sent to an
+  external provider changes the verdict to `NEEDS ATTENTION`.
+- Content that cannot be followed, such as whatever a user types, is "not determined".
+- The provider's country is not proof of where data is processed. Check your contract.
+- JavaScript and TypeScript are not analyzed; files that use an LLM SDK are listed as such.
+
+### `veribom resolve MODEL_ID [MODEL_ID ...]`
 
 Resolves one or more vendor model-id strings (as found in code, config, or
 IaC) into their model provider, hosting provider, and whether the id is a
@@ -120,10 +146,10 @@ non-zero if any id is a floating alias, has hosting indirection (governed by
 a different entity than its trainer, e.g. Bedrock -> AWS), or is unresolvable.
 
 ```bash
-ai-bom resolve claude-3-5-sonnet-latest us.anthropic.claude-3-5-sonnet-20241022-v2:0
+veribom resolve claude-3-5-sonnet-latest us.anthropic.claude-3-5-sonnet-20241022-v2:0
 ```
 
-### `ai-bom dashboard [BOM_FILE]`
+### `veribom dashboard [BOM_FILE]`
 
 | Flag | Default | Description |
 |---|---|---|
@@ -183,7 +209,7 @@ hf_cache_dir: null
 
 ## Output format
 
-The main output is `ai-bom`'s own JSON format, which the dashboard reads. It borrows
+The main output is `veribom`'s own JSON format, which the dashboard reads. It borrows
 SPDX vocabulary but is not a conformant SPDX document; use `--spdx` for one. The
 SPDX export leaves out what the standard has no place for: verdicts, privacy
 reasons and the audit trail.

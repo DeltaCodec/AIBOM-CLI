@@ -15,7 +15,7 @@ What does this PR do? Why?
 - [ ] I ran `pytest` and all tests pass
 - [ ] I ran `ruff check .` and there are no linting errors
 - [ ] I added tests for new behavior
-- [ ] I tested manually with `ai-bom scan .`
+- [ ] I tested manually with `veribom scan .`
 
 ## Breaking changes
 

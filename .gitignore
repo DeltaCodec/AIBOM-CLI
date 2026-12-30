@@ -35,7 +35,7 @@ htmlcov/
 # Ruff
 .ruff_cache/
 
-# ai-bom scan outputs — do not commit generated BOMs
+# veribom scan outputs — do not commit generated BOMs
 aibom-*.json
 aibom-*.html
 aibom-cyclonedx.json

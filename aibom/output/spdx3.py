@@ -60,7 +60,7 @@ def to_spdx3(bom: dict) -> dict:
             )
         relate(source, "hasConcludedLicense", [licenses[expression]])
 
-    add("SoftwareAgent", "agent", name="ai-bom")
+    add("SoftwareAgent", "agent", name="veribom")
 
     native = bom.get("elements", [])
     root_elem = next((e for e in native if "aiExtension" in e), {})

@@ -23,6 +23,8 @@ def generate_spdx(
     cves_by_package: dict | None = None,
     provenance_gaps: list[str] | None = None,
     scan_issues: list[str] | None = None,
+    personal_data: list | None = None,
+    llm_calls: list | None = None,
 ) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     doc_id = f"SPDXRef-DOCUMENT-{uuid.uuid4().hex[:8]}"
@@ -36,7 +38,7 @@ def generate_spdx(
         "spdxVersion": "SPDX-3.0",
         "creationInfo": {
             "created": now,
-            "creators": ["Tool: ai-bom-0.1.0"],
+            "creators": ["Tool: veribom-0.1.0"],
             "licenseListVersion": "3.23",
         },
         "name": f"AI-BOM for {project_name}",
@@ -275,6 +277,8 @@ def generate_spdx(
                 "regulation": getattr(f, "regulation", "GDPR"),
                 "riskLevel": getattr(f, "risk_level", "MEDIUM"),
                 "requiresDPA": f.requires_dpa,
+                "origin": getattr(f, "origin", "project"),
+                "sensitive": getattr(f, "sensitive", False),
             }
             for f in gdpr_flags
         ],
@@ -303,6 +307,8 @@ def generate_spdx(
         "auditTrail": audit_trail,
         "provenanceGaps": provenance_gaps or [],
         "scanIssues": scan_issues or [],
+        "llmApiCalls": [c.to_dict() for c in llm_calls or []],
+        "personalData": [r.to_dict() for r in personal_data or []],
     }
 
 

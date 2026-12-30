@@ -214,8 +214,10 @@ def _section_datasets(bom: dict) -> html.Div:
 # ── section: privacy ──────────────────────────────────────────────────────────
 
 def _section_privacy(bom: dict) -> html.Div:
-    gdpr_flags = bom.get("gdprFlags", [])
-    lgpd_flags = bom.get("lgpdFlags", [])
+    all_flags = bom.get("gdprFlags", [])     # holds the flags of both laws
+    gdpr_flags = [f for f in all_flags if "GDPR" in f.get("regulation", "GDPR")]
+    lgpd_flags = [f for f in all_flags if "LGPD" in f.get("regulation", "")]
+    personal_files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
 
     def _flag_rows(flags):
         rows = []
@@ -223,17 +225,17 @@ def _section_privacy(bom: dict) -> html.Div:
             rows.append(tr([
                 td(f.get("dataset", "—"), mono=True),
                 td(risk_pill(f.get("riskLevel", "—"))),
-                td(", ".join(f.get("reasons", [])) or "—", muted=True),
-                td(f.get("recommendation", "—"), muted=True),
+                td(f.get("reason", "—"), muted=True),
+                td("Yes" if f.get("sensitive") else "—", muted=True),
             ], idx=i))
         return rows
 
     gdpr_rows = _flag_rows(gdpr_flags)
     lgpd_rows = _flag_rows(lgpd_flags)
 
-    gdpr_table = bi_table(th("Dataset", "Risk", "Reasons", "Recommendation"), gdpr_rows) \
+    gdpr_table = bi_table(th("Dataset", "Risk", "Reason", "Sensitive"), gdpr_rows) \
         if gdpr_rows else empty_state("No GDPR flags")
-    lgpd_table = bi_table(th("Dataset", "Risk", "Reasons", "Recommendation"), lgpd_rows) \
+    lgpd_table = bi_table(th("Dataset", "Risk", "Reason", "Sensitive"), lgpd_rows) \
         if lgpd_rows else empty_state("No LGPD flags")
 
     eu_items = []
@@ -262,6 +264,38 @@ def _section_privacy(bom: dict) -> html.Div:
         }),
         _pad(lgpd_table),
     ]
+    if personal_files:
+        rows = [tr([
+            td(f["path"], mono=True),
+            td(", ".join(c["column"] for c in f["personalColumns"]), mono=True),
+            td("Yes" if any(c["sensitive"] for c in f["personalColumns"]) else "—", muted=True),
+            td({True: "Yes", False: "No"}.get(f.get("trackedByGit"), "—"), muted=True),
+        ], idx=i) for i, f in enumerate(personal_files)]
+        children += [
+            html.Div("PERSONAL DATA IN FILES", style={
+                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
+                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
+            }),
+            _pad(bi_table(th("File", "Columns", "Sensitive", "In git"), rows)),
+        ]
+    llm_calls = bom.get("llmApiCalls", [])
+    if llm_calls:
+        rows = [tr([
+            td(c["provider"]),
+            td(c["providerCountry"] or "—", muted=True),
+            td(f"{c['file']}:{c['line']}", mono=True),
+            td(c["model"] or "—", mono=True),
+            td(", ".join(f["field"] for f in c["personalFields"]) or {
+                "undetermined": "not determined", "fixed": "none found"}.get(c["content"], "—")),
+        ], idx=i) for i, c in enumerate(llm_calls)]
+        children += [
+            html.Div("DATA SENT TO LLM APIS", style={
+                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
+                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
+            }),
+            _pad(bi_table(
+                th("Provider", "Based in", "Where", "Model", "Personal data"), rows)),
+        ]
     if eu_items:
         eu_panel = html.Div([
             html.Div("EU AI ACT RISK", style={

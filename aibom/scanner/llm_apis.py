@@ -101,7 +101,7 @@ _AMBIGUOUS_IN_CODE = {
     "cid", "race", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
     "mobile", "signature", "assinatura", "iris", "cns", "imc", "spc", "nis", "nit", "pix",
     "contato", "inscricao", "matricula", "documento", "digital", "facial", "cookie",
-    "occupation", "retina", "title", "disease", "diseases", "doenca", "doencas", "igreja", "partido", "exame", "laudo",
+    "occupation", "retina", "title", "disease", "diseases", "doenca", "doencas", "igreja", "partido", "instagram", "linkedin", "telegram", "whatsapp", "exame", "laudo",
 }
 
 _SEND_METHODS = {
@@ -629,6 +629,10 @@ class _Module:
         for chain, provider in _KNOWN_CHAINS.items():
             if name.endswith("." + chain) or _attribute_chain(call.func).endswith("." + chain):
                 imported = _CHAIN_PACKAGE[provider] in roots
+                arguments = {kw.arg for kw in call.keywords}
+                if not (arguments & {"model", "max_tokens"} or None in arguments and (
+                        imported or "twilio" not in roots)):
+                    return None      # Twilio also sends SMS with client.messages.create()
                 return _Client(provider if imported else UNKNOWN, None, model), content
         return None
 

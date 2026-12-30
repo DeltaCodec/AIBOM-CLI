@@ -104,7 +104,7 @@ def test_client_kept_on_self(tmp_path):
      "Mistral AI", "FR"),
     ("from google import genai\ngenai.Client().models.generate_content(contents=x)", "Google", "US"),
     ("import boto3\ndef f(c, x):\n    c.converse(messages=[x])", "AWS (Bedrock)", "US"),
-    ("def f(client, x):\n    client.messages.create(messages=[x])", "unknown provider", None),
+    ("def f(client, x):\n    client.messages.create(model='m', messages=[x])", "unknown provider", None),
 ])
 def test_providers(tmp_path, code, provider, country):
     call, = scan(tmp_path, app=code)
@@ -121,6 +121,8 @@ def test_bedrock_region(tmp_path):
 @pytest.mark.parametrize("code", [
     "import requests\nrequests.post('https://example.com', json=cpf)",
     "from openai import OpenAI\nOpenAI().vector_stores.create(name='x')",
+    "from twilio.rest import Client\nClient(a, b).messages.create(to=phone, body=f'{nome} {cpf}')",
+    "def sms(client, phone):\n    client.messages.create(to=phone, from_=N, body='oi')",
     "db.users.create(cpf=cpf)", "import subprocess\nsubprocess.run(cpf)",
     "x = 'client.messages.create(cpf)'",
 ])

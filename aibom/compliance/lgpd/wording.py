@@ -21,7 +21,8 @@ _BASES = {
     "obrigacao_legal": r"(?:cumprimento_(?:de|da)_)?obrigac(?:ao|oes)_(?:legal|legais|regulatoria|legal_regulatoria)",
     "politicas_publicas": r"(?:execucao_de_)?politicas?_publicas?",
     "pesquisa": r"(?:estudos?_(?:por|de)_)?(?:orgao_de_)?pesquisa",
-    "contrato": r"(?:execucao_(?:de|do)_)?contratos?(?:_com_o_(?:titular|cliente|usuario))?",
+    "contrato": r"(?:execucao_(?:de|do)_)?contratos?(?:_com_o_(?:titular|cliente|usuario)|_de_(?:trabalho|servicos?|prestacao_de_servicos))?"
+                r"|(?:execucao_de_)?procedimentos_preliminares(?:_relacionados_a)?(?:_contrato)?",
     "exercicio_direitos": r"exercicio_(?:regular_)?(?:de_|dos_)?direitos?(?:_em_(?:processo|contrato))?",
     "protecao_vida": r"protecao_(?:da_|a_)?vida(?:_(?:do_titular|e_incolumidade_fisica))?",
     "tutela_saude": r"tutela_(?:da_)?saude",
@@ -32,12 +33,12 @@ _BASES = {
 _MECHANISMS = {
     "clausulas_padrao": r"clausulas_(?:contratuais_)?padrao(?:_contratuais)?(?:_da_anpd)?|clausulas_padrao_contratuais",
     "clausulas_especificas": r"clausulas_(?:contratuais_)?especificas",
-    "pais_adequado": r"(?:pais|nivel)_(?:considerado_|reconhecido_como_)?adequado|(?:decisao_de_)?adequacao",
+    "pais_adequado": r"pais_com_(?:nivel|grau)_(?:de_protecao_)?adequado(?:_de_protecao)?|(?:pais|nivel)_(?:considerado_|reconhecido_como_)?adequado|(?:decisao_de_)?adequacao",
     "normas_corporativas": r"normas_corporativas(?:_globais)?",
     "sem_transferencia": r"(?:sem|nao_ha)_transferencia(?:_internacional)?",
-    "consentimento_especifico": r"consentimento_especifico(?:_do_titular)?",
+    "consentimento_especifico": r"consentimento_especifico(?:_e_destacado|_e_em_destaque)?(?:_do_titular)?",
 }
-_ROLES = {"controlador": r"controlador[a]?(?:_(?:de|dos)_dados)?", "operador": r"operador[a]?(?:_(?:de|dos)_dados)?"}
+_ROLES = {"controlador": r"(?:empresa_|somos_|a_)?controlador[a]?(?:_(?:de|dos)_dados)?", "operador": r"(?:empresa_|somos_|a_)?operador[a]?(?:_(?:de|dos)_dados)?"}
 _ROMAN = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x")
 
 
@@ -66,11 +67,13 @@ _KINDS = {word: kind for kind, words in {
     "saude": "dados_de_saude sintomas prontuario diagnostico exames doenca medicamentos",
     "biometria": "biometrico dados_biometricos digital impressao_digital rosto reconhecimento_facial",
     "raca": "etnia raca_ou_etnia cor", "religiao": "religioso crenca", "politica": "opiniao_politica",
-    "documento": "cpf rg cnh passaporte cnpj documentos", "curriculo": "curriculos emprego escolaridade",
+    "documento": "cpf rg cnh passaporte cnpj documentos", "curriculo": "curriculos emprego escolaridade profissao cargo experiencia_profissional",
     "nome": "nomes nome_completo", "contato": "contatos email e_mail emails e_mails telefone telefones celular whatsapp",
     "endereco": "enderecos cep localizacao", "nascimento": "idade data_de_nascimento data_nascimento",
     "identificador": "ip cookie cookies id_do_usuario", "financeiro": "renda salario dados_financeiros cartao conta_bancaria",
     "demografico": "sexo genero estado_civil",
+    "conversas": "mensagem mensagens conversa chat texto_livre emails_recebidos",
+    "imagem": "foto fotos imagens video videos", "voz": "audio audios gravacao gravacoes ligacoes",
 }.items() for word in words.split()}
 
 # Two letters → the names people write

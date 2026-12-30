@@ -111,6 +111,7 @@ def _treatment(item: Any, number: int, problems: list[str]) -> Treatment:
     t.files = [_text(f) for f in _as_list(item.get("dados")) if _text(f)]
     t.categories = [c for c in (meaning("categorias", x) for x in _as_list(item.get("categorias")))
                     if r.known("categorias", c, CATEGORIES)]
+    t.categories = list(dict.fromkeys(t.categories))          # "saúde" and "prontuário" are the same kind
     t.purpose = _text(item.get("finalidade"))
     t.basis = r.choice(item, "base_legal", BASES)
     t.sensitive_basis = r.choice(item, "base_legal_sensiveis", BASES)

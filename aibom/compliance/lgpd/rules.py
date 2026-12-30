@@ -27,7 +27,7 @@ PENDING = "pending"               # an answer is missing
 # Words that say nothing about the purpose: "melhorar os nossos serviços"
 _VAGUE = set("""a ao aos as o os e ou de do da dos das em no na nos nas para por com um uma nosso nossa nossos nossas meu minha seu sua seus suas
     melhorar melhoria melhorias aprimorar otimizar oferecer prestar uso usar utilizar utilizacao analisar analise analises dados dado informacoes
-    informacao servico servicos produto produtos experiencia usuario usuarios cliente clientes negocio negocios empresa empresas sistema sistemas
+    informacao servico servicos funcionario funcionarios colaborador colaboradores pessoa pessoas aluno alunos paciente pacientes titular titulares produto produtos experiencia usuario usuarios cliente clientes negocio negocios empresa empresas sistema sistemas
     aplicativo app plataforma site interno interna internos internas geral gerais diversos diversas outros outras fins finalidade finalidades treinar
     treinamento treino ia ai modelo modelos teste testes atividade atividades necessario necessarios legitimo legitimos interesse interesses
     comercial comerciais the to our and of for improve services service data business purposes use users customers product products""".split())
@@ -104,6 +104,9 @@ def _evidence(t: Treatment, facts: Facts, categories=None, sensitive: bool = Fal
 def same_party(declared: str, provider: str) -> bool:
     """"openai" or "OpenAI, Inc." match "OpenAI"; "AWS" matches "AWS (Bedrock)"."""
     a, b = company_words(declared), company_words(provider)
+    whole = "".join(normalize(provider).split("_"))                       # "Eleven Labs" is "ElevenLabs"
+    if len(whole) >= 5 and not a & {"azure", "aws", "microsoft"} and whole in "".join(normalize(declared).split("_")):
+        return True
     a -= {"inc", "llc", "ltda", "sa", "api", "ai"}
     b -= {"ai", "api"}
     for names in (a, b):

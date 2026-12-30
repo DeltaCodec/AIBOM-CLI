@@ -90,6 +90,8 @@ CATEGORIES: dict[str, frozenset[str]] = {
     "identificador": frozenset({"online_id"}),
     "financeiro": frozenset({"financial"}),
     "demografico": frozenset({"demographic"}),
+    # Kinds that no name of a column tells: only the person can declare them
+    "conversas": frozenset(), "imagem": frozenset(), "voz": frozenset(),
 }
 SENSITIVE_CATEGORIES = frozenset({
     "saude", "biometria", "raca", "religiao", "politica", "vida_sexual"})

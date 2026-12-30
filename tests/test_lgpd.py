@@ -373,7 +373,8 @@ def test_ai_that_was_not_identified_can_be_declared():
 
 
 @pytest.mark.parametrize("key,value", [
-    ("base_legal", "Execução de contrato"), ("base_legal", "cumprimento de obrigação legal"), ("base_legal", "art. 7º, V"),
+    ("base_legal", "Execução de contrato"), ("base_legal", "cumprimento de obrigação legal"), ("base_legal", "art. 7º, V"), ("base_legal", "contrato de trabalho"), ("base_legal", "Procedimentos preliminares relacionados a contrato"),
+    ("categorias", ["mensagens", "fotos", "voz", "profissão"]),
     ("retencao_ate", "31/12/2099"), ("decisao_automatizada", "não, sempre há revisão humana"), ("ha_menores", "n"),
 ])
 def test_answers_as_people_write_them(key, value):
@@ -391,14 +392,14 @@ def test_an_unclear_answer_is_asked_again_and_not_guessed(key, value):
 
 def test_company_names():
     from aibom.compliance.lgpd.rules import same_party
-    for declared, provider in (("ChatGPT", "OpenAI"), ("Open AI", "OpenAI"), ("Claude", "Anthropic"), ("Gemini", "Google"), ("Amazon", "AWS (Bedrock)"),
+    for declared, provider in (("Eleven Labs", "ElevenLabs"), ("ChatGPT", "OpenAI"), ("Open AI", "OpenAI"), ("Claude", "Anthropic"), ("Gemini", "Google"), ("Amazon", "AWS (Bedrock)"),
                                ("Azure OpenAI", "Microsoft (Azure OpenAI)")):
         assert same_party(declared, provider), declared
     for declared, provider in (("OpenAI", "Microsoft (Azure OpenAI)"), ("Claude na AWS", "Anthropic"), ("AI", "OpenAI"), ("OpenRouter", "OpenAI")):
         assert not same_party(declared, provider), declared
 
 
-@pytest.mark.parametrize("purpose,ok", [("melhorar os nossos serviços", False), ("uso interno da empresa", False), ("Prever cancelamento de assinaturas", True)])
+@pytest.mark.parametrize("purpose,ok", [("melhorar os nossos serviços", False), ("uso interno da empresa", False), ("análise de dados dos funcionários", False), ("Prever cancelamento de assinaturas", True)])
 def test_vague_purpose(purpose, ok):
     assert (("PRI-1", "pending") not in found(app([sent_call()], finalidade=purpose))) == ok
 
@@ -431,3 +432,11 @@ def test_region_in_the_code_against_the_declaration():
 def test_draft_tells_the_region_and_leaves_the_answer_open():
     text = draft_section({"personalData": [], "llmApiCalls": [sent_call(provider="AWS (Bedrock)", region="sa-east-1")]})
     assert 'processado_em: ""' in text and "o código usa a região sa-east-1" in text and yaml.safe_load(text)
+
+
+def test_companies_seen_only_in_tests_are_not_asked_about():
+    from aibom.scanner.llm_apis import SdkUse
+    bom = {"personalData": [], "llmApiCalls": [], "summary": {}}
+    section = yaml.safe_load(draft_section(bom))["lgpd"]
+    apply_declaration(bom, section, sdk_uses=[SdkUse("tests/a.test.ts", "Google", "x"), SdkUse("src/a.ts", "Groq", "x")])
+    assert "Groq" in str(bom["lgpd"]["findings"]) and "Google" not in str(bom["lgpd"]["findings"])

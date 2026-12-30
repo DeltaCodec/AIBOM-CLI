@@ -57,7 +57,7 @@ def apply_declaration(
 
     seen: dict[str, list[str]] = {}
     for use in sdk_uses or []:
-        if use.provider != "local model" and all(c["provider"] != use.provider for c in calls):
+        if use.provider != "local model" and not TEST_FILE.search(use.file) and all(c["provider"] != use.provider for c in calls):
             seen.setdefault(use.provider, []).append(use.file)
 
     facts = Facts(

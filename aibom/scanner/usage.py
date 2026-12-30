@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from .deps import _DEV_FILE, _SKIP_DIRS, NPM, Dependency
+from .textfile import read_text
 
 _JS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue"}
 _JS_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"]([^'"\s]+)['"]""")
@@ -54,7 +55,7 @@ def _imports(root: Path) -> tuple[set[str], set[str]]:
             try:
                 if path.is_symlink() or path.stat().st_size > _MAX_BYTES:
                     continue
-                text = path.read_text(encoding="utf-8", errors="ignore")
+                text = read_text(path)
             except OSError:
                 continue
             if path.suffix in _JS_SUFFIXES:

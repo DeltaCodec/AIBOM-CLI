@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .textfile import read_text
+
 DATASET_DIRS = {
     "data", "dataset", "datasets", "raw_data", "processed_data",
     "train", "test", "val", "validation", "inputs", "outputs",
@@ -484,7 +486,7 @@ def _scan_configs(project_path: str) -> list[Dataset]:
         if not item.is_file() or item.suffix.lower() not in CONFIG_EXTENSIONS:
             continue
         try:
-            text = item.read_text(encoding="utf-8", errors="ignore")
+            text = read_text(item)
         except (OSError, PermissionError):
             continue
         for match in DATASET_CONFIG_KEYS.finditer(text):
@@ -551,7 +553,7 @@ def _scan_dataset_cards(project_path: str) -> list[Dataset]:
     root = Path(project_path)
     for card_file in list(root.rglob("dataset_card.yaml")) + list(root.rglob("README.md")):
         try:
-            text = card_file.read_text(encoding="utf-8", errors="ignore")
+            text = read_text(card_file)
         except (OSError, PermissionError):
             continue
         meta = _extract_yaml_frontmatter(text)
@@ -614,7 +616,7 @@ def _lookup_dataset_meta(name: str) -> dict:
 def _read_hf_dataset_info(cache_dir: Path) -> dict:
     for info_file in cache_dir.rglob("dataset_info.json"):
         try:
-            data = json.loads(info_file.read_text())
+            data = json.loads(read_text(info_file))
             return {
                 "version": data.get("version"),
                 "license": data.get("license"),

@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .textfile import read_text
+
 # from_pretrained("org/model-name") or ("model-name")
 _FROM_PRETRAINED = re.compile(
     r"""from_pretrained\s*\(\s*['"]([a-zA-Z0-9_.\-/]+)['"]"""
@@ -115,7 +117,7 @@ def scan_code_refs(project_path: str) -> tuple[list[CodeRef], list[CodeRef]]:
 
 def _read_py(path: Path) -> list[str]:
     try:
-        return path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        return read_text(path).splitlines()
     except Exception:
         return []
 
@@ -123,7 +125,7 @@ def _read_py(path: Path) -> list[str]:
 def _read_notebook(path: Path) -> list[str]:
     lines: list[str] = []
     try:
-        nb = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        nb = json.loads(read_text(path))
         for cell in nb.get("cells", []):
             if cell.get("cell_type") in ("code", "markdown"):
                 src = cell.get("source", [])

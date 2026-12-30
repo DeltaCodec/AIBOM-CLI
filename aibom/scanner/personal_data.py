@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
+from .textfile import encoding_of
+
 _TABLE_SUFFIXES = {".csv", ".tsv"}
 _JSON_SUFFIXES = {".json", ".jsonl", ".ndjson"}
 _UNSUPPORTED_SUFFIXES = {".xlsx", ".xls", ".feather", ".arrow", ".avro", ".orc", ".sqlite", ".db"}
@@ -243,8 +245,9 @@ def _scan_file(path: Path, root: Path, inspect_values: bool) -> Optional[DataFil
 
     report.total_columns = len(columns)
     report.values_inspected = inspect_values
+    found = classify_table(columns)
     for column in columns:
-        category = classify_column(column)
+        category = found.get(column)
         if category:
             report.columns.append(
                 PersonalColumn(column, category.id, category.label, category.sensitive))
@@ -300,6 +303,71 @@ def classify_column(column: str) -> Optional[Category]:
             if set(pair) & _ID_WORDS:
                 return _BY_ID["online_id"]
     return None
+
+
+# Beginnings of words in the abbreviated headers of public data: DIAG_PRINC, CID_MORTE, IND_DEFIC.
+# Only for tables: in code, "diag" or "race" mean other things.
+_STEMS: tuple[tuple[str, str], ...] = (
+    ("health", r"diag(?!ram|onal|nostics)|c?icd\d|cid\d|medic(?!are\b|aid\b)|clinic(?!name)|alerg|allerg|diabet|"
+               r"hipertens|hypertens|cardi[ao]|pulmon|oncolog|tumou?r|psiq|psic[oa]|psych|defic(?:ien|\b)|disab|autis|"
+               r"gestac|gestan|gestris|gravid|pregnan|parto\b|puerp|obito|necrops|autops|causabas|morbid|"
+               r"smok|fuma(?:nte|r|\b)|tabag|vacin|vaccin|imuno|immuno|patolog|patholog|sintom|symptom|"
+               r"doenc|diseas|enferm(?!eir)|cirurg|surger|surgic|hemato|insulin|glic|gluco|colester|cholest|"
+               r"hemoglob|hba1c|creatinin|asma\b|asthma|obesi|tosse|cough|dispnei|dyspn|saturac|hiv|hepatit|prescri|dosage|posolog|atestad|therap|terap(?!eut)"),
+    ("race", r"raca|racial|etni|ethni|quilomb|indigen"),
+    ("religion", r"religi"),
+    ("politics", r"sindic|partidari|partyid|polit(?:ical)?view"),
+    ("biometric", r"biometr|genom|genetic|fingerpr"),
+)
+_STEM_RE = tuple((c, re.compile(rf"(?:{p})")) for c, p in _STEMS)
+# "medicina_id" of a catalog, "clinic_name", "doctor": about the service, not about someone's health
+_SERVICE = {"clinic", "clinica", "clinics", "medico", "medicos", "medicine", "hospital", "convenio", "name", "nome"}
+# Say something about health only next to other health columns
+_WITH_HEALTH = {
+    "morte", "death", "deceased", "mortality", "stroke", "drug", "drugs", "dose", "lab", "exam", "test", "blood",
+    "treatment", "tratamento", "procedimento", "procedure", "proc", "uti", "icu", "afastamento", "inss", "defic", "def",
+    "condition", "conditions", "chronic", "vital", "weight", "peso", "altura", "height", "perm", "classi",
+    "smokes", "drinks", "alcohol", "alcool", "outcome", "evolucao", "desfecho", "complaint", "queixa",
+}
+# Clinical measures too short to mean anything alone: at least three in the same table
+_CLINICAL_CODES = {
+    "cp", "trestbps", "chol", "fbs", "restecg", "thalach", "exang", "thal", "sbp", "dbp", "spo2", "hdl", "ldl",
+    "hba1c", "egfr", "wbc", "rbc", "hgb", "alt", "ast", "bun", "ecg", "ekg", "bpm", "hr", "bp", "tsh", "psa",
+}
+# A person's life style and orientation, in a table that describes people
+_WITH_PEOPLE = {"orientation": "sex_life", "orientacao": "sex_life", "smokes": "health", "drugs": "health",
+                "drinks": "health", "drogas": "health"}
+_PEOPLE_TABLE = {"birth", "demographic", "religion", "race", "name", "document"}
+
+
+def classify_table(columns: Iterable[str]) -> dict[str, Category]:
+    """Category of each column that holds personal data, using the other columns of the table."""
+    columns = [c for c in columns if _is_plausible_name(c)]
+    found = {c: category for c in columns if (category := classify_column(c))}
+    words = {c: _words(c) for c in columns}
+    for c in columns:
+        category = found.get(c)
+        if category and category.sensitive or set(words[c]) & _NOT_PERSONAL and not category:
+            continue
+        # "atestado_medico" is about a person, "medico" and "clinic_name" about the service
+        service = bool(set(words[c]) & _SERVICE)
+        for category_id, stem in _STEM_RE:
+            if any(stem.match(w) for w in words[c] if not (service and re.match("medic|clinic", w))) and (not category or category.id == "demographic"):
+                found[c] = _BY_ID[category_id]
+                break
+    codes = [c for c in columns if set(words[c]) & _CLINICAL_CODES]
+    if len(codes) >= 3:
+        found |= {c: _BY_ID["health"] for c in codes}
+    health = sum(k.id == "health" for k in found.values())
+    people = {k.id for k in found.values()} & _PEOPLE_TABLE
+    for c in columns:
+        if c in found or set(words[c]) & _NOT_PERSONAL:
+            continue
+        if health >= 2 and set(words[c]) & _WITH_HEALTH:
+            found[c] = _BY_ID["health"]
+        elif len(people) >= 2 and len(words[c]) == 1 and words[c][0] in _WITH_PEOPLE:
+            found[c] = _BY_ID[_WITH_PEOPLE[words[c][0]]]
+    return found
 
 
 def _same_term(words: list[str], term: tuple[str, ...]) -> bool:
@@ -376,8 +444,9 @@ def _decode(path: Path) -> str:
     """Brazilian exports are often in Windows-1252."""
     with path.open("rb") as fh:
         head = fh.read(65536)
-    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return "utf-16"
+    encoding = encoding_of(head[:4096])
+    if encoding != "utf-8":
+        return encoding
     try:
         head[: head.rfind(b"\n") + 1 or None].decode("utf-8")
         return "utf-8-sig"

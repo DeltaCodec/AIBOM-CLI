@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -250,6 +251,12 @@ def _infer_snapshot_deps(snapshot: Path) -> list[Dependency]:
         deps.append(Dependency(name=pkg, version=version or "unknown", direct=True))
 
     return deps
+
+
+def _grouped(issues: list[str]) -> list[str]:
+    """The same problem once, with how many times it happened."""
+    count = Counter(issues)
+    return [issue if n == 1 else f"{issue} ({n} times)" for issue, n in count.items()]
 
 
 @click.group()
@@ -525,6 +532,7 @@ def scan(
             llm_calls=llm_calls,
         )
 
+        bom["scanIssues"] = _grouped(bom["scanIssues"])
         bom["aiNotAnalyzed"] = not_analyzed
         if review:
             bom["aiReview"] = review.to_dict()

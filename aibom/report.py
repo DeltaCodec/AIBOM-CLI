@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 from aibom.compliance.priorities import ACT, REVIEW, SOON
@@ -226,7 +227,12 @@ def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
         chosen = f"{direct} {'escolhidas pelo projeto' if pt else 'chosen by the project'}"
         out.append((t["libraries"], f"{len(packages)} ({chosen})"))
     else:
-        out.append((t["libraries"], t["none"]))
+        # An unreadable list is not an empty one
+        unread = sorted({i.split(": ")[0] for i in bom.get("scanIssues", []) if ": " in i
+                         and re.search(r"(?:requirements[^/]*\.txt|pyproject\.toml|setup\.(?:py|cfg)|Pipfile|package\.json|"
+                                       r"lock[^/]*)$", i.split(": ")[0])})
+        out.append((t["libraries"], (("NÃO CONSEGUI LER: " if pt else "COULD NOT READ: ") + ", ".join(unread[:3]))
+                    if unread else t["none"]))
     count = {p: 0 for p in (ACT, SOON, REVIEW)}
     for cves in bom.get("cvesByPackage", {}).values():
         for c in cves:

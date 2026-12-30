@@ -84,3 +84,11 @@ def test_report_language(offline, monkeypatch):
     (offline / "aibom.yaml").write_text("language: en\n")
     assert "INCOMPLETE CHECK" in scan("-o", "b.json").output
     assert "VERIFICAÇÃO INCOMPLETA" in scan("-o", "b.json", "--lang", "pt").output
+
+
+def test_unreadable_list_is_not_an_empty_one(offline):
+    (offline / "requirements.txt").write_text("%%%\n" * 3)
+    output = scan("-o", "b.json", "--lang", "pt").output
+    assert "NÃO CONSEGUI LER: requirements.txt" in output
+    assert json.loads((offline / "b.json").read_text())["scanIssues"] == [
+        "requirements.txt: a requirement could not be parsed (3 times)"]

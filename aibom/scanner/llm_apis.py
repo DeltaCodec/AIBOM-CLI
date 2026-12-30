@@ -18,6 +18,7 @@ from typing import Iterator, Optional
 from urllib.parse import urlparse
 
 from .personal_data import _SKIP_DIRS, DataFileReport, classify_column
+from .textfile import read_text
 from .vendor_resolver import resolve_model_id
 
 _MAX_FILE_BYTES = 50 * 1024 * 1024     # notebooks with embedded images get large
@@ -323,7 +324,7 @@ def scan_llm_apis(
             if path.stat().st_size > _MAX_FILE_BYTES:
                 issues.append(f"{rel}: too large to look for LLM API calls")
                 continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
+            text = read_text(path)
         except OSError as exc:
             issues.append(f"{rel}: could not be read ({type(exc).__name__})")
             continue

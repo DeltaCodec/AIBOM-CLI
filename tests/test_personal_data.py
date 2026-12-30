@@ -15,8 +15,15 @@ from aibom.scanner.datasets import (
     get_provenance_gaps,
     infer_from_model_lineage,
 )
+from aibom.scanner.deps import scan_dependencies
 from aibom.scanner.hub import HFModelCard
-from aibom.scanner.personal_data import classify_column, is_valid_cpf, scan_personal_data
+from aibom.scanner.personal_data import (
+    classify_column,
+    classify_table,
+    is_valid_cpf,
+    scan_personal_data,
+)
+from aibom.scanner.textfile import read_text
 
 CPF = "529.982.247-25"    # valid check digits, widely used as an example
 
@@ -197,3 +204,27 @@ def test_training_data_is_inherited_from_the_base_model(monkeypatch):
     assert hub_cards["org/chat"].datasets_from == "org/base"
     models = [SimpleNamespace(name=n, source_id=n) for n in hub_cards]
     assert get_provenance_gaps(models, hub_cards) == ["org/silent"]
+
+
+@pytest.mark.parametrize("columns,sensitive", [
+    ("DIAG_PRINC CID_MORTE RACA_COR SEXO MUNIC_RES", "DIAG_PRINC CID_MORTE RACA_COR"),
+    ("age sex cp chol thalach num", "cp chol thalach"),                 # clinical codes, together
+    ("cp total", ""), ("orientation width", ""),
+    ("age sex religion orientation smokes income", "religion orientation smokes"),
+    ("diagnosis allergies treatment_plan ward", "diagnosis allergies treatment_plan"),
+    ("treatment_plan ward", ""),
+    ("diagnostics diagram accumulated_deficit clinic_name", ""),
+])
+def test_sensitive_columns_seen_with_the_whole_table(columns, sensitive):
+    found = classify_table(columns.split())
+    assert {c for c, k in found.items() if k.sensitive} == set(sensitive.split())
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be"])
+def test_text_files_in_any_encoding(tmp_path, encoding):
+    path = tmp_path / "requirements.txt"
+    path.write_bytes("requests==2.25.0\r\nflask==2.0.0\r\n".encode(encoding))
+    assert read_text(path) == "requests==2.25.0\nflask==2.0.0\n"
+    issues = []
+    assert {d.name: d.version for d in scan_dependencies(str(tmp_path), issues)} == {
+        "requests": "2.25.0", "flask": "2.0.0"} and not issues

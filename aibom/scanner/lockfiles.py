@@ -7,6 +7,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .textfile import read_text
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
@@ -30,7 +32,7 @@ _EXACT_NPM = re.compile(r"v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?")
 
 
 def read_lock(path: Path) -> Locked:
-    text = path.read_text(encoding="utf-8", errors="ignore")
+    text = read_text(path)
     if path.name == "Pipfile.lock":
         data = json.loads(text)
         found: Locked = {}
@@ -162,7 +164,7 @@ def _yarn(text: str) -> Locked:
 
 def read_package_json(path: Path) -> dict[str, tuple[str, bool]]:
     """{package: (exact version or "", development only)} declared in a package.json."""
-    data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    data = json.loads(read_text(path))
     found: dict[str, tuple[str, bool]] = {}
     for group in _NPM_GROUPS:
         for name, spec in (data.get(group) or {}).items() if isinstance(data, dict) else ():

@@ -22,6 +22,7 @@ from .lockfiles import (
     read_lock,
     read_package_json,
 )
+from .textfile import read_text
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -184,7 +185,7 @@ def _brought_in(path: Path) -> frozenset[str]:
     """
     if path.suffix != ".txt":
         return frozenset()
-    text = path.read_text(encoding="utf-8", errors="ignore")
+    text = read_text(path)
     out = set()
     for name, notes in re.findall(
             r"(?m)^([A-Za-z0-9][\w.-]*)[^\n#]*((?:#[^\n]*)?(?:\n[ \t]+[^\n]*)*)", text):
@@ -266,7 +267,7 @@ def _read_requirements(
 def _parse_setup_py(path: Path, issues: list[str]) -> Optional[list[Requirement]]:
     """Read install_requires when it is written out in setup.py. The file is never run."""
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
+        tree = ast.parse(read_text(path))
     except (OSError, SyntaxError, ValueError) as exc:
         issues.append(f"setup.py: could not be read ({type(exc).__name__})")
         return []
@@ -320,7 +321,7 @@ def _parse_requirements_txt(
         return []
     seen.add(resolved)
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="ignore")
+        text = read_text(path)
     except OSError as exc:
         issues.append(f"{path.name}: could not be read ({type(exc).__name__})")
         return []
@@ -351,7 +352,7 @@ def _parse_requirements_txt(
 def _parse_pyproject(path: Path, issues: list[str]) -> Optional[list[Requirement]]:
     """Return requirements, or None when the file declares no project (tool config only)."""
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(read_text(path))
     except (OSError, ValueError) as exc:
         issues.append(f"pyproject.toml: could not be read ({type(exc).__name__})")
         return []

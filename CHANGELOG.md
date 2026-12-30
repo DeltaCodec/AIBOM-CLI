@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sensitive columns are recognised with the help of the other columns of the table, including the abbreviations of public health data
+- Files saved as UTF-16 are read; a list of packages that cannot be read is no longer shown as empty
 - The report opens with each AI provider and the personal data it receives, or says that this is unknown
 - `scan --ai-review`: a language model reads the code that uses AI, and its answers are checked against the code (BOM section `aiReview`)
 - Signs of AI use in more languages and in calls without an SDK. Files whose data could not be followed are in `aiNotAnalyzed`, and the verdict is then never `COMPLIANT`

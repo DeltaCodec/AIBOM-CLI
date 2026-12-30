@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .llm_apis import _JS_PACKAGES, LOCAL, UNKNOWN, SdkUse, _known_host, _provider_of_url
 from .personal_data import _SKIP_DIRS
+from .textfile import read_text
 
 CODE = {".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue", ".go",
         ".java", ".kt", ".rb", ".php", ".cs", ".swift", ".rs", ".dart", ".scala", ".ex"}
@@ -108,6 +109,6 @@ def project_files(root: Path, suffixes: set[str]):
 
 def read(path: Path) -> str:
     try:
-        return path.read_text(encoding="utf-8", errors="ignore")
+        return read_text(path)
     except OSError:
         return ""

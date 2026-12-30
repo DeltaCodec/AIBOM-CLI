@@ -28,6 +28,9 @@
 | **SPDX 3.0.1 export** | `--spdx` writes standard JSON-LD: packages, models, datasets, licenses, checksums, vulnerabilities |
 | **Compliance summary** | Verdict (see [Verdicts](#verdicts)) across Licenses, Vulnerabilities, Privacy, Datasets, Models |
 
+> **Not legal advice.** The LGPD, GDPR and EU AI Act checks were written by developers and have not been
+> reviewed by a lawyer. Use them to find what to look at, not to conclude that a project complies.
+
 ---
 
 ## Installation

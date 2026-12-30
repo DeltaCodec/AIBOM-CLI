@@ -34,6 +34,7 @@ class HFModelCard:
     base_model: Optional[str] = None
     base_model_relation: Optional[str] = None  # "finetune", "quantization", "merge", etc.
     training_datasets: list[str] = field(default_factory=list)
+    datasets_from: Optional[str] = None  # base model whose card declares training_datasets
     tags: list[str] = field(default_factory=list)
     pipeline_tag: Optional[str] = None
     library_name: Optional[str] = None
@@ -63,6 +64,21 @@ def enrich_models(models: list, quiet: bool = False) -> dict[str, HFModelCard]:
             cards[model_id] = card
 
     return cards
+
+
+def inherit_training_datasets(cards: dict[str, HFModelCard], depth: int = 3) -> None:
+    """Fill in training_datasets from the closest base model that declares them.
+
+    Most fine-tuned and quantized models say nothing about training data themselves.
+    """
+    for card in cards.values():
+        if card.training_datasets or not card.base_model or not _validate_model_id(card.base_model):
+            continue
+        for ancestor in resolve_lineage(card.base_model, depth):
+            if ancestor.training_datasets:
+                card.training_datasets = ancestor.training_datasets
+                card.datasets_from = ancestor.model_id
+                break
 
 
 def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:

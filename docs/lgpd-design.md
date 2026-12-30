@@ -1,6 +1,7 @@
 # veribom — LGPD: requisitos e arquitetura
 
-Status: **proposta para discussão** (30/12/2026). Nada daqui está implementado.
+Status: **fases 1 e 4 implementadas**, em caráter experimental; o resto é proposta (30/12/2026).
+Da fase 4 falta comparar as chamadas com as transferências declaradas, o que depende da fase 2.
 
 O veribom levanta evidências e aponta lacunas. Ele **não emite parecer jurídico** e nunca
 deve dizer "em conformidade com a LGPD". O catálogo abaixo precisa de revisão de um
@@ -233,12 +234,100 @@ pessoais passam por ela.
 | 3 | Relatório: registro e pendências; depois RIPD e aviso | GOV-1, GOV-2, DIR-1 |
 | 4 | Detecção de API de LLM e transferência internacional | TRA, DIR-7 |
 
+### Teste da fase 1 contra LLMs
+
+Tarefa: classificar nomes de colunas em pessoal, sensível ou não pessoal. Nenhum dado real foi
+usado. O conjunto final (144 colunas, 12 temas) foi criado por um LLM que não participou da
+comparação e só foi usado depois de fechar o vocabulário. O gabarito também é desse LLM, sem
+revisão humana.
+
+| | Encontrou | Acertou ao marcar | Sensíveis reconhecidas |
+|---|---|---|---|
+| veribom | 87% | 87% | 4 de 12 |
+| Llama 3.3 70B | 94% | 94% | 8 de 12 |
+| Mistral Small 24B | 90% | 92% | 7 de 12 |
+| Gemma 3 27B | 90% | 97% | 8 de 12 |
+
+O vocabulário fixo falha mais nos dados sensíveis. Em 12 mensagens de chat inventadas, a busca
+por padrões achou 3 das 8 com dado pessoal; os cinco LLMs testados acharam as 8. Um classificador por LLM,
+opcional e enviando só nomes de colunas, é candidato para uma próxima fase.
+
+### Dados enviados a APIs de LLM
+
+`aibom/scanner/llm_apis.py` lê a árvore sintática do código, sem executá-lo, e segue os valores
+até a chamada: atribuições, listas, laços, arquivos de dados e funções do próprio projeto.
+
+| Conteúdo da chamada | Quando | Veredito |
+|---|---|---|
+| Pessoal | um campo com nome de dado pessoal chega à chamada | NEEDS ATTENTION |
+| Não determinado | não deu para seguir, ou passa por função de mascaramento | NOT VERIFIED |
+| Fixo | só textos escritos no código | — |
+
+O país é o da sede do provedor, e não prova onde os dados são processados. Modelo em endereço
+local não conta como envio.
+
+Validação em repositórios públicos que o detector nunca tinha visto:
+
+| Lote inédito | Projetos | Alertas que procedem | O que mudou depois |
+|---|---|---|---|
+| 1 a 3 | 20, na maioria tutoriais | 49 de 65 | dado lido em execução aparecia como "fixo" |
+| 4 | 57 aplicativos | 29 de 37 campos | `_client` lido como pessoa |
+| 5 | 97 aplicativos | 49 de 73 campos | buscas, comparações e estatísticas |
+| 6 | 98 aplicativos | 26 de 55 | endereço de hotel, repetido em 23 chamadas |
+| 7 | 104 aplicativos | 24 de 61 | SMS pelo Twilio confundido com LLM |
+| **8 (versão atual)** | **131 aplicativos** | **39 de 48 (81%)** | **nada** |
+
+- No lote 8, todas as 145 chamadas que a busca textual de referência encontrou foram achadas.
+- Um LLM avaliou 60 casos "não determinado" do lote 8: nenhum tinha dado pessoal evidente. Quase
+  todos são texto livre do usuário.
+- O resultado varia muito de um lote para outro, porque um único projeto pode concentrar os
+  erros. Espere algo perto de 4 em cada 5 alertas corretos, não uma garantia.
+- Erros que restam vêm de nomes como `email_playbooks`, uma tabela de modelos de mensagem.
+- Os alertas foram conferidos pelo Claude, sem revisão humana, lendo nomes e trechos do código.
+
+### Origem dos dados de treino de um modelo
+
+Não dá para descobrir com o que um modelo foi treinado olhando os pesos. Só existe o que o
+autor publica. Levantamento dos **3.373.667 modelos** públicos do Hugging Face (base
+`cfahlgren1/hub-stats`, 29/12/2026), pelo campo `datasets` do cartão:
+
+| Grupo | Modelos | Declaram | Herdam do modelo-base | Nada no campo |
+|---|---|---|---|---|
+| Todos | 3.373.667 | 259.914 (7,7%) | 135.061 (4,0%) | 88,3% |
+| Geração de texto | 464.221 | 67.222 (14,5%) | 25.589 (5,5%) | 80,0% |
+| Geração de texto, 1.000 mais baixados | 1.000 | 110 (11,0%) | 17 (1,7%) | 87,3% |
+
+- "Declaram" exclui 11.944 modelos cujo campo só tem valores genéricos, como `imagefolder`.
+- O número é otimista: um modelo ajustado costuma listar só os dados do ajuste, não os do
+  treino original.
+- Alguns autores descrevem os dados só no texto. Em 200 páginas sorteadas entre os modelos de
+  texto com 10 mil downloads ou mais por mês e campo vazio, 12 (6%) citavam dados específicos.
+  A triagem foi feita por um LLM e revisada nos casos positivos.
+
+Cada informação leva a fonte e um nível de evidência:
+
+| Nível | Fonte | Situação |
+|---|---|---|
+| Declarado | metadado `datasets` do cartão | implementado |
+| Herdado | cartão do modelo-base, até 3 níveis acima | implementado |
+| Documentado | resumo público exigido pela UE, artigo ou texto do cartão, com link e trecho | proposto |
+| Informado pelo usuário | `aibom.yaml`, com link do documento | proposto |
+| Não listado | nenhuma das anteriores; o texto do cartão ainda não é lido | implementado |
+
+Regras:
+- "Não listado" não quer dizer que o autor esconde: ele pode descrever no texto. É um resultado, não uma falha do projeto, e não muda o veredito.
+- Palpite pela família do modelo fica no BOM como `INFERRED`, sem gerar alerta.
+- Dado declarado de treino é informação (`origin: model_training`), sem mudar o veredito.
+- Um modelo ajustado pelo próprio projeto é outro caso: os arquivos de treino são do usuário
+  e passam pelo detector de colunas.
+
 ## 6. Decisões em aberto
 
-1. Público principal: desenvolvedor, encarregado ou consultoria?
-2. A leitura de amostra de valores entra na primeira versão?
-3. Quem revisa juridicamente o catálogo?
-4. Pendência de LGPD deve bloquear o CI por padrão?
+Decidido: relatório para o encarregado, com o desenvolvedor rodando a ferramenta; só nomes de
+colunas por padrão; lançamento experimental enquanto não houver revisão jurídica.
+
+1. Quem revisa juridicamente o catálogo?
+2. Pendência de LGPD deve bloquear o CI por padrão?
 
 ## 7. Fontes
 

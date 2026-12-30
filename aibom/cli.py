@@ -35,6 +35,7 @@ from aibom.scanner import (
     enrich_models,
     get_provenance_gaps,
     infer_from_model_lineage,
+    inherit_training_datasets,
     scan_code_refs,
     scan_datasets,
     scan_dependencies,
@@ -44,6 +45,8 @@ from aibom.scanner import (
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
+from aibom.scanner.llm_apis import scan_llm_apis
+from aibom.scanner.personal_data import scan_personal_data
 
 console = Console()
 
@@ -260,6 +263,9 @@ def main():
               help="Also write a standard SPDX 3.0.1 JSON-LD document to this path")
 @click.option("--fail-on", type=click.Choice(list(FAIL_ON)), default=None,
               help="Exit with code 1 when the verdict is this or worse (default: always exit 0)")
+@click.option("--inspect-values", is_flag=True,
+              help="Also look for CPFs, emails and phones in a sample of data values "
+                   "(values are never stored; default: column names only)")
 @click.option("--quiet", "-q", is_flag=True, help="Suppress progress output")
 def scan(
     project_path: str,
@@ -274,6 +280,7 @@ def scan(
     no_cache: bool,
     spdx_output: Optional[str],
     fail_on: Optional[str],
+    inspect_values: bool,
     quiet: bool,
 ):
     """Scan a project directory and generate an AI-BOM."""
@@ -364,6 +371,7 @@ def scan(
             if hf_count:
                 progress.update(t, description=f"Fetching HuggingFace metadata for {hf_count} model(s)...")
                 hub_cards = enrich_models(models)
+                inherit_training_datasets(hub_cards)
                 audit.record("hub_enriched", count=len(hub_cards))
 
         # Enrich datasets from model card metadata (CONFIRMED) + known lineage (INFERRED)
@@ -372,7 +380,7 @@ def scan(
         datasets.extend(card_datasets)
         lineage_datasets = infer_from_model_lineage(models, hub_cards, datasets)
         datasets.extend(lineage_datasets)
-        provenance_gaps = get_provenance_gaps(models, datasets)
+        provenance_gaps = get_provenance_gaps(models, hub_cards)
         if card_datasets or lineage_datasets:
             audit.record("dataset_provenance_enriched",
                          card=len(card_datasets), lineage=len(lineage_datasets),
@@ -413,6 +421,14 @@ def scan(
         gdpr_flags = flag_gdpr(datasets, gdpr_extra)
         audit.record("gdpr_flagged", count=len(gdpr_flags))
 
+        progress.update(t, description="Looking for personal data columns...")
+        personal_data = scan_personal_data(effective_scan_path, inspect_values)
+        audit.record("personal_data_scanned", files=len(personal_data), values=inspect_values)
+
+        progress.update(t, description="Looking for LLM API calls...")
+        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues)
+        audit.record("llm_apis_scanned", calls=len(llm_calls))
+
         if not no_cve and deps:
             progress.update(t, description=f"Querying OSV for CVEs ({len(deps)} package(s))...")
             scan_cves_direct(deps)
@@ -446,6 +462,8 @@ def scan(
             cves_by_package=cves_by_package,
             provenance_gaps=provenance_gaps,
             scan_issues=scan_issues,
+            personal_data=personal_data,
+            llm_calls=llm_calls,
         )
 
         out = Path(output_path)
@@ -834,13 +852,16 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
         console.print(dst)
 
+    _print_personal_data(bom)
+    _print_llm_calls(bom)
+
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
-        _section("PROVENANCE GAPS")
+        _section("TRAINING DATA NOT LISTED")
         for gap_model in provenance_gaps:
             console.print(
                 f"  [#e06c6c]•[/] [bold white]{gap_model}[/]  "
-                f"[dim]dataset origin unknown — manual review recommended[/]"
+                f"[dim]no datasets listed in its Hugging Face metadata; check the model page[/]"
             )
 
     # ── Missing dependencies ──────────────────────────────────────────────────
@@ -927,6 +948,8 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
             lines.append(
                 f"[{rc}]{getattr(f, 'risk_level', 'MEDIUM')}[/]  "
                 f"[bold white]{name}[/]  [dim]·[/]  {f.reason}"
+                + ("  [dim](training data of a model you use; information only)[/]"
+                   if f.origin == "model_training" else "")
             )
 
         console.print(Panel(
@@ -936,6 +959,61 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
             box=rich.box.ROUNDED,
             padding=(0, 2),
         ))
+
+
+def _print_personal_data(bom: dict) -> None:
+    files = [f for f in bom.get("personalData", [])
+             if f["personalColumns"] or f["freeTextColumns"] or f["status"] == "not_analyzed"]
+    if not files:
+        return
+    _section("PERSONAL DATA IN FILES")
+    for f in files:
+        in_git = "  [#e06c6c]committed to git[/]" if f["trackedByGit"] and f["personalColumns"] else ""
+        console.print(f"  [bold white]{escape(f['path'])}[/]{in_git}")
+        if f["status"] == "not_analyzed":
+            console.print(f"    [#78b4f0]?[/] not analyzed: {escape(f['reason'])}")
+        for c in f["personalColumns"]:
+            color, kind = ("#e06c6c", "SENSITIVE") if c["sensitive"] else ("#f0c070", "personal")
+            found_by = " [dim](found in values)[/]" if c["evidence"] == "values" else ""
+            console.print(f"    [{color}]{kind}[/]  {escape(c['column'])} — {c['label']}{found_by}")
+        if f["freeTextColumns"]:
+            hint = "" if f["valuesInspected"] else "; try --inspect-values"
+            console.print(f"    [#78b4f0]?[/] free text, may hold personal data{hint}: "
+                          f"{escape(', '.join(f['freeTextColumns'][:5]))}")
+
+
+def _print_llm_calls(bom: dict) -> None:
+    calls = bom.get("llmApiCalls", [])
+    if not calls:
+        return
+    _section("DATA SENT TO LLM APIS")
+    by_provider: dict[str, list[dict]] = {}
+    for c in calls:
+        by_provider.setdefault(c["provider"], []).append(c)
+    for provider, group in sorted(by_provider.items()):
+        country = group[0]["providerCountry"]
+        based = f"  [dim]company based in {country}[/]" if country else ""
+        console.print(f"  [bold white]{escape(provider)}[/]{based}")
+        # Findings first: a long list of undetermined calls must not hide them
+        order = {"personal": 0, "undetermined": 1, "fixed": 2}
+        group = sorted(group, key=lambda c: (order[c["content"]], c["file"], c["line"]))
+        for c in group[:15]:
+            where = f"{escape(c['file'])}:{c['line']}"
+            model = escape(c["model"] or "model not determined")
+            extra = f", region {escape(c['region'])}" if c["region"] else ""
+            if c["floatingAlias"]:
+                extra += ", [#f0c070]unpinned version[/]"
+            console.print(f"    {where}  [dim]{model}{extra}[/]")
+            for f in c["personalFields"]:
+                color, kind = ("#e06c6c", "SENSITIVE") if f["sensitive"] else ("#f0c070", "personal")
+                source = f" from {escape(f['source'])}" if f["source"] else ""
+                console.print(f"      [{color}]{kind}[/]  {escape(f['field'])}{source} — {f['label']}")
+            if c["content"] == "undetermined":
+                console.print("      [#78b4f0]?[/] content not determined"
+                              + (" (goes through a masking function, not checked)"
+                                 if c["maskingFunction"] else ""))
+        if len(group) > 15:
+            console.print(f"    [dim]... and {len(group) - 15} more in the BOM file[/]")
 
 
 _EU_RISK_COLOR = {"high": "#e06c6c", "limited": "#f0c070", "minimal": "dim white", "unknown": "dim"}

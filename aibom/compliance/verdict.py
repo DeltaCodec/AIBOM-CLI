@@ -47,10 +47,12 @@ class Verdict:
 
 def evaluate(bom: dict) -> Verdict:
     rows = [_licenses(bom), _vulnerabilities(bom), _privacy(bom), _datasets(bom), _models(bom)]
+    if bom.get("llmApiCalls"):
+        rows.append(_llm_apis(bom))
     issues = bom.get("scanIssues") or []
     if issues:
-        rows.insert(0, Row("Dependencies", "unverified",
-                           f"{_n(len(issues), 'problem')} reading the project's dependencies"))
+        rows.insert(0, Row("Coverage", "unverified",
+                           f"{_n(len(issues), 'item')} could not be analyzed"))
     statuses = {r.status for r in rows}
     overall = next((v for status, v in _VERDICTS if status in statuses), COMPLIANT)
     return Verdict(rows, overall)
@@ -99,14 +101,56 @@ def _vulnerabilities(bom: dict) -> Row:
 
 
 def _privacy(bom: dict) -> Row:
-    flags = bom.get("gdprFlags", [])
+    # What a third-party model was trained on is information, not a finding about the project
+    flags = [f for f in bom.get("gdprFlags", []) if f.get("origin") != "model_training"]
+    files = bom.get("personalData", [])
+    parts = []
+    with_personal = [f for f in files if f.get("personalColumns")]
+    if with_personal:
+        sensitive = sum(1 for f in with_personal if any(c["sensitive"] for c in f["personalColumns"]))
+        in_git = sum(1 for f in with_personal if f.get("trackedByGit"))
+        extra = [f"{sensitive} with sensitive data"] if sensitive else []
+        extra += [f"{in_git} committed to git"] if in_git else []
+        parts.append(f"{_n(len(with_personal), 'data file')} with personal data"
+                     + (f" ({', '.join(extra)})" if extra else ""))
+    unread = sum(1 for f in files if f.get("status") == "not_analyzed")
+    free_text = sum(1 for f in files if f.get("freeTextColumns") and not f.get("personalColumns"))
+    unchecked = [f"{_n(unread, 'data file')} not analyzed"] if unread else []
+    unchecked += [f"{_n(free_text, 'data file')} with free text to review"] if free_text else []
     if not flags:
+        if parts:
+            return Row("Privacy", "amber", "; ".join(parts + unchecked))
+        if unchecked:
+            return Row("Privacy", "unverified", "; ".join(unchecked))
         return Row("Privacy", "green", "No flags")
     high = [f for f in flags if f.get("riskLevel") == "HIGH"]
     shown = high or flags
     names = ", ".join(f.get("dataset", "?") for f in shown[:3]) + (", ..." if len(shown) > 3 else "")
     label = "flagged HIGH risk" if high else "flagged"
-    return Row("Privacy", "amber", f"{_n(len(shown), 'dataset')} {label} ({names})")
+    parts.append(f"{_n(len(shown), 'dataset')} {label} ({names})")
+    return Row("Privacy", "amber", "; ".join(parts + unchecked))
+
+
+def _llm_apis(bom: dict) -> Row:
+    """Calling an LLM is not a finding; what the code puts in the call may be."""
+    calls = bom["llmApiCalls"]
+
+    def names(selected: list[dict]) -> str:
+        return ", ".join(sorted({c["provider"] for c in selected}))
+
+    external = [c for c in calls if c["provider"] != "local model"]
+    personal = [c for c in external if c["content"] == "personal"]
+    unknown = [c for c in external if c["content"] == "undetermined"]
+    if personal:
+        fields = {f["field"] for c in personal for f in c["personalFields"]}
+        sensitive = any(f["sensitive"] for c in personal for f in c["personalFields"])
+        kind = "personal data, some sensitive," if sensitive else "personal data"
+        return Row("LLM APIs", "amber", f"{kind} may be sent to {names(personal)} "
+                                        f"({', '.join(sorted(fields)[:4])})")
+    if unknown:
+        return Row("LLM APIs", "unverified",
+                   f"content of {_n(len(unknown), 'call')} to {names(unknown)} not determined")
+    return Row("LLM APIs", "green", "No personal data found in calls")
 
 
 def _datasets(bom: dict) -> Row:

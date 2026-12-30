@@ -15,8 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Poetry dependencies, `-r` includes, and environments without pip
 - `resolve`: Bedrock ids without region, other geographies and providers, ARNs; bare `o1`/`o3`
 
+- Personal and sensitive data columns in data files, in the terminal, BOM (`personalData`), dashboard and verdict
+- Calls to LLM APIs in Python code and the personal data they may send, in the terminal, BOM (`llmApiCalls`), dashboard and verdict
+- `scan --inspect-values` to look for CPFs, emails and phones in a sample of values
+
 ### Fixed
 
+- Training data is no longer inferred from a model's architecture or tags, nor added to what its model card declares
+- Guesses about training data no longer raise privacy flags, and what a model's author declares is informational: neither changes the verdict
+- Training data is also read from the model card of the base model
+- Public web datasets are flagged under the LGPD as they already were under the GDPR; added `brWaC`
+- `cnpj`, `brasil` and `banco` in a dataset name no longer count as personal data
+- The dashboard's LGPD table was always empty
 - Fix versions are now read from OSV; every CVE used to be shown as "No fix available"
 - Failed OSV lookups are no longer reported as "None found"
 - Declared dependencies that are not installed are no longer dropped, and exact pins win over the version installed next to `ai-bom`

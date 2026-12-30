@@ -114,6 +114,10 @@ _LANGCHAIN = {
     "ChatBedrockConverse": "AWS (Bedrock)", "ChatMistralAI": "Mistral AI", "ChatGroq": "Groq",
     "ChatCohere": "Cohere", "ChatDeepSeek": "DeepSeek", "ChatMaritalk": "Maritaca AI",
     "ChatTogether": "Together AI", "ChatOllama": LOCAL, "OllamaEmbeddings": LOCAL,
+    "Bedrock": "AWS (Bedrock)", "BedrockLLM": "AWS (Bedrock)", "BedrockChat": "AWS (Bedrock)",
+    "BedrockEmbeddings": "AWS (Bedrock)", "Anthropic": "Anthropic", "Cohere": "Cohere", "GooglePalm": "Google",
+    "GoogleGenerativeAI": "Google", "VertexAI": "Google", "HuggingFaceHub": "Hugging Face",
+    "HuggingFaceEndpoint": "Hugging Face",
     "Ollama": LOCAL, "OllamaLLM": LOCAL, "init_chat_model": UNKNOWN,
 }
 
@@ -188,7 +192,7 @@ _ENDPOINT = re.compile(r"/chat/completions|/v1/messages|/v1/completions|/v1/embe
 _BY_NAME = ""        # a model known only by the name of its variable
 _FRAMEWORKS = {"langchain", "langchain_core", "langchain_community", "langgraph", "llama_index", "agno", "crewai",
                "smolagents", "pydantic_ai", "langchain_openai", "langchain_groq", "langchain_google_genai"}
-_MODEL_LIKE = re.compile(r"(?i)(?:llm|chat_?model|chain|agent|agent_?executor|runnable|assistant|query_engine|chat_engine)$")
+_MODEL_LIKE = re.compile(r"(?i)(?:llm|chat_?model|chain|agent|agent_?executor|runnable|assistant|conversation|query_engine|chat_engine)$")
 _STATE_KEYS = {"messages", "question", "query", "user_input", "input", "chat_history", "conversation", "user_query",
                "user_message"}
 # Too common for their name to say whose method it is
@@ -689,8 +693,10 @@ class _Module:
         self._clients: dict[tuple[int, int], Optional[_Client]] = {}
         self.registered: list[tuple[str, str]] = []       # (what receives it, function)
         self.looped: set[int] = set()         # calls inside "while": a conversation in the terminal
-        self.from_github = any(isinstance(n, ast.Constant) and isinstance(n.value, str)
-                               and n.value.lower() == "x-github-event" for n in ast.walk(tree))
+        texts = [n.value if isinstance(n, ast.Constant) else n.arg for n in ast.walk(tree)
+                 if isinstance(n, ast.arg) or isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        self.from_github = any(re.match(r"(?i)x[-_](?:github|gitlab|gitea)[-_](?:event|token)$", t) for t in texts)
+        self.realtime = any(t.startswith("wss://") for t in texts)
         self.frameworks = False               # whether the project uses an agent framework
         self.top = _Scope(tree, None)
         self._collect(tree, self.top)
@@ -877,6 +883,9 @@ class _Module:
         root = package.split(".")[0]
         model = self._argument(call, {"model", "model_name", "model_id"}, scope)
 
+        if cls in {"connect", "create_connection", "WebSocketApp"} and call.args:       # wss://api.openai.com/v1/realtime
+            provider = _known_host(self._written(call.args[0], scope))
+            return _Client(provider) if provider else None
         if cls in {"client", "resource"}:      # boto3.client("bedrock-runtime", region_name=...)
             service = self._text(call.args[0], scope) if call.args else (
                 self._argument(call, {"service_name"}, scope))
@@ -895,7 +904,8 @@ class _Module:
             if client.provider == UNKNOWN:
                 client.provider = _litellm_provider(client.model)
         elif re.match(r"[A-Z]|from_|create_|initialize_|load_\w*chain", cls or name):
-            given = [k.value for k in call.keywords if k.arg in {"llm", "model", "chat_model", "agent"}]
+            given = [k.value for k in call.keywords if k.arg in {
+                "llm", "model", "chat_model", "agent", "llm_chain", "combine_docs_chain", "question_generator"}]
             if cls.startswith(("from_", "create_", "initialize_", "load_")):
                 given += call.args[:2]
             return next((c for v in given if not isinstance(v, ast.Constant) and (c := self._client(v, scope))), None)
@@ -1008,11 +1018,15 @@ class _Module:
         kept = _session_key(call.func)
         if isinstance(call.func, ast.Name) or kept in self.class_attrs:       # qa({"question": q})
             values, owner = scope.lookup(call.func.id) if not kept else (self.class_attrs[kept], scope)
-            client = self._client(call.func, scope) if owner and values else None
+            known = owner and values or isinstance(call.func, ast.Name) and self._imported(call.func.id)
+            client = self._client(call.func, scope) if known else None
             return (client, content) if client else None
         if not isinstance(call.func, ast.Attribute):
             return None
         method = call.func.attr
+        if method in {"send", "send_json", "send_str"} and self.realtime:
+            client = self._client(call.func.value, scope)
+            return (client, content) if client else None
         if method in _HTTP_METHODS:
             urls = [self._text(a, scope) for a in call.args[:2]]
             urls.append(self._argument(call, {"url"}, scope))
@@ -1480,6 +1494,10 @@ class _Module:
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
+_CODE_THINGS = {"func", "function", "fn", "method", "class", "module", "package", "component", "var", "variable", "field",
+                "table", "column", "product", "brand", "event", "tag", "test", "symbol", "param", "tool"}
+
+
 def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
     """Category of the personal data that a name in code stands for, or None."""
     words = [w.lower() for w in re.split(r"[_\-\s.]+|(?<=[a-z])(?=[A-Z])", name) if w]
@@ -1491,6 +1509,8 @@ def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
         return None              # JIRA_USERNAME is a setting
     if not is_key and (words in (["health"], ["username"]) or set(words) & {"repo", "repository", "branch", "commit"}):
         return None              # the health of a server, the full name of a repository
+    if words[-1] == "name" and set(words) & _CODE_THINGS:
+        return None              # func_name
     if words[0] in {"max", "min", "num", "total", "count"}:
         return None              # max_emails: how many to read
     if "age" in words and set(words) & {"max", "min", "ms", "days", "hours", "seconds", "minutes", "cache", "message"}:

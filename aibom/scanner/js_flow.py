@@ -184,7 +184,7 @@ class _File:
         self.functions: list[_Function] = []
         self.providers = [u.provider for u in _js_providers(path, text)]
         self.server = bool(re.search(r"""^\s*['"]use server['"]""", text, re.M))
-        self.from_github = bool(re.search(r"(?i)x-github-event|probot|@actions/(?:core|github)", text))
+        self.from_github = bool(re.search(r"(?i)x-(?:github|gitlab|gitea)-(?:event|token)|probot|@actions/(?:core|github)", text))
         # request.body is what someone sent only where requests are received
         self.serves = bool(_SERVER.search(text)) or bool(_ROUTE_FILE.search(path))
         self.about_authors = bool(re.search(r"--line-porcelain|git\", \[?\"blame|author-mail|--pretty=|--format=%|git log|git config user", text))
@@ -316,6 +316,8 @@ class _File:
             inner.param_kind[0] = "typed"            # tRPC: ({ input }) => ...
         elif chain.endswith(("onMessage.addListener", "onMessageExternal.addListener", "onConnect.addListener")):
             inner.param_kind[0] = "typed"            # from the page or popup of a browser extension
+        elif chain in ("ipcMain.handle", "ipcMain.on"):
+            inner.param_kind[1] = "typed"            # from the window of a desktop app
         elif method == "action" and "Client" in chain:
             inner.param_kind[0] = "typed"
 
@@ -563,7 +565,7 @@ class _Project:
             if not url.strip() and sent and method in _HTTP and hosts and re.search(r"\bbody\b", _text(sent[0])):
                 # An address chosen elsewhere, in a file that holds the addresses of AI services
                 return _Client(hosts[0] if len(hosts) == 1 else UNKNOWN, model), sent
-            by_key = re.search(r"(?i)env\.\w*(OPENAI|ANTHROPIC|GROQ|GEMINI|MISTRAL|DEEPSEEK|OPENROUTER)\w*(?:KEY|TOKEN)", file.text)
+            by_key = "choices[0].message" in file.text or re.search(r"(?i)env\.\w*(OPENAI|ANTHROPIC|GROQ|GEMINI|MISTRAL|DEEPSEEK|OPENROUTER)\w*(?:KEY|TOKEN)", file.text)
             if by_key and not url.strip() and sent and method in _HTTP and re.search(r"\bbody\b", _text(sent[0])):
                 return _Client(UNKNOWN, model), sent       # fetch(process.env.API_URL, ...) with the key of an AI service
             if _ENDPOINT.search(url) or not url.strip().startswith("/") and self._looks_like_chat(sent, fn):
@@ -611,7 +613,15 @@ class _Project:
                 if home:
                     values = [(v, home.top) for v, _ in home.top.values.get(original, [])]
         for value, owner in values:
+            while value.type == "await_expression" and value.named_children:
+                value = value.named_children[0]
+            while value.type == "call_expression" and _chain(value).endswith((".catch", ".then", ".finally")):
+                value = value.child_by_field_name("function").child_by_field_name("object")
             chain = _chain(value)
+            if chain == "WebSocket" or chain.endswith(".WebSocket"):          # new WebSocket("wss://api.openai.com/...")
+                provider = _known_host(self.written((value.child_by_field_name("arguments") or value).named_children[0], owner))
+                if provider:
+                    return provider
             made = chain.partition(".")[0]
             module = owner.file.imports.get(made, ("",))[0]
             provider = next((p for m, p in _JS_PACKAGES.items() if module == m or module.startswith(m + "/")), None)
@@ -837,11 +847,13 @@ class _Project:
             out.named["typed"] = Origin("typed", f"{fn.file.path}:{node.start_point[0] + 1}", False)
         if self._field(out, node, name, fn):
             return out
-        kind = received(_chain(node), fn.file)
+        chain = _chain(node)
+        kind = received(chain, fn.file)
+        if not kind and key in ("value", "files") and chain.endswith((".target", ".currentTarget")):
+            kind = received(f"{chain}.{key}", fn.file)          # const { name, value } = e.target
         if kind:
             self._origin(out, node, kind, fn, key)
             return out
-        chain = _chain(node)
         if chain.startswith("process.env") or chain.startswith("import.meta"):
             out.undetermined = True
             return out

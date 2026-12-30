@@ -30,6 +30,7 @@ _SIGNS = re.compile(
     r"|\bchat\.completions\.|\bmessages\.(?:create|stream)\(\s*\{?\s*model|\.generateContent(?:Stream)?\("
     r"|\b(?:generateText|streamText|generateObject|streamObject)\(|\bnew\s+(?:Replicate|OpenAI|Anthropic|Groq)\("
     r"|\benv\.\w*(?:OPENAI|ANTHROPIC|GROQ|GEMINI|MISTRAL|DEEPSEEK|OPENROUTER)\w*(?:KEY|TOKEN)\b"
+    r"|\bchoices\[0\]\??\.(?:message|delta)\b|wss://api\.openai\.com"
     r"|bedrock-runtime|\bInvokeModel(?:WithResponseStream)?Command\b|\bConverse(?:Stream)?Command\b")
 # A model name alone can be a menu of options: it counts only if there is nothing better
 _MODEL_NAME = re.compile(

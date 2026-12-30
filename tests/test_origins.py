@@ -101,3 +101,29 @@ def test_weight_is_configured_and_always_listed(tmp_path, monkeypatch, mode, ver
     assert ("REVISAR" in output) == bool(verdict)
     calls = json.loads((tmp_path / "b.json").read_text())["llmApiCalls"]
     assert ("personal" in {c["content"] for c in calls}) == (mode == "personal")
+
+
+@pytest.mark.parametrize("code,provider,kind", [
+    ("import websockets\n@app.websocket('/x')\nasync def v(websocket: WebSocket):\n"
+     "    async with websockets.connect('wss://api.openai.com/v1/realtime') as ai:\n"
+     "        async for m in websocket.iter_text():\n            await ai.send(m)\n", "OpenAI", "message"),
+    ("import streamlit as st\nfrom langchain.chains import ConversationChain\nfrom langchain.llms import Bedrock\n"
+     "chat = ConversationChain(llm=Bedrock())\nz = st.chat_input()\nchat.run(input=z)\n", "AWS (Bedrock)", "typed"),
+    ("import openai\npast = []\ndef keep(x):\n    past.append({'role': 'user', 'content': x})\n"
+     "def reply():\n    return openai.ChatCompletion.create(model='m', messages=past)\n"
+     "import telebot\n@bot.message_handler()\ndef h(message):\n    keep(message.text)\n    reply()\n", "OpenAI", "message"),
+])
+def test_other_ways_in_and_out(tmp_path, code, provider, kind):
+    calls = scan(tmp_path, {"a.py": code})
+    assert (provider, kind) in {(c.provider, o.kind) for c in calls for o in c.origins}
+
+
+@pytest.mark.parametrize("header", ["x_gitlab_token", "x_github_event"])
+def test_events_of_a_code_host_are_not_from_users(tmp_path, header):
+    code = f"@app.post('/hook')\nasync def h(request: Request, {header}=Header()):\n    d = await request.json()\n    ask(d['z'])\n"
+    assert not origins(scan(tmp_path, {"a.py": AI + code}))
+
+
+@pytest.mark.parametrize("name", ["func_name", "class_name", "max_emails", "maxAgeDays"])
+def test_names_in_code_that_are_not_about_people(tmp_path, name):
+    assert not [f for c in scan(tmp_path, {"a.py": AI + f"{name} = load()\nask({name})\n"}) for f in c.fields]

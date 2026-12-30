@@ -29,6 +29,9 @@ def origins(calls):
     ("bg.js", "chrome.runtime.onMessage.addListener((r) => {\n  ask(r.z);\n});\n", "typed", 3),
     ("ui.tsx", "export function C() {\n  const [z, setZ] = useState('');\n  const go = () => ask(z);\n"
                "  return <input onChange={(e) => setZ(e.target.value)} />;\n}\n", "typed", 5),
+    ("form.jsx", "export function C() {\n  const [v, setV] = useState({});\n  const change = (e) => {\n"
+                 "    const { name, value } = e.target;\n    setV((old) => ({ ...old, [name]: value }));\n  };\n"
+                 "  const go = () => ask(`Trip to ${v.z}`);\n  return <input name='z' onChange={change} />;\n}\n", "typed", None),
     ("act.ts", "'use server'\nexport async function run(text: string) {\n  return ask(text);\n}\n", "typed", None),
     ("App.vue", "<template><p/></template>\n<script>\nfunction go() { ask(document.getElementById('q').value) }\n</script>\n", "typed", None),
     ("up.ts", "export async function POST(req) {\n  const f = await req.formData();\n  ask(f.get('file'));\n}\n", "file", None),
@@ -102,3 +105,15 @@ def test_address_in_a_setting_with_the_key_of_an_ai_service(tmp_path):
 def test_names_that_are_not_about_users(tmp_path, code):
     calls = scan(tmp_path, {"src/ai.ts": AI, "src/a.ts": "import { ask } from './ai';\n" + code})
     assert not [f for c in calls for f in c.fields]
+
+
+@pytest.mark.parametrize("code,provider,kind", [
+    ("const ai = new WebSocket('wss://api.openai.com/v1/realtime');\nclient.on('message', (m) => ai.send(m));\n", "OpenAI", "message"),
+    ("import { ChatGPTAPI } from 'chatgpt';\nasync function start() { const api = new ChatGPTAPI({}); return api; }\n"
+     "const api = await start().catch(fail);\napp.post('/x', (req, res) => api.sendMessage(req.body.z));\n", "OpenAI", "typed"),
+    ("import OpenAI from 'openai';\nconst c = new OpenAI();\nipcMain.handle('ask', (event, z) => "
+     "c.chat.completions.create({ model: 'm', messages: [{ role: 'user', content: z }] }));\n", "OpenAI", "typed"),
+])
+def test_other_ways_in_and_out(tmp_path, code, provider, kind):
+    calls = scan(tmp_path, {"a.js": code})
+    assert (provider, kind) in {(c.provider, o.kind) for c in calls for o in c.origins}

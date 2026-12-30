@@ -101,7 +101,7 @@ _AMBIGUOUS_IN_CODE = {
     "cid", "race", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
     "mobile", "signature", "assinatura", "iris", "cns", "imc", "spc", "nis", "nit", "pix",
     "contato", "inscricao", "matricula", "documento", "digital", "facial", "cookie",
-    "occupation", "retina", "igreja", "partido", "exame", "laudo",
+    "occupation", "retina", "title", "disease", "diseases", "doenca", "doencas", "igreja", "partido", "exame", "laudo",
 }
 
 _SEND_METHODS = {
@@ -201,7 +201,13 @@ _VERBS = {
 _WHOLE_NAMES = {"username", "fullname", "firstname", "lastname", "surname", "sobrenome", "apelido"}
 _NOT_DATA_ENDINGS = {"prompt", "prompts", "template", "templates", "schema", "instructions", "tool",
                      "tools", "agent", "parser", "model", "config", "url", "path", "file", "type",
-                     "pct", "percent", "rate", "base", "limit", "count", "total", "qtd"}
+                     "pct", "percent", "rate", "base", "limit", "count", "total", "qtd",
+                     # groups and statistics, not one person
+                     "bucket", "tier", "bin", "ratio", "mean", "avg", "average", "distribution",
+                     "theme", "themes", "synonyms", "category", "categories",
+                     # credentials and flags about a channel
+                     "token", "password", "secret", "enc", "key", "found", "enabled", "sent"}
+_CONTACT_DETAILS = {"time", "date", "status", "id", "subject"}     # "whatsapp_time"
 _READERS = {
     "read_csv", "read_json", "read_parquet", "read_table", "read_excel", "open", "load_dataset",
     "read_text", "Path", "scan_csv", "read_ndjson",
@@ -755,6 +761,8 @@ class _Module:
         # a kind of person says nothing about the data
         if category.id == "name" and len(words) == 1 and words[0] not in _WHOLE_NAMES:
             return False
+        if category.id == "contact" and words[-1] in _CONTACT_DETAILS:
+            return False
         key = (name, source)
         flow.fields.setdefault(key, SentField(
             name, category.id, category.label, category.sensitive, source,
@@ -769,7 +777,11 @@ class _Module:
             return
         seen.add(id(node))
 
-        if isinstance(node, ast.Constant):
+        if isinstance(node, (ast.Constant, ast.Compare)):
+            return                    # "idade >= 18" yields True or False, not the age
+        if isinstance(node, ast.IfExp):
+            self._trace(node.body, scope, flow, seen)
+            self._trace(node.orelse, scope, flow, seen)
             return
         if isinstance(node, ast.Name):
             if self._names_code(node.id, scope):
@@ -892,10 +904,18 @@ class _Module:
         if method not in (_PURE_METHODS if "." in name or isinstance(node.func, ast.Attribute)
                           else _PURE_FUNCTIONS) and method not in _PURE_FUNCTIONS:
             flow.undetermined = True                  # what the call returns is unknown
+            known = set(flow.fields)
+        else:
+            known = None
         for part in parts:
             if isinstance(part, ast.Name) and part.id in self.imports:
                 continue                              # json.dumps(x): "json" is not data
             self._trace(part, scope, flow, seen)
+        if known is not None:
+            # db.get_user(user_id) uses the id to look something up; it does not return it
+            for key in set(flow.fields) - known:
+                if flow.fields[key].category == "online_id":
+                    del flow.fields[key]
 
     def _names_code(self, name: str, scope: _Scope) -> bool:
         """Whether a name is a class or function rather than a value."""

@@ -198,7 +198,9 @@ def test_same_method_name_in_two_classes(tmp_path):
     ("class EmailRecommendation:\n    pass\n", "parser(EmailRecommendation)"),
     ("import os\nx = os.environ.get('CLIENT_ID')\n", "x"),
     ("import os\n", "os.environ['USER_ID']"),
-    ("", "self._client"), ("", "row['User']"), ("", "tabela['surgery_pct']"),
+    ("", "db.buscar(user_id)"), ("", "'maior' if idade >= 18 else 'menor'"),
+    ("", "df[df['idade'] > 30].valor"), ("", "r['age_bucket']"), ("", "whatsapp_token"),
+    ("", "m.whatsapp_time"), ("", "vaga.job_title"), ("", "self._client"), ("", "row['User']"), ("", "tabela['surgery_pct']"),
     ("", "tools['send_email']"), ("", "m.user_msg_3_id"), ("", "open('email-prompt.txt').read()"),
     ("", "build('Example: SELECT cpf FROM t')"),
 ])

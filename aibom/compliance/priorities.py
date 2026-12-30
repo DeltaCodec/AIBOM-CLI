@@ -129,6 +129,7 @@ def _personal_data(bom: dict) -> list[dict]:
             origins = sorted((o for c in people for o in c["userContent"]), key=lambda o: not o["proven"])
             out.append({"level": REVIEW, "kind": "user_content", "origins": list(dict.fromkeys(
                             o["kind"] for o in origins)), "proven": origins[0]["proven"], "linked": any(o.get("linked", True) for o in origins),
+                        "aboutHealth": bool(bom.get("summary", {}).get("aboutHealth")),
                         "from": origins[0]["where"],
                         "providers": list(dict.fromkeys(c["provider"] for c in people)),
                         "where": f"{people[0]['file']}:{people[0]['line']}"})

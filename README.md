@@ -58,7 +58,7 @@ pip install "veribom[dashboard]"
 ## Quick start
 
 ```bash
-# Scan the current project
+# Scan the current project. The report follows the language of the system: --lang en or --lang pt changes it
 veribom scan .
 
 # Scan a specific directory, write output to a fixed path
@@ -239,6 +239,8 @@ veribom resolve claude-3-5-sonnet-latest us.anthropic.claude-3-5-sonnet-20241022
 |---|---|---|
 | `--host` | `127.0.0.1` | Host to bind |
 | `--port` | `8050` | Port to bind |
+| `--lang` | the system's | `pt` or `en`. It can also be changed in the page |
+| `--no-browser` | off | Do not open the browser |
 | `--debug` | off | Enable Dash debug mode |
 
 ---

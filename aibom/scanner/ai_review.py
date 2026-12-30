@@ -272,6 +272,20 @@ def _about(root: Path) -> str:
     return f"Name of the application: {root.name}\n\n"
 
 
+_ABOUT_HEALTH = re.compile(
+    r"(?i)\b(?:medical|medicine|medication|clinic(?:al|s)?|patients?|therap(?:y|ist|ies)|symptoms?|hospitals?|"
+    r"diagnos(?:is|es|tics?)|mental[- ]health|healthcare|health records?|disease|wellness|counsel(?:l)?ing|depression|"
+    r"anxiety|telemed\w*|m[eé]dic[oa]s?|cl[ií]nicas?|pacientes?|sintomas?|doen[cç]as?|sa[uú]de|enfermagem|"
+    r"psic[oó]log\w*|terapia)\b")
+
+
+def about_health(root: Path) -> bool:
+    """Whether the application says, in its name or in two ways in its README, that it is about health."""
+    root = root.resolve()
+    said = {w.lower() for w in _ABOUT_HEALTH.findall(_about(root).partition("\n")[2])}
+    return len(said) > 1 or bool(_ABOUT_HEALTH.search(re.sub(r"[-_]", " ", root.name)))
+
+
 def _numbered(text: str, start: int = 0, end: int | None = None) -> str:
     lines = [f"{n}| {line[:400]}" for n, line in enumerate(text.splitlines(), 1)]
     return "\n".join(lines[start:end])[:_FILE_CHARS]

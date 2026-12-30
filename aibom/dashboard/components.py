@@ -1,25 +1,21 @@
 """Reusable UI building blocks — dense BI-style."""
 from __future__ import annotations
 
-import dash_bootstrap_components as dbc
 from dash import html
 
 from aibom.compliance.verdict import evaluate
+from aibom.messages import page, verdict_text
 
 from .theme import (
     AMBER,
     BLUE,
     CHART_BG,
-    CONF_HEX,
     DIM,
-    EU_HEX,
     GRIDLINE,
     RED,
     RISK_HEX,
     ROW_EVEN,
     ROW_ODD,
-    SEV_HEX,
-    SURFACE,
     TEAL,
     TEXT_MUTED,
     WHITE,
@@ -29,46 +25,43 @@ from .theme import (
 
 def pill(text: str, color: str) -> html.Span:
     return html.Span(text, style={
-        "backgroundColor": color, "color": "#fff",
-        "borderRadius": "3px", "padding": "1px 7px",
-        "fontSize": "0.7rem", "fontWeight": "600", "whiteSpace": "nowrap",
+        "border": f"1px solid {color}", "color": color, "borderRadius": "3px", "padding": "1px 8px",
+        "fontSize": "0.74rem", "fontWeight": "600", "whiteSpace": "nowrap",
     })
 
-def sev_pill(s: str) -> html.Span:
-    return pill(s, SEV_HEX.get(s.upper(), DIM))
 
-def risk_pill(r: str) -> html.Span:
-    return pill(r, RISK_HEX.get(r.upper(), DIM)) if r else html.Span("—", style={"color": DIM})
+def level_pill(level: str, label: str, color: str) -> html.Span:
+    return pill(label, color if level != "review" else BLUE)
 
-def conf_pill(c: str) -> html.Span:
-    return pill(c, CONF_HEX.get(c.upper(), DIM))
 
-def eu_pill(r: str) -> html.Span:
-    return pill((r or "unknown").upper(), EU_HEX.get((r or "").lower(), DIM))
+def risk_pill(risk: str, say) -> html.Span:
+    risk = risk.upper()
+    return pill(say(risk), RISK_HEX[risk]) if risk in RISK_HEX else html.Span("—", style={"color": DIM})
+
 
 def status_square(color: str) -> html.Span:
-    return html.Span("", style={
-        "display": "inline-block", "width": "10px", "height": "10px",
-        "backgroundColor": color, "borderRadius": "2px",
-        "marginRight": "7px", "verticalAlign": "middle", "flexShrink": "0",
-    })
+    return html.Span("", style={"width": "10px", "height": "10px", "backgroundColor": color, "borderRadius": "2px",
+                                "marginRight": "9px", "flexShrink": "0"})
+
+
+def subtitle(text: str) -> html.Div:
+    return html.Div(text, style={"color": TEXT_MUTED, "fontSize": "0.85rem", "fontWeight": "600", "padding": "2px 0 7px"})
 
 
 # ── table helpers ─────────────────────────────────────────────────────────────
 
 _TH = {
-    "backgroundColor": CHART_BG, "color": "#555",
-    "fontSize": "0.62rem", "fontWeight": "700",
-    "textTransform": "uppercase", "letterSpacing": "0.08em",
-    "padding": "5px 10px", "borderBottom": f"1px solid {GRIDLINE}",
+    "backgroundColor": CHART_BG, "color": TEXT_MUTED,
+    "fontSize": "0.76rem", "fontWeight": "700",
+    "padding": "7px 12px", "textAlign": "left", "borderBottom": f"1px solid {GRIDLINE}",
     "whiteSpace": "nowrap",
 }
 _TD = {
-    "color": WHITE, "fontSize": "0.82rem",
-    "padding": "5px 10px", "borderBottom": f"1px solid {GRIDLINE}",
-    "verticalAlign": "middle",
+    "color": WHITE, "fontSize": "0.86rem",
+    "padding": "7px 12px", "borderBottom": f"1px solid {GRIDLINE}",
+    "verticalAlign": "top",
 }
-_TD_MUTED = {**_TD, "color": TEXT_MUTED, "fontSize": "0.78rem"}
+_TD_MUTED = {**_TD, "color": TEXT_MUTED, "fontSize": "0.84rem"}
 
 
 def th(*cols) -> html.Thead:
@@ -79,7 +72,7 @@ def td(content, muted=False, mono=False, style=None) -> html.Td:
     base = _TD_MUTED if muted else _TD
     extra = {}
     if mono:
-        extra = {"fontFamily": "monospace", "fontSize": "0.76rem"}
+        extra = {"fontFamily": "monospace", "fontSize": "0.8rem"}
     return html.Td(content, style={**base, **(extra), **(style or {})})
 
 
@@ -115,132 +108,48 @@ def chart_box(fig, height: int = 200) -> html.Div:
 
 # ── metrics strip ─────────────────────────────────────────────────────────────
 
-def metrics_strip(bom: dict) -> html.Div:
-    s  = bom.get("summary", {})
-    verdict_text = evaluate(bom).overall
-    verdict_color = _VERDICT_COLORS[verdict_text]
-
-    chips = [
-        ("PACKAGES",   s.get("totalDependencies", 0), WHITE),
-        ("DATASETS",   s.get("totalDatasets", 0),     WHITE),
-        ("MODELS",     s.get("totalModels", 0),        WHITE),
-        ("AI SERVICES", s.get("totalAiServices", 0),   WHITE),
-        ("FRAMEWORKS", s.get("totalFrameworks", 0),    WHITE),
-        ("LIBRARIES",  s.get("totalLibraries", 0),     WHITE),
-        ("CVEs",       s.get("totalCVEs", 0),          RED if s.get("totalCVEs", 0) else TEAL),
-        ("GDPR FLAGS", s.get("gdprFlags", 0) + s.get("lgpdFlags", 0),
-                       AMBER if s.get("gdprFlags", 0) + s.get("lgpdFlags", 0) else TEXT_MUTED),
-        ("VERDICT",    verdict_text,                   verdict_color),
-    ]
-
-    items: list = []
-    for i, (label, value, color) in enumerate(chips):
-        if i:
-            items.append(html.Div(style={
-                "width": "1px", "backgroundColor": GRIDLINE,
-                "height": "36px", "margin": "0 18px", "alignSelf": "center",
-            }))
-        items.append(html.Div([
-            html.Div(label, style={
-                "color": "#555", "fontSize": "0.6rem",
-                "letterSpacing": "0.1em", "textTransform": "uppercase",
-                "marginBottom": "3px",
-            }),
-            html.Div(str(value), style={
-                "color": color, "fontSize": "1.35rem",
-                "fontWeight": "700", "lineHeight": "1",
-            }),
-        ]))
-
-    return html.Div(items, style={
-        "display": "flex", "alignItems": "center",
-        "padding": "12px 24px",
-        "backgroundColor": SURFACE,
-        "borderBottom": f"1px solid {GRIDLINE}",
-        "flexWrap": "wrap", "gap": "4px",
-    })
+def metrics_strip(bom: dict, lang: str, verdict: str, color: str) -> html.Div:
+    s = bom.get("summary", {})
+    flaws = sum(map(len, bom.get("cvesByPackage", {}).values()))
+    services = {e["provider"] for e in bom.get("elements", []) if e.get("type") == "ai_service" and not e.get("testOnly")}
+    chips = [("Verdict", verdict, color), ("AI services", len(services), WHITE), ("Packages", s.get("totalDependencies", 0), WHITE),
+             ("Known flaws", flaws, RED if flaws else WHITE), ("Models", s.get("totalModels", 0), WHITE),
+             ("Datasets", s.get("totalDatasets", 0), WHITE)]
+    return html.Div([html.Div([
+        html.Div(page(label, lang), style={"color": TEXT_MUTED, "fontSize": "0.78rem", "marginBottom": "4px"}),
+        html.Div(str(value), style={"color": tint, "fontSize": "1.4rem", "fontWeight": "700", "lineHeight": "1.15"}),
+    ]) for label, value, tint in chips if label in ("Verdict", "AI services", "Packages") or value],
+        style={"display": "flex", "gap": "14px 40px", "flexWrap": "wrap", "padding": "18px 24px"})
 
 
-# ── section anchor + header ───────────────────────────────────────────────────
+# ── section header ────────────────────────────────────────────────────────────
 
-def section_anchor(section_id: str, title: str) -> html.Div:
-    return html.Div([
-        html.Div(id=f"section-{section_id}",
-                 style={"position": "relative", "top": "-64px", "visibility": "hidden",
-                        "pointerEvents": "none"}),
-        html.Div(title, style={
-            "color": TEAL, "fontSize": "0.7rem", "fontWeight": "700",
-            "letterSpacing": "0.12em", "textTransform": "uppercase",
-            "padding": "10px 24px 8px",
-        }),
-    ], style={"borderTop": f"1px solid {GRIDLINE}", "backgroundColor": SURFACE})
+def section_anchor(section_id: str, title: str) -> html.H2:
+    return html.H2(title, id=f"section-{section_id}", style={
+        "color": TEAL, "fontSize": "1.05rem", "fontWeight": "700", "margin": "0", "padding": "18px 24px 10px",
+        "borderTop": f"1px solid {GRIDLINE}", "scrollMarginTop": "56px"})
 
 
-# ── compliance data (shared logic) ────────────────────────────────────────────
+# ── checks ────────────────────────────────────────────────────────────────────
 
-_STATUS_COLORS = {"green": TEAL, "amber": AMBER, "red": RED, "unverified": BLUE}
-_VERDICT_COLORS = {
-    "ACTION REQUIRED": RED, "NEEDS ATTENTION": AMBER,
-    "NOT VERIFIED": BLUE, "COMPLIANT": TEAL,
-}
+STATUS_COLORS = {"green": TEAL, "amber": AMBER, "red": RED, "unverified": BLUE}
+VERDICT_COLORS = {"ACTION REQUIRED": RED, "NEEDS ATTENTION": AMBER, "NOT VERIFIED": BLUE, "COMPLIANT": TEAL}
 
 
-def compliance_table(bom: dict) -> html.Div:
-    verdict = evaluate(bom)
-
-    rows = []
-    for row in verdict.rows:
-        color = _STATUS_COLORS[row.status]
-        rows.append(html.Div([
-            status_square(color),
-            html.Span(row.label, style={"color": TEXT_MUTED, "fontSize": "0.8rem",
-                                        "width": "100px", "display": "inline-block"}),
-            html.Span(row.text, style={"color": color, "fontSize": "0.8rem"}),
-        ], style={"display": "flex", "alignItems": "center",
-                  "padding": "6px 12px", "borderBottom": f"1px solid {GRIDLINE}"}))
-
-    return html.Div([
-        html.Div(rows),
-        html.Div(verdict.overall, style={
-            "backgroundColor": _VERDICT_COLORS[verdict.overall],
-            "color": "#fff", "fontWeight": "700", "fontSize": "1rem",
-            "textAlign": "center", "padding": "9px",
-            "letterSpacing": "0.04em",
-        }),
-    ], style={"border": f"1px solid {GRIDLINE}", "borderRadius": "4px", "overflow": "hidden"})
+def compliance_table(bom: dict, lang: str) -> html.Div:
+    # Green for "no models" would look like an approval of something
+    kinds = {e.get("type") for e in bom.get("elements", [])}
+    empty = {label for label, kind in (("Models", "ai_model"), ("Datasets", "dataset")) if kind not in kinds}
+    return html.Div([html.Div([
+        status_square(STATUS_COLORS[row.status]),
+        html.Span(page(row.label, lang), style={"color": TEXT_MUTED, "width": "112px", "flexShrink": "0"}),
+        html.Span(verdict_text(row.text, lang)),
+    ], style={"display": "flex", "alignItems": "baseline", "padding": "7px 14px", "fontSize": "0.85rem"})
+        for row in evaluate(bom).rows if row.label not in empty], className="card-box")
 
 
 # ── empty state ───────────────────────────────────────────────────────────────
 
 def empty_state(message: str, icon: str = "✓") -> html.Div:
-    color = TEAL if icon == "✓" else TEXT_MUTED
-    return html.Div([
-        html.Div(icon, style={"fontSize": "2rem", "color": color, "marginBottom": "6px"}),
-        html.P(message, style={"color": TEXT_MUTED, "fontSize": "0.85rem", "margin": "0"}),
-    ], style={"textAlign": "center", "padding": "30px 20px"})
-
-
-# ── no-fix banner ─────────────────────────────────────────────────────────────
-
-def no_fix_banner(pkgs: list[str]) -> dbc.Alert:
-    pkg_str = ", ".join(pkgs[:5]) + ("…" if len(pkgs) > 5 else "")
-    return dbc.Alert([
-        html.Strong(f"⚠  {len(pkgs)} vulnerabilit{'y has' if len(pkgs)==1 else 'ies have'} no confirmed fix"),
-        html.Span(f" — consider removing or isolating: {pkg_str}", style={"color": RED}),
-    ], color="danger", style={"fontSize": "0.82rem", "padding": "8px 12px", "marginBottom": "10px"})
-
-
-# ── scan info bar ─────────────────────────────────────────────────────────────
-
-def scan_info_bar(bom: dict) -> html.Div:
-    name    = bom.get("name", "—")
-    created = bom.get("createdAt", "")[:19].replace("T", " ") + " UTC"
-    return html.Div([
-        html.Span(name, style={"color": TEXT_MUTED, "fontSize": "0.75rem",
-                                "fontFamily": "monospace", "marginRight": "24px"}),
-        html.Span(f"Generated {created}", style={"color": "#444", "fontSize": "0.72rem"}),
-    ], style={
-        "padding": "8px 24px",
-        "backgroundColor": CHART_BG,
-        "borderTop": f"1px solid {GRIDLINE}",
-    })
+    return html.Div(f"{icon} {message}" if icon != "—" else message, className="card-box", style={
+        "color": TEAL if icon == "✓" else TEXT_MUTED, "fontSize": "0.9rem", "padding": "12px 14px"})

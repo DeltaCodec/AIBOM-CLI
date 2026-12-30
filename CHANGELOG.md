@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The dashboard is in Portuguese and English, with a button to change it (`dashboard --lang`), and so are the verdict and the LGPD findings
+- A project that says it is about health has its conversations marked as possible health data
 - What people type, say or upload is followed to the AI call in Python, JavaScript and TypeScript, by fixed rules, and shown with where it comes in and goes out (`userContent` in `llmApiCalls`)
 - `user_input` in `aibom.yaml`: whether that content is to review, personal or not reviewed
 - Sensitive columns are recognised with the help of the other columns of the table, including the abbreviations of public health data
@@ -39,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The dashboard painted a package with known flaws green when only its license was fine, and drew a chart up to 17 thousand pixels tall
+- An id used only to look up a record was shown as sent to the AI
 - Packages installed next to veribom were listed as the project's when it had no Python manifest in its root folder, which could end in "no vulnerabilities found". They are only used with `--use-environment` now
 - The same flaw listed under GHSA, PYSEC and CVE ids counts once
 - More spellings of permissive licenses are recognised; "see license in" counts as unknown
@@ -57,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The dashboard opens with where the data goes and what to do first. Its history section, which never had data, is gone
 - `ACTION REQUIRED` now means something urgent: exploited in real attacks, or critical, fixable and in use. A single license outside the allowlist, or a flaw without a fix, is `NEEDS ATTENTION`
 - The package and the command are now `veribom` (were `ai-bom`, a PyPI name that belongs to another project). The `aibom.yaml` config file, the `aibom` Python module and the `aibom-*.json` output names are unchanged. If you installed from source, run `pip uninstall ai-bom` first
 - `nonCompliantLicenses` no longer counts unknown licenses, now in `unknownLicenses`

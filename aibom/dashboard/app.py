@@ -8,26 +8,18 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, clientside_callback, dcc, html
 
-from .layouts import error_layout, page_layout
+from aibom.report import LANGUAGES
+
+from .layouts import error_layout, page_layout, sections
 from .theme import (
     BACKGROUND,
     BORDER,
     SIDEBAR_BG,
+    SURFACE,
     TEAL,
     TEXT_MUTED,
     WHITE,
 )
-
-# ── jump menu sections ────────────────────────────────────────────────────────
-
-_SECTIONS = [
-    ("compliance",   "Compliance"),
-    ("dependencies", "Dependencies"),
-    ("models",       "Models"),
-    ("datasets",     "Datasets"),
-    ("privacy",      "Privacy"),
-    ("history",      "History"),
-]
 
 _SIDEBAR_STYLE = {
     "position": "fixed",
@@ -45,7 +37,6 @@ _SIDEBAR_STYLE = {
 _CONTENT_STYLE = {
     "marginLeft": "180px",
     "marginTop":  "56px",
-    "minWidth":   "800px",
     "backgroundColor": BACKGROUND,
     "minHeight":  "calc(100vh - 56px)",
 }
@@ -62,41 +53,27 @@ _LINK_BASE = {
 }
 
 
-def _sidebar() -> html.Div:
-    links = []
-    for sec_id, label in _SECTIONS:
-        links.append(html.A(
-            label,
-            href=f"#section-{sec_id}",
-            id=f"jump-{sec_id}",
-            style=_LINK_BASE,
-        ))
-    return html.Div(links, style=_SIDEBAR_STYLE, id="sidebar")
+def _menu(bom: dict, lang: str) -> list:
+    return [html.A(name, href=f"#section-{key}", id=f"jump-{key}", style=_LINK_BASE) for key, name in sections(bom, lang)]
 
 
-def _navbar_children(bom: dict) -> list:
-    name    = bom.get("name", "AI-BOM")
-    created = bom.get("createdAt", "")[:16].replace("T", " ") + " UTC"
-    return [
-        dbc.NavbarBrand([
-            html.Span("AI", style={"color": TEAL, "fontWeight": "800"}),
-            html.Span("-BOM", style={"color": WHITE, "fontWeight": "600"}),
-        ], href="#", style={"textDecoration": "none"}),
-        html.Span(name, style={
-            "color": TEXT_MUTED, "fontSize": "0.8rem",
-            "marginLeft": "16px", "flex": "1",
-            "overflow": "hidden", "textOverflow": "ellipsis",
-            "whiteSpace": "nowrap",
-        }),
-        html.Span(created, style={
-            "color": TEXT_MUTED, "fontSize": "0.78rem", "marginRight": "16px",
-        }),
-    ]
+def _language_buttons(lang: str) -> html.Div:
+    return html.Div([html.Button(name, id=f"_lang-{key}", title=title, className=_lang_class(key, lang), n_clicks=0) for key, name, title in (
+        ("pt", "PT", "Português"), ("en", "EN", "English"))], style={"display": "flex", "gap": "6px"})
+
+
+def _lang_class(key: str, lang: str) -> str:
+    return "lang on" if key == lang else "lang"
+
+
+def _title(bom: dict) -> str:
+    """"clinic-chat" of "AI-BOM: clinic-chat v0.0.0"."""
+    return bom.get("name", "").removeprefix("AI-BOM: ").removesuffix(" v0.0.0")
 
 
 # ── scroll spy (clientside) ───────────────────────────────────────────────────
 
-_SECTION_IDS   = str([s for s, _ in _SECTIONS])
+_SECTION_IDS   = str(["overview", "packages", "models", "datasets", "privacy"])
 _SCROLL_SPY_JS = f"""
 function(_n) {{
     var sectionIds = {_SECTION_IDS};
@@ -138,7 +115,7 @@ function(_n) {{
 
 # ── app factory ───────────────────────────────────────────────────────────────
 
-def create_app(bom_file: str) -> dash.Dash:
+def create_app(bom_file: str, lang: str = "en") -> dash.Dash:
     bom_path = Path(bom_file).resolve()
 
     def _read_bom() -> tuple[dict | None, str | None]:
@@ -154,14 +131,14 @@ def create_app(bom_file: str) -> dash.Dash:
     app = dash.Dash(
         __name__,
         external_stylesheets=[dbc.themes.DARKLY],
-        title="AI-BOM Dashboard",
+        title="veribom",
         suppress_callback_exceptions=True,
         update_title=None,
     )
 
     if bom is None:
         app.layout = html.Div(
-            error_layout(_err),
+            error_layout(_err, lang),
             style={"backgroundColor": BACKGROUND, "minHeight": "100vh"},
         )
         return app
@@ -176,6 +153,11 @@ tr.bi-row:hover td {{ background-color: rgba(255,255,255,0.03) !important; }}
 ::-webkit-scrollbar-thumb {{ background: #333; border-radius: 3px; }}
 #sidebar a:hover {{ color: {TEAL} !important; background-color: #242424; }}
 html {{ scroll-behavior: smooth; }}
+.card-box {{ background-color: {SURFACE}; border: 1px solid {BORDER}; border-radius: 4px; }}
+.lang {{ background: none; border: 1px solid {BORDER}; border-radius: 3px; color: {TEXT_MUTED}; font-size: 0.8rem; padding: 2px 9px; }}
+.lang.on {{ color: {TEAL}; border-color: {TEAL}; }}
+.lang:hover {{ color: {WHITE}; border-color: {TEXT_MUTED}; }}
+@media (max-width: 800px) {{ #sidebar {{ display: none; }} #page-content {{ margin-left: 0 !important; }} }}
 </style></head>""",
     )
 
@@ -184,19 +166,17 @@ html {{ scroll-behavior: smooth; }}
         dcc.Interval(id="_scroll-init", interval=400, max_intervals=1),
         dcc.Interval(id="_file-poll",   interval=3000, max_intervals=-1),
         dcc.Store(id="_last-mtime", data={"mtime": bom_path.stat().st_mtime, "path": str(bom_path)}),
-        dbc.Navbar(
-            dbc.Container(fluid=True, children=_navbar_children(bom), id="_navbar-inner"),
-            dark=True,
-            id="_navbar",
-            style={
-                "backgroundColor": SIDEBAR_BG,
-                "borderBottom": f"1px solid {BORDER}",
-                "position": "fixed", "top": "0", "width": "100%",
-                "zIndex": "200", "height": "56px",
-            },
-        ),
-        _sidebar(),
-        html.Div(page_layout(bom), style=_CONTENT_STYLE, id="page-content"),
+        dcc.Store(id="_lang", data=lang),
+        html.Div([
+            html.Span("veribom", style={"color": TEAL, "fontWeight": "800", "fontSize": "1.15rem"}),
+            html.Span(_title(bom), id="_title", style={
+                "color": WHITE, "marginLeft": "18px", "flex": "1", "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": "nowrap"}),
+            _language_buttons(lang),
+        ], style={
+            "backgroundColor": SIDEBAR_BG, "borderBottom": f"1px solid {BORDER}", "position": "fixed", "top": "0", "width": "100%",
+            "zIndex": "200", "height": "56px", "display": "flex", "alignItems": "center", "padding": "0 20px"}),
+        html.Div(_menu(bom, lang), style=_SIDEBAR_STYLE, id="sidebar"),
+        html.Div(page_layout(bom, lang), style=_CONTENT_STYLE, id="page-content"),
     ], style={"backgroundColor": BACKGROUND})
 
     # ── scroll spy ────────────────────────────────────────────────────────────
@@ -218,42 +198,41 @@ html {{ scroll-behavior: smooth; }}
         except (OSError, ValueError):
             return False
 
-    # ── file-change watcher ───────────────────────────────────────────────────
+    # ── new scan or other language ────────────────────────────────────────────
     @app.callback(
-        Output("page-content",   "children"),
-        Output("_navbar-inner",  "children"),
-        Output("_last-mtime",    "data"),
-        Input("_file-poll",      "n_intervals"),
-        State("_last-mtime",     "data"),
+        Output("page-content", "children"),
+        Output("sidebar", "children"),
+        Output("_title", "children"),
+        Output("_last-mtime", "data"),
+        Output("_lang", "data"),
+        *(Output(f"_lang-{key}", "className") for key in LANGUAGES),
+        Input("_file-poll", "n_intervals"),
+        *(Input(f"_lang-{key}", "n_clicks") for key in LANGUAGES),
+        State("_last-mtime", "data"),
+        State("_lang", "data"),
         prevent_initial_call=True,
     )
-    def _reload_on_change(_, last_state):
-        last_path  = last_state.get("path",  str(bom_path))
-        last_mtime = last_state.get("mtime", 0)
-
+    def _refresh(*args):
+        last_state, shown = args[-2:]
+        asked = str(dash.ctx.triggered_id or "").removeprefix("_lang-")
+        language = asked if asked in LANGUAGES else shown if shown in LANGUAGES else "en"
+        classes = [_lang_class(key, language) for key in LANGUAGES]
+        last_path = last_state.get("path", str(bom_path))
+        # The state comes back from the browser: it chooses only among files of the launch folder
+        current_path = last_path if _is_within_allowed_root(Path(last_path)) else str(bom_path)
         # follow the pointer to the newest scan file (constrained to the launch dir)
-        current_path = last_path
         if _POINTER.exists():
             pointed = _POINTER.read_text(encoding="utf-8").strip()
-            if pointed:
-                pointed_path = Path(pointed)
-                if pointed_path.exists() and _is_within_allowed_root(pointed_path):
-                    current_path = str(pointed_path)
-
+            if pointed and Path(pointed).exists() and _is_within_allowed_root(Path(pointed)):
+                current_path = str(Path(pointed))
         try:
             mtime = Path(current_path).stat().st_mtime
-        except OSError:
-            return dash.no_update, dash.no_update, last_state
-
-        if current_path == last_path and mtime == last_mtime:
-            return dash.no_update, dash.no_update, last_state
-
-        try:
+            if (current_path, mtime, language) == (last_path, last_state.get("mtime", 0), shown):
+                raise dash.exceptions.PreventUpdate
             new_bom = json.loads(Path(current_path).read_text(encoding="utf-8"))
-        except Exception as exc:
-            return error_layout(str(exc)), dash.no_update, {"path": current_path, "mtime": mtime}
-
-        new_state = {"path": current_path, "mtime": mtime}
-        return page_layout(new_bom), _navbar_children(new_bom), new_state
+        except (OSError, json.JSONDecodeError) as exc:
+            return error_layout(str(exc), language), dash.no_update, dash.no_update, last_state, language, *classes
+        return (page_layout(new_bom, language), _menu(new_bom, language), _title(new_bom),
+                {"path": current_path, "mtime": mtime}, language, *classes)
 
     return app

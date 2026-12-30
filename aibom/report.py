@@ -12,6 +12,7 @@ from aibom.compliance.verdict import (
     NEEDS_ATTENTION,
     NOT_VERIFIED,
 )
+from aibom.messages import lgpd_text
 
 LANGUAGES = ("pt", "en")
 
@@ -59,6 +60,10 @@ _CATEGORIES = {      # id: (Portuguese, English)
     "documents": ("documentos", "documents"), "photo_or_voice": ("foto ou voz", "photo or voice"),
     "education": ("escolaridade", "education"), "online_identifier": ("identificador online", "online identifier"),
 }
+
+
+def country(code: str | None, lang: str) -> str | None:
+    return _COUNTRIES_PT.get(code, code) if lang == "pt" and code else code
 
 
 def _in_words(categories: list[str], lang: str) -> list[str]:
@@ -131,7 +136,8 @@ def describe(a: dict, lang: str) -> Item:
                     "its content does not match the expected hash",
                     "baixe de novo da origem e compare" if pt else "download it again and compare")
     if kind == "lgpd":
-        return Item(a["level"], f"LGPD: {a['treatment'] or 'declaração'}", f"{a['message']} ({a['article']})",
+        return Item(a["level"], f"LGPD: {a['treatment'] or ('declaração' if pt else 'declaration')}",
+                    f"{lgpd_text(a['message'], lang)} ({a['article']})",
                     "corrija o projeto ou a seção lgpd do aibom.yaml" if pt else
                     "fix the project or the lgpd section of aibom.yaml")
     if kind == "personal_sent":
@@ -149,8 +155,10 @@ def describe(a: dict, lang: str) -> Item:
         what = ", ".join(_in_words(a["origins"], lang))
         proof = ("" if a["proven"] else " (o caminho entre os dois não foi visto no código)" if pt and not a["linked"] else
                  " (the path between the two was not seen in the code)" if not a["linked"] else " (ligação provável, não provada)" if pt else " (likely connected, not proven)")
+        health = ("" if not a.get("aboutHealth") else ", inclusive de saúde, que é sensível na LGPD" if pt else
+                  ", including health data, which is sensitive under the LGPD and the GDPR")
         return Item(a["level"], f"Confira o que as pessoas enviam a {to}" if pt else f"Check what people send to {to}",
-                    (f"{what}: pode conter dado pessoal{proof}" if pt else f"{what}: may hold personal data{proof}"),
+                    (f"{what}: pode conter dado pessoal{health}{proof}" if pt else f"{what}: may hold personal data{health}{proof}"),
                     (f"entra em {a['from']} e sai em {a['where']}; avise as pessoas, retire o que não precisa ou declare"
                      if pt else f"comes in at {a['from']}, goes out at {a['where']}; tell people, remove or declare it"))
     if kind == "personal_in_git":
@@ -160,7 +168,7 @@ def describe(a: dict, lang: str) -> Item:
                     "Check personal data committed to git", files,
                     "se forem de pessoas reais, tire do repositório e do histórico" if pt else
                     "if about real people, remove it from the repository and its history")
-    packages = ", ".join(a["packages"]) + ("..." if a["count"] > len(a["packages"]) else "")
+    packages = ", ".join(p.removeprefix("npm:").replace("==", " ") for p in a["packages"]) + ("..." if a["count"] > len(a["packages"]) else "")
     return Item(a["level"], (f"Revise {_count(a['count'], 'biblioteca', 'bibliotecas')} com falha grave sem "
                              "atualização direta" if pt else
                              f"Review {_count(a['count'], 'package', 'packages')} with serious flaws that are "
@@ -188,8 +196,8 @@ def ai_use(bom: dict, lang: str) -> list[str]:
     lines = []
     for provider, services in sorted(by_provider.items(), key=lambda s: (
             not any(e["personalData"] == "found" for e in s[1]), s[0])):
-        country = services[0]["providerCountry"]
-        name = provider + (f" ({_COUNTRIES_PT.get(country, country) if pt else country})" if country else "")
+        based = country(services[0]["providerCountry"], lang)
+        name = provider + (f" ({based})" if based else "")
         if provider == "local model":
             lines.append("Modelo local: os dados não saem para um fornecedor" if pt else
                          "Local model: the data does not go to a provider")
@@ -200,10 +208,13 @@ def ai_use(bom: dict, lang: str) -> list[str]:
         origins = [o for e in services for o in e.get("userContent", [])]
         sent = [o["kind"] for o in origins if o["proven"]] or [o["kind"] for o in origins]
         fields = fields[:3] + _in_words([c for e in services for c in e.get("personalCategories", [])], lang)
+        about_health = (" [PODE TER DADO DE SAÚDE]" if pt else " [MAY HOLD HEALTH DATA]") if bom.get(
+            "summary", {}).get("aboutHealth") and origins else ""
         if fields:
             sensitive = any(e["sensitiveData"] for e in services)
-            lines.append(f"{name}: {', '.join(fields[:6])}"
-                         + ((" [DADO SENSÍVEL]" if pt else " [SENSITIVE]") if sensitive else ""))
+            people = [w for w in _in_words(sent, lang) if w not in fields]
+            lines.append(f"{name}: {', '.join([*fields[:6], *people])}"
+                         + ((" [DADO SENSÍVEL]" if pt else " [SENSITIVE]") if sensitive else about_health))
             # Sensitive data is worth a look even without evidence
             more = set(doubtful.get(provider, {}).get("sensitive", [])) - proven.get(provider, set())
             if more and not sensitive:
@@ -214,11 +225,11 @@ def ai_use(bom: dict, lang: str) -> list[str]:
             if not any(o.get("linked", True) for o in origins):
                 lines.append(f"{name}: " + (
                     f"o projeto recebe {', '.join(_in_words(sent, lang))} ({place}), mas não vi se isso é enviado" if pt else
-                    f"the project receives {', '.join(_in_words(sent, lang))} ({place}); whether it is sent was not seen"))
+                    f"the project receives {', '.join(_in_words(sent, lang))} ({place}); whether it is sent was not seen") + about_health)
                 continue
             lines.append(f"{name}: {', '.join(_in_words(sent, lang))} ({place}) - "
                          + (("pode conter dado pessoal" if shown else "ligação provável, pode conter dado pessoal") if pt
-                            else ("may hold personal data" if shown else "likely connected, may hold personal data")))
+                            else ("may hold personal data" if shown else "likely connected, may hold personal data")) + about_health)
         elif provider in doubtful:
             lines.append(f"{name}: {', '.join(_in_words(doubtful[provider]['categories'], lang))} "
                          + ("(a confirmar: sem prova no código)" if pt else "(to confirm: no evidence in the code)"))
@@ -278,7 +289,7 @@ def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
     if files:
         columns = list(dict.fromkeys(c["column"] for f in files for c in f["personalColumns"]))
         where = _count(len(files), "arquivo", "arquivos") if pt else _count(len(files), "file", "files")
-        out.append((t["personal"], f"{where}: {', '.join(columns[:5])}"))
+        out.append((t["personal"], f"{where}, {'colunas' if pt else 'columns'} {', '.join(columns[:5])}{'...' if len(columns) > 5 else ''}"))
     sent = any(c["content"] in ("personal", "user_content") and c["provider"] != "local model" for c in bom.get("llmApiCalls", []))
     if (files or sent) and not bom.get("lgpd"):
         out.append((t["lgpd"], "sem declaração; para criar: veribom lgpd init" if pt else

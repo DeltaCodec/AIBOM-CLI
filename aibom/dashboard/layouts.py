@@ -1,413 +1,294 @@
-"""Single scrollable page layout — dense BI style."""
+"""The page: what matters first, then the parts of the project that exist."""
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from dash import html
 
-from aibom.compliance.cve import has_no_fix
-from aibom.report import describe
+from aibom.compliance.priorities import ACT, REVIEW, SOON
+from aibom.compliance.verdict import evaluate
+from aibom.messages import lgpd_text, page, verdict_text
+from aibom.report import ai_use, country, describe, gaps, text
 
-from .charts import (
-    confidence_donut,
-    cve_donut,
-    dataset_privacy_bar,
-    deps_bar,
-    history_line,
-    params_bar,
-    source_type_donut,
-)
+from .charts import count_by_package, cve_donut, flaws_bar
 from .components import (
+    VERDICT_COLORS,
     bi_table,
     chart_box,
     compliance_table,
     empty_state,
-    eu_pill,
+    level_pill,
     metrics_strip,
-    no_fix_banner,
     risk_pill,
-    scan_info_bar,
     section_anchor,
+    subtitle,
     td,
     th,
     tr,
 )
-from .theme import (
-    AMBER,
-    DIM,
-    GRIDLINE,
-    RED,
-    TEAL,
-    TEXT_MUTED,
-    WHITE,
-)
-
-# ── layout primitives ─────────────────────────────────────────────────────────
-
-def _row(*cols, gap: str = "16px") -> html.Div:
-    return html.Div(list(cols), style={
-        "display": "grid",
-        "gridTemplateColumns": f"repeat({len(cols)}, 1fr)",
-        "gap": gap,
-        "padding": "0 24px 16px",
-    })
+from .theme import AMBER, DIM, EU_HEX, RED, TEAL, TEXT_MUTED, WHITE
 
 
 def _pad(*children) -> html.Div:
-    return html.Div(list(children), style={"padding": "0 24px 16px"})
+    return html.Div(list(children), style={"padding": "0 24px 18px"})
 
 
-# ── section: compliance + CVE ─────────────────────────────────────────────────
+def _row(*cols) -> html.Div:
+    return html.Div(list(cols), style={
+        "display": "grid", "gridTemplateColumns": "repeat(auto-fit, minmax(360px, 1fr))", "gap": "16px", "padding": "0 24px 18px"})
 
-def _section_compliance_cve(bom: dict) -> html.Div:
-    cves_by_pkg = bom.get("cvesByPackage", {})
 
-    no_fix_pkgs = [
-        pkg for pkg, cves in cves_by_pkg.items()
-        if any(has_no_fix(c.get("suggestion", "")) and c.get("severity") in ("CRITICAL", "HIGH")
-               for c in cves)
-    ]
+def _elements(bom: dict, kind: str) -> list[dict]:
+    return [e for e in bom.get("elements", []) if e.get("type") == kind]
 
-    history = bom.get("scanHistory", bom.get("history", []))
 
-    actions = bom.get("firstActions", [])
-    first = _pad(bi_table(th("Start here", "Why", "How"), [
-        tr([td(a.title), td(a.why, muted=True), td(a.how, mono=True)], idx=i)
-        for i, a in enumerate(describe(a, "en") for a in actions)])) if actions else html.Div()
+def _packages(bom: dict) -> list[dict]:
+    return [e for e in bom.get("elements", []) if e.get("SPDXID", "").startswith("SPDXRef-Dep-")]
 
+
+def plain_name(name: str) -> str:
+    return name.removeprefix("npm:")
+
+
+# ── overview ──────────────────────────────────────────────────────────────────
+
+def _overview(bom: dict, lang: str) -> html.Div:
+    def say(t: str) -> str:
+        return page(t, lang)
+
+    lines = [html.Div([
+        html.Span(name, style={"fontWeight": "700"}), html.Span(colon + rest, style={"color": TEXT_MUTED if not rest else WHITE}),
+    ], style={"padding": "9px 14px", "fontSize": "0.95rem"}) for name, colon, rest in (
+        line.partition(": ") for line in ai_use(bom, lang))]
+    items = [describe(a, lang) for a in bom.get("firstActions", [])]
+    first = bi_table(th("", say("What to do"), say("Why"), say("How")), [tr([
+        td(level_pill(a.level, text(a.level, lang), {ACT: RED, SOON: AMBER, REVIEW: DIM}[a.level])),
+        td(a.title, style={"fontWeight": "600"}), td(a.why, muted=True),
+        td([x for part in a.how.split("\n") for x in (part, html.Br())][:-1], muted=True),
+    ], idx=i) for i, a in enumerate(items)]) if items else empty_state(text("nothing", lang))
+    unseen = gaps(bom, lang)
     return html.Div([
-        section_anchor("compliance", "COMPLIANCE OVERVIEW"),
-        first,
+        section_anchor("overview", text("ai", lang)),
+        _pad(html.Div(lines, className="card-box")),
+        section_anchor("first", text("first", lang)),
+        _pad(first),
         _row(
-            html.Div(compliance_table(bom)),
-            html.Div(chart_box(cve_donut(bom), height=220)),
-            html.Div(chart_box(history_line(history), height=220)),
+            html.Div([subtitle(say("Checks")), compliance_table(bom, lang)]),
+            *([html.Div([subtitle(text("gaps", lang).capitalize()), html.Div([
+                html.Div("? " + g, style={"padding": "7px 14px", "fontSize": "0.85rem"}) for g in unseen], className="card-box")])]
+              if unseen else []),
         ),
-        _pad(no_fix_banner(no_fix_pkgs)) if no_fix_pkgs else html.Div(),
     ])
 
 
-# ── section: dependencies ─────────────────────────────────────────────────────
+# ── packages ──────────────────────────────────────────────────────────────────
 
-def _section_deps(bom: dict) -> html.Div:
-    deps = [e for e in bom.get("elements", [])
-            if e.get("SPDXID", "").startswith("SPDXRef-Dep-")]
-    cves_by_pkg = bom.get("cvesByPackage", {})
+def _packages_section(bom: dict, lang: str) -> html.Div:
+    def say(t: str, **v) -> str:
+        return page(t, lang, **v)
 
-    cve_counts: dict[str, int] = {}
-    for key, lst in cves_by_pkg.items():
-        pkg = key.split("==")[0]
-        cve_counts[pkg] = cve_counts.get(pkg, 0) + len(lst)
+    deps = _packages(bom)
+    flaws = count_by_package(bom)
+    status = {"compliant": ("ok", TEXT_MUTED), "non-compliant": ("to review", AMBER)}
 
-    rows = []
-    for i, d in enumerate(sorted(deps, key=lambda x: cve_counts.get(x.get("name", ""), 0), reverse=True)):
-        name   = d.get("name", "—")
-        ver    = d.get("versionInfo", "—")
-        lic    = d.get("licenseConcluded", "—")
-        nc     = cve_counts.get(name, 0)
-        status = d.get("complianceStatus", "")
-        color  = TEAL if status == "compliant" else RED if status == "non-compliant" else DIM
-        rows.append(tr([
-            td(name, mono=True),
-            td(ver, muted=True, mono=True),
-            td(lic, muted=True),
-            td(html.Span(str(nc) if nc else "—", style={"color": RED if nc else DIM,
-                                                          "fontWeight": "600" if nc else "400"})),
-            td(html.Span(status or "—", style={"color": color, "fontSize": "0.76rem"})),
-        ], idx=i))
+    def key(d: dict) -> tuple[str, str]:
+        return d.get("name", ""), d.get("versionInfo", "")
 
-    head  = th("Package", "Version", "License", "CVEs", "Status")
-    table = bi_table(head, rows) if rows else empty_state("No packages found")
-
-    return html.Div([
-        section_anchor("dependencies", "DEPENDENCIES"),
-        _pad(chart_box(deps_bar(bom), height=max(220, len(deps) * 22 + 60))),
-        _pad(table),
-    ])
-
-
-# ── section: models ───────────────────────────────────────────────────────────
-
-def _section_models(bom: dict) -> html.Div:
-    elements = bom.get("elements", [])
-    models   = [e for e in elements if e.get("type") == "ai_model" and not e.get("isTrainingScript")]
-    scripts  = [e for e in elements if e.get("type") == "ai_model" and e.get("isTrainingScript")]
-
-    def _model_rows(items):
+    def table(some: list[dict]) -> html.Div:
         rows = []
-        for i, m in enumerate(items):
-            insp   = m.get("inspection", {}) or {}
-            name   = m.get("name", "—")
-            lib    = insp.get("libraryName") or m.get("hubMetadata", {}).get("library_name", "—")
-            params = insp.get("paramCountEstimate")
-            p_str  = (f"{params/1e9:.1f}B" if params and params >= 1e9
-                      else f"{params/1e6:.0f}M" if params else "—")
-            tamper = m.get("tamperDetected")
-            if tamper is True:
-                integrity = html.Span("TAMPERED", style={"color": RED, "fontWeight": "700", "fontSize": "0.72rem"})
-            elif tamper is False:
-                integrity = html.Span("OK", style={"color": TEAL, "fontSize": "0.72rem"})
-            else:
-                integrity = html.Span("UNVERIFIED", style={"color": DIM, "fontSize": "0.72rem"})
+        for i, d in enumerate(some):
+            n = flaws.get(key(d), 0)
+            label, color = status.get(d.get("complianceStatus", ""), ("unknown", DIM))
             rows.append(tr([
-                td(name, mono=True),
-                td(lib or "—", muted=True),
-                td(p_str, muted=True),
-                td(m.get("versionInfo", "—"), muted=True, mono=True),
-                td(integrity),
+                td(plain_name(d.get("name", "—")), mono=True), td(d.get("versionInfo") or "—", muted=True, mono=True),
+                td(html.Span(str(n) if n else "—", style={"color": RED if n else DIM, "fontWeight": "600"})),
+                td(d.get("licenseConcluded") or "—", muted=True), td(html.Span(say(label), style={"color": color})),
             ], idx=i))
-        return rows
+        return bi_table(th(say("Package"), say("Version"), say("Flaws"), say("License"), say("License status")), rows)
 
-    model_rows  = _model_rows(models)
-    script_rows = _model_rows(scripts)
+    deps = sorted(deps, key=lambda d: (-flaws.get(key(d), 0), plain_name(d.get("name", ""))))
+    shown = [d for d in deps if flaws.get(key(d)) or d.get("complianceStatus") == "non-compliant"]
+    rest = [d for d in deps if not (flaws.get(key(d)) or d.get("complianceStatus") == "non-compliant")]
+    parts: list = [section_anchor("packages", say("Packages"))]
+    if flaws:
+        bar, height = flaws_bar(bom, lang)
+        parts.append(_row(
+            html.Div([subtitle(say("Packages with the most flaws")), chart_box(bar, height)]),
+            html.Div([subtitle(say("Flaws by severity")), chart_box(cve_donut(bom, lang), max(height, 240))])))
+    if not deps:
+        parts.append(_pad(empty_state(say("No packages found"), "—")))
+    elif shown:
+        parts.append(_pad(table(shown)))
+    else:
+        parts.append(_pad(empty_state(say("No known flaws or licenses to review"))))
+    if rest:
+        parts.append(_pad(html.Details([
+            html.Summary(say("Show the other {n} packages, with no known flaw or license to review", n=len(rest)),
+                         style={"color": TEXT_MUTED, "cursor": "pointer", "fontSize": "0.85rem", "padding": "4px 0 10px"}),
+            table(rest)])))
+    return html.Div(parts)
 
-    model_table  = bi_table(th("Model", "Library", "Params", "Version", "Integrity"), model_rows) \
-        if model_rows else empty_state("No AI models found", "—")
-    script_table = bi_table(th("Script", "Library", "Params", "Path", "Integrity"), script_rows) \
-        if script_rows else None
 
-    children: list = [
-        section_anchor("models", "MODELS & FRAMEWORKS"),
-        _pad(model_table),
-    ]
-    if len(models) >= 2:
-        children.append(_pad(chart_box(params_bar(bom), height=220)))
-    services = [e for e in elements if e.get("type") == "ai_service"]
+# ── AI services and models ────────────────────────────────────────────────────
+
+def _models_section(bom: dict, lang: str) -> html.Div:
+    def say(t: str) -> str:
+        return page(t, lang)
+
+    children: list = [section_anchor("models", say("AI and models"))]
+    services = [s for s in _elements(bom, "ai_service") if not s.get("testOnly")]
     if services:
-        pinned = {True: "pinned", False: "unpinned", None: "unknown"}
-        rows = [tr([
-            td(s["provider"]),
-            td(s["providerCountry"] or "—", muted=True),
-            td(s["model"] or "not determined", mono=True),
-            td(pinned[s["versionPinned"]], muted=True),
-            td({"found": "yes, sensitive" if s["sensitiveData"] else "yes",
-                "undetermined": "not determined", "possible": "possible"}.get(s["personalData"], s["personalData"])),
-            td(s["detectedIn"][0] + (f" +{len(s['detectedIn']) - 1}" if len(s["detectedIn"]) > 1 else ""),
-               mono=True),
-        ], idx=i) for i, s in enumerate(services)]
-        children += [
-            html.Div("AI SERVICES", style={
-                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-                "letterSpacing": "0.12em", "padding": "6px 24px 4px",
-            }),
-            _pad(bi_table(th("Provider", "Based in", "Model", "Version", "Personal data", "Seen in"), rows)),
-        ]
-    if script_table:
-        children += [
-            html.Div("TRAINING SCRIPTS", style={
-                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-                "letterSpacing": "0.12em", "padding": "6px 24px 4px",
-            }),
-            _pad(script_table),
-        ]
-
+        pinned = {True: "pinned", False: "unpinned", None: "not determined"}
+        sent = {"undetermined": "not determined", "possible": "possible", "none found": "none found"}
+        children += [_pad(subtitle(say("AI services")), bi_table(
+            th(*map(say, ("Provider", "Based in", "Model", "Version", "Personal data", "Seen in"))), [tr([
+                td(_provider(s["provider"], lang)), td(country(s["providerCountry"], lang) or "—", muted=True),
+                td(s["model"] or say("not determined"), mono=bool(s["model"]), muted=not s["model"]),
+                td(say(pinned[s["versionPinned"]]), muted=True),
+                td(say(sent.get(s["personalData"], "yes, sensitive" if s["sensitiveData"] else "yes"))),
+                td(_places(s["detectedIn"]), mono=True),
+            ], idx=i) for i, s in enumerate(services)]))]
+    models = [m for m in _elements(bom, "ai_model") if not m.get("isTrainingScript")]
+    scripts = [m for m in _elements(bom, "ai_model") if m.get("isTrainingScript")]
+    for some, name in ((models, "Model"), (scripts, "Script")):
+        if some:
+            children.append(_pad(subtitle(say("Models" if name == "Model" else "Training scripts")), bi_table(
+                th(*map(say, (name, "Library", "Size", "Version", "Integrity"))),
+                [_model_row(m, i, say) for i, m in enumerate(some)])))
     return html.Div(children)
 
 
-# ── section: datasets ─────────────────────────────────────────────────────────
+def _model_row(m: dict, i: int, say: Callable[[str], str]) -> html.Tr:
+    insp = m.get("inspection") or {}
+    params = insp.get("paramCountEstimate")
+    size = f"{params / 1e9:.1f}B" if params and params >= 1e9 else f"{params / 1e6:.0f}M" if params else "—"
+    label, color = {True: ("TAMPERED", RED), False: ("OK", TEAL)}.get(m.get("tamperDetected"), ("NOT VERIFIED", DIM))
+    return tr([
+        td(m.get("name", "—"), mono=True),
+        td(insp.get("libraryName") or (m.get("hubMetadata") or {}).get("library_name") or "—", muted=True),
+        td(size, muted=True), td(m.get("versionInfo") or "—", muted=True, mono=True),
+        td(html.Span(say(label), style={"color": color, "fontWeight": "600"})),
+    ], idx=i)
 
-def _section_datasets(bom: dict) -> html.Div:
-    datasets = [e for e in bom.get("elements", []) if e.get("type") == "dataset"]
 
+def _provider(name: str, lang: str) -> str:
+    return {"local model": "modelo local", "unknown provider": "não identificado"}.get(name, name) if lang == "pt" else name
+
+
+def _places(where: list[str]) -> str:
+    return where[0] + (f" (+{len(where) - 1})" if len(where) > 1 else "") if where else "—"
+
+
+# ── datasets ──────────────────────────────────────────────────────────────────
+
+def _datasets_section(bom: dict, lang: str) -> html.Div:
+    def say(t: str) -> str:
+        return page(t, lang)
+
+    colors = {"CONFIRMED": TEAL, "INFERRED": AMBER, "UNKNOWN": DIM}
     rows = []
-    for i, d in enumerate(datasets):
-        name  = d.get("name", "—")
-        src   = d.get("sourceType") or d.get("datasetSource") or "—"
-        conf  = (d.get("confidence") or "UNKNOWN").upper()
-        conf_color = {"CONFIRMED": TEAL, "INFERRED": AMBER, "UNKNOWN": DIM}.get(conf, DIM)
-        size  = d.get("sizeInfo", "—")
-        review = d.get("reviewRequired", False)
+    for i, d in enumerate(_elements(bom, "dataset")):
+        sure = (d.get("confidence") or "UNKNOWN").upper()
+        sure = sure if sure in colors else "UNKNOWN"
         rows.append(tr([
-            td(name, mono=True),
-            td(src.replace("_", " ").title(), muted=True),
-            td(html.Span(conf, style={"color": conf_color, "fontSize": "0.72rem"})),
-            td(str(size) if size and size != "—" else "—", muted=True),
-            td(html.Span("REVIEW REQUIRED", style={"color": AMBER, "fontSize": "0.7rem"})
-               if review else html.Span("OK", style={"color": DIM, "fontSize": "0.72rem"})),
+            td(d.get("name", "—"), mono=True), td((d.get("sourceType") or d.get("datasetSource") or "—").replace("_", " "), muted=True),
+            td(html.Span(say("not determined") if sure == "UNKNOWN" else say(sure), style={"color": colors[sure]})),
+            td(str(d.get("sizeInfo") or "—"), muted=True),
+            td(html.Span(say("REVIEW"), style={"color": AMBER}) if d.get("reviewRequired") else "—", muted=True),
         ], idx=i))
-
-    head  = th("Dataset", "Source", "Confidence", "Size", "Status")
-    table = bi_table(head, rows) if rows else empty_state("No datasets found", "—")
-
     return html.Div([
-        section_anchor("datasets", "DATASETS"),
-        _row(
-            html.Div(chart_box(confidence_donut(bom), height=200)),
-            html.Div(chart_box(source_type_donut(bom), height=200)),
-            html.Div(chart_box(dataset_privacy_bar(bom), height=200)),
-        ),
-        _pad(table),
-    ])
+        section_anchor("datasets", say("Datasets")),
+        _pad(bi_table(th(*map(say, ("Dataset", "Source", "Confidence", "Size", "Status"))), rows))])
 
 
-# ── section: privacy ──────────────────────────────────────────────────────────
+# ── privacy ───────────────────────────────────────────────────────────────────
 
-def _section_privacy(bom: dict) -> html.Div:
-    all_flags = bom.get("gdprFlags", [])     # holds the flags of both laws
-    gdpr_flags = [f for f in all_flags if "GDPR" in f.get("regulation", "GDPR")]
-    lgpd_flags = [f for f in all_flags if "LGPD" in f.get("regulation", "")]
-    personal_files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
+def _privacy_section(bom: dict, lang: str) -> html.Div:
+    def say(t: str) -> str:
+        return page(t, lang)
 
-    def _flag_rows(flags):
-        rows = []
-        for i, f in enumerate(flags):
-            rows.append(tr([
-                td(f.get("dataset", "—"), mono=True),
-                td(risk_pill(f.get("riskLevel", "—"))),
-                td(f.get("reason", "—"), muted=True),
-                td("Yes" if f.get("sensitive") else "—", muted=True),
-            ], idx=i))
-        return rows
-
-    gdpr_rows = _flag_rows(gdpr_flags)
-    lgpd_rows = _flag_rows(lgpd_flags)
-
-    gdpr_table = bi_table(th("Dataset", "Risk", "Reason", "Sensitive"), gdpr_rows) \
-        if gdpr_rows else empty_state("No GDPR flags")
-    lgpd_table = bi_table(th("Dataset", "Risk", "Reason", "Sensitive"), lgpd_rows) \
-        if lgpd_rows else empty_state("No LGPD flags")
-
-    eu_items = []
-    for e in bom.get("elements", []):
-        _eu_raw = e.get("euAiActRisk") or e.get("euRisk")
-        eu = (_eu_raw.get("level") or _eu_raw.get("riskLevel") or str(_eu_raw)
-              if isinstance(_eu_raw, dict) else _eu_raw)
-        if eu:
-            eu_items.append(html.Div([
-                html.Span(e.get("name", "—"), style={"color": WHITE, "fontSize": "0.8rem",
-                                                      "marginRight": "10px", "fontFamily": "monospace"}),
-                eu_pill(eu),
-            ], style={"padding": "4px 12px", "borderBottom": f"1px solid {GRIDLINE}",
-                      "display": "flex", "alignItems": "center"}))
-
-    children: list = [
-        section_anchor("privacy", "PRIVACY & COMPLIANCE"),
-        html.Div("GDPR", style={
-            "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-            "letterSpacing": "0.12em", "padding": "4px 24px 4px",
-        }),
-        _pad(gdpr_table),
-        html.Div("LGPD", style={
-            "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-            "letterSpacing": "0.12em", "padding": "4px 24px 4px",
-        }),
-        _pad(lgpd_table),
-    ]
-    if personal_files:
-        rows = [tr([
-            td(f["path"], mono=True),
-            td(", ".join(c["column"] for c in f["personalColumns"]), mono=True),
-            td("Yes" if any(c["sensitive"] for c in f["personalColumns"]) else "—", muted=True),
-            td({True: "Yes", False: "No"}.get(f.get("trackedByGit"), "—"), muted=True),
-        ], idx=i) for i, f in enumerate(personal_files)]
-        children += [
-            html.Div("PERSONAL DATA IN FILES", style={
-                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
-            }),
-            _pad(bi_table(th("File", "Columns", "Sensitive", "In git"), rows)),
-        ]
-    llm_calls = bom.get("llmApiCalls", [])
-    if llm_calls:
-        rows = [tr([
-            td(c["provider"]),
-            td(c["providerCountry"] or "—", muted=True),
-            td(f"{c['file']}:{c['line']}", mono=True),
-            td(c["model"] or "—", mono=True),
-            td(", ".join(f["field"] for f in c["personalFields"]) or {
-                "undetermined": "not determined", "fixed": "none found",
-                "user_content": "what people send (may hold personal data)"}.get(c["content"], "—")),
-        ], idx=i) for i, c in enumerate(llm_calls)]
-        children += [
-            html.Div("DATA SENT TO LLM APIS", style={
-                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
-            }),
-            _pad(bi_table(
-                th("Provider", "Based in", "Where", "Model", "Personal data"), rows)),
-        ]
+    children: list = []
+    calls = [c for c in bom.get("llmApiCalls", []) if c["content"] in ("personal", "user_content")]
+    if calls:
+        children.append(_pad(subtitle(say("What is sent to each AI")), bi_table(
+            th(*map(say, ("Provider", "Where", "What"))), [tr([
+                td(_provider(c["provider"], lang)), td(f"{c['file']}:{c['line']}", mono=True),
+                td(", ".join(f["field"] for f in c["personalFields"]) if c["content"] == "personal" else
+                   say("what people send, may hold personal data")),
+            ], idx=i) for i, c in enumerate(calls)])))
+    files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
+    if files:
+        children.append(_pad(subtitle(say("Personal data in files")), bi_table(
+            th(*map(say, ("File", "Columns", "Sensitive", "In git"))), [tr([
+                td(f["path"], mono=True), td(", ".join(c["column"] for c in f["personalColumns"]), mono=True),
+                td(say("Yes") if any(c["sensitive"] for c in f["personalColumns"]) else "—", muted=True),
+                td(say("Yes") if f.get("trackedByGit") else say("No") if f.get("trackedByGit") is False else "—", muted=True),
+            ], idx=i) for i, f in enumerate(files)])))
     lgpd = bom.get("lgpd")
     if lgpd and lgpd["findings"]:
-        labels = {"contradiction": ("Contradição", RED), "confirm": ("A confirmar", AMBER),
-                  "pending": ("Pendente", DIM)}
-        rows = [tr([
-            td(html.Span(labels[f["status"]][0], style={"color": labels[f["status"]][1]})),
-            td(f["treatment"] or "—"),
-            td(f["message"]),
-            td(f["article"], muted=True),
-            td("; ".join(f["evidence"][:4]) or "—", mono=True),
-        ], idx=i) for i, f in enumerate(lgpd["findings"])]
-        children += [
-            html.Div("LGPD DECLARATION", style={
-                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
-            }),
-            _pad(bi_table(th("Status", "Tratamento", "O que foi visto", "Norma", "Onde"), rows)),
-        ]
-    if eu_items:
-        eu_panel = html.Div([
-            html.Div("EU AI ACT RISK", style={
-                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
-                "letterSpacing": "0.12em", "padding": "6px 12px 4px",
-                "borderBottom": f"1px solid {GRIDLINE}",
-            }),
-            *eu_items,
-        ], style={"border": f"1px solid {GRIDLINE}", "borderRadius": "4px", "overflow": "hidden"})
-        children.append(_pad(eu_panel))
+        labels = {"contradiction": ("Contradiction", RED), "confirm": ("To confirm", AMBER), "pending": ("Pending", DIM)}
+        children.append(_pad(subtitle(say("LGPD declaration")), bi_table(
+            th(*map(say, ("Status", "Treatment", "What was seen", "Article", "Where"))), [tr([
+                td(html.Span(say(labels[f["status"]][0]), style={"color": labels[f["status"]][1]})),
+                td(f["treatment"] or "—"), td(lgpd_text(f["message"], lang)), td(f["article"], muted=True),
+                td("; ".join(f["evidence"][:4]) or "—", mono=True),
+            ], idx=i) for i, f in enumerate(lgpd["findings"])])))
+    flags = bom.get("gdprFlags", [])           # of both laws
+    if flags:
+        children.append(_pad(subtitle(say("Datasets to review")), bi_table(
+            th(*map(say, ("Dataset", "Law", "Risk", "Reason"))), [tr([
+                td(f.get("dataset", "—"), mono=True), td(f.get("regulation", "GDPR"), muted=True),
+                td(risk_pill(f.get("riskLevel", ""), say)), td(f.get("reason", "—"), muted=True),
+            ], idx=i) for i, f in enumerate(flags)])))
+    risks = []
+    for e in bom.get("elements", []):
+        raw = e.get("euAiActRisk") or e.get("euRisk")
+        level = (raw.get("level") or raw.get("riskLevel") or "unknown") if isinstance(raw, dict) else raw
+        if level:
+            risks.append((e.get("name", "—"), str(level).lower()))
+    if risks:
+        names = {"high": "HIGH RISK", "limited": "LIMITED", "minimal": "MINIMAL"}
+        children.append(_pad(subtitle(say("EU AI Act risk")), bi_table(th(say("Model"), say("Risk")), [tr([
+            td(name, mono=True), td(html.Span(say(names.get(level, "not determined")), style={"color": EU_HEX.get(level, DIM)})),
+        ], idx=i) for i, (name, level) in enumerate(risks)])))
+    return html.Div([section_anchor("privacy", say("Privacy")),
+                     *(children or [_pad(empty_state(say("Nothing found about personal data"), "—"))])])
 
-    return html.Div(children)
+
+# ── page ──────────────────────────────────────────────────────────────────────
+
+def _parts(bom: dict) -> list[tuple[str, str, Callable[[dict, str], html.Div]]]:
+    parts = [("overview", "Overview", _overview), ("packages", "Packages", _packages_section)]
+    if _elements(bom, "ai_service") or _elements(bom, "ai_model"):
+        parts.append(("models", "AI and models", _models_section))
+    if _elements(bom, "dataset"):
+        parts.append(("datasets", "Datasets", _datasets_section))
+    return [*parts, ("privacy", "Privacy", _privacy_section)]
 
 
-# ── section: history ──────────────────────────────────────────────────────────
+def sections(bom: dict, lang: str) -> list[tuple[str, str]]:
+    """(id, name) of the parts of the page, for the menu."""
+    return [(key, page(name, lang)) for key, name, _ in _parts(bom)]
 
-def _section_history(bom: dict) -> html.Div:
-    history = bom.get("scanHistory", bom.get("history", []))
 
-    rows = []
-    for i, h in enumerate(reversed(history)):
-        ts      = h.get("timestamp", "—")[:19].replace("T", " ")
-        verdict = h.get("verdict", "—")
-        cves    = h.get("totalCVEs", "—")
-        pkgs    = h.get("totalDependencies", "—")
-        v_color = {"COMPLIANT": TEAL, "NEEDS ATTENTION": AMBER, "ACTION REQUIRED": RED}.get(verdict, DIM)
-        rows.append(tr([
-            td(ts, mono=True, muted=True),
-            td(html.Span(verdict, style={"color": v_color, "fontWeight": "600",
-                                          "fontSize": "0.76rem"})),
-            td(str(cves) if cves != "—" else "—", muted=True),
-            td(str(pkgs) if pkgs != "—" else "—", muted=True),
-        ], idx=i))
-
-    head  = th("Timestamp", "Verdict", "CVEs", "Packages")
-    table = bi_table(head, rows) if rows else empty_state(
-        "No scan history — run multiple scans to see trends", "○")
-
+def page_layout(bom: dict, lang: str = "en") -> html.Div:
+    verdict = evaluate(bom).overall
+    created = bom.get("createdAt", "")[:16].replace("T", " ")
     return html.Div([
-        section_anchor("history", "SCAN HISTORY"),
-        _pad(chart_box(history_line(history), height=200)),
-        _pad(table),
+        metrics_strip(bom, lang, text(verdict, lang), VERDICT_COLORS[verdict]),
+        *(build(bom, lang) for _, _, build in _parts(bom)),
+        html.Div([
+            html.Div(page("This is not legal advice. The legal checks were not reviewed by a lawyer.", lang)),
+            html.Div(page("Generated on {date}", lang, date=created + " UTC")) if created else None,
+        ], style={"padding": "14px 24px 28px", "color": TEXT_MUTED, "fontSize": "0.8rem"}),
     ])
 
 
-# ── top-level page layout ─────────────────────────────────────────────────────
-
-def page_layout(bom: dict) -> html.Div:
+def error_layout(message: str, lang: str = "en") -> html.Div:
     return html.Div([
-        metrics_strip(bom),
-        _section_compliance_cve(bom),
-        _section_deps(bom),
-        _section_models(bom),
-        _section_datasets(bom),
-        _section_privacy(bom),
-        _section_history(bom),
-        scan_info_bar(bom),
-    ])
-
-
-# ── error layout ──────────────────────────────────────────────────────────────
-
-def error_layout(message: str) -> html.Div:
-    return html.Div([
-        html.Div("⚠", style={"fontSize": "3rem", "color": RED, "marginBottom": "12px"}),
-        html.H4("Failed to load BOM", style={"color": WHITE, "marginBottom": "8px"}),
-        html.P(message, style={"color": TEXT_MUTED, "fontSize": "0.9rem",
-                               "fontFamily": "monospace", "maxWidth": "600px"}),
+        html.H4(page("Could not open the file", lang), style={"color": RED, "marginBottom": "8px"}),
+        html.P(message, style={"color": TEXT_MUTED, "fontSize": "0.9rem", "fontFamily": "monospace"}),
     ], style={"textAlign": "center", "padding": "80px 20px"})
+
+
+__all__ = ["error_layout", "page_layout", "plain_name", "sections", "verdict_text"]

@@ -283,7 +283,7 @@ class TestCommand:
     def test_scan_uses_the_config_of_the_scanned_project(self):
         assert "veribom lgpd init" in self.scan()
         CliRunner().invoke(main, ["lgpd", "init", "p"])
-        assert "Falta a base legal" in self.scan("--details")
+        assert "The legal basis is missing" in self.scan("--details")
 
     def test_unreadable_declaration_is_not_ignored(self):
         self.config.write_text("lgpd: [")

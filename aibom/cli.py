@@ -35,6 +35,7 @@ from aibom.compliance import (
 from aibom.compliance.cve import has_no_fix
 from aibom.compliance.lgpd import apply_declaration, draft_section
 from aibom.compliance.priorities import ACT, RECORD, REVIEW, SOON, priority_of
+from aibom.messages import lgpd_text, page
 from aibom.output import (
     AuditTrail,
     add_ai_services,
@@ -57,7 +58,7 @@ from aibom.scanner import (
     scan_hf_cache,
     scan_models,
 )
-from aibom.scanner.ai_review import MAX_REQUESTS, Plan, review_ai_use
+from aibom.scanner.ai_review import MAX_REQUESTS, Plan, about_health, review_ai_use
 from aibom.scanner.ai_traces import find_ai_traces
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
@@ -593,6 +594,7 @@ def scan(
         if review:
             bom["aiReview"] = review.to_dict()
         bom["summary"]["userInput"] = user_input
+        bom["summary"]["aboutHealth"] = about_health(Path(effective_scan_path))
         if user_input == "personal":
             count_user_content_as_personal(bom)
         if cfg.get("lgpd") is not None:
@@ -621,7 +623,7 @@ def scan(
     if not quiet and not details:
         _print_report(bom, verdict.overall, project_name, lang, str(out), project_path)
     if not quiet and details:
-        _print_summary(bom, license_results, gdpr_flags, vuln_summary, provenance_gaps, missing_deps)
+        _print_summary(bom, license_results, gdpr_flags, vuln_summary, provenance_gaps, missing_deps, lang)
         _print_compliance_summary(verdict)
         console.print(
             f"\n[dim]Scan completed in {_scan_elapsed:.1f}s  ·  {out.resolve()}[/]"
@@ -650,8 +652,10 @@ def _latest_bom_file() -> Optional[str]:
 @click.option("--port", default=8050, type=int, help="Port to bind")
 @click.option("--debug", is_flag=True)
 @click.option("--no-browser", is_flag=True, help="Don't open browser automatically")
-def dashboard(bom_file: Optional[str], host: str, port: int, debug: bool, no_browser: bool):
-    """Launch the AI-BOM Dash dashboard.
+@click.option("--lang", type=click.Choice(LANGUAGES), default=None,
+              help="Language of the page (default: the system's). It can be changed in the page")
+def dashboard(bom_file: Optional[str], host: str, port: int, debug: bool, no_browser: bool, lang: Optional[str]):
+    """Open the result of a scan in the browser.
 
     BOM_FILE defaults to the most recently generated aibom-*.json in the current directory.
     """
@@ -683,7 +687,7 @@ def dashboard(bom_file: Optional[str], host: str, port: int, debug: bool, no_bro
 
     try:
         from aibom.dashboard.app import create_app
-        app = create_app(bom_file)
+        app = create_app(bom_file, lang or default_language())
         url = f"http://{host}:{port}"
         console.print(f"[#7dd3b0]Dashboard running at[/] [bold]{url}[/]")
         if not no_browser:
@@ -852,7 +856,8 @@ def _section(title: str) -> None:
     console.print(Rule(style="dim"))
 
 
-def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provenance_gaps: list | None = None, missing_deps=None):
+def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provenance_gaps: list | None = None, missing_deps=None,
+                   lang: str = "pt"):
     s = bom["summary"]
 
     # ── Summary panel ─────────────────────────────────────────────────────────
@@ -1046,7 +1051,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
     _print_personal_data(bom)
     _print_ai_services(bom)
     _print_llm_calls(bom)
-    _print_lgpd(bom)
+    _print_lgpd(bom, lang)
 
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
@@ -1229,13 +1234,13 @@ def _print_personal_data(bom: dict) -> None:
 
 
 _LGPD_STATUS = {
-    "contradiction": ("Contradição", "#e06c6c"),
-    "confirm": ("A confirmar", "#f0c070"),
-    "pending": ("Pendente", "#78b4f0"),
+    "contradiction": ("Contradiction", "#e06c6c"),
+    "confirm": ("To confirm", "#f0c070"),
+    "pending": ("Pending", "#78b4f0"),
 }
 
 
-def _print_lgpd(bom: dict) -> None:
+def _print_lgpd(bom: dict, lang: str = "pt") -> None:
     lgpd = bom.get("lgpd")
     if lgpd is None:
         found = any(f["personalColumns"] for f in bom.get("personalData", [])) or any(
@@ -1248,15 +1253,16 @@ def _print_lgpd(bom: dict) -> None:
     _section("LGPD")
     findings = lgpd["findings"]
     if not findings:
-        console.print("  Nenhuma pendência nos pontos verificados. Isto não é parecer jurídico.")
+        console.print("  Nenhuma pendência nos pontos verificados. Isto não é parecer jurídico." if lang == "pt" else
+                      "  Nothing pending in the points checked. This is not legal advice.")
     for status, (label, color) in _LGPD_STATUS.items():
         for f in (f for f in findings if f["status"] == status):
             where = f" {escape(f['treatment'])}:" if f["treatment"] else ""
-            console.print(f"  [{color}]{label}[/]{where} {escape(f['message'])} [dim]({escape(f['article'])})[/]")
+            console.print(f"  [{color}]{page(label, lang)}[/]{where} {escape(lgpd_text(f['message'], lang))} [dim]({escape(f['article'])})[/]")
             for e in f["evidence"][:4]:
                 console.print(f"      [dim]{escape(e)}[/]")
     for d in lgpd["dismissed"]:
-        console.print(f"  [dim]Marcado como não pessoal: {escape(d['field'])} "
+        console.print(f"  [dim]{'Marcado como não pessoal' if lang == 'pt' else 'Marked as not personal'}: {escape(d['field'])} "
                       f"({d['occurrences']}x) — {escape(d['reason'])}[/]")
 
 

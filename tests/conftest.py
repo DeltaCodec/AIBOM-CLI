@@ -1,4 +1,4 @@
-"""Shared fixtures for ai-bom tests."""
+"""Shared fixtures for veribom tests."""
 import pytest
 
 

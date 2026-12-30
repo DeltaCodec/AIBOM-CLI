@@ -1,6 +1,6 @@
-# ai-bom — Vendor Model Identifier Resolver (design)
+# veribom — Vendor Model Identifier Resolver (design)
 
-Status: **v1 scope locked and implemented, 2026-09-05** — `ai-bom resolve` shipped
+Status: **v1 scope locked and implemented, 2026-09-05** — `veribom resolve` shipped
 (`aibom/scanner/vendor_resolver.py`, `aibom/cli.py`, `tests/test_vendor_resolver.py`).
 The original "vendor disclosure scanner" concept (registry, 21-field schema, gap
 report) was scoped down after a grill-with-docs session — see "CUT from v1" below.
@@ -8,7 +8,7 @@ Owner: Moacir. Separate feature track from `docs/perf-enhancement-plan.md`.
 
 ## What shipped in v1
 
-`ai-bom resolve <model-id> [...]` — parses a model-id string found in code/config
+`veribom resolve <model-id> [...]` — parses a model-id string found in code/config
 into `{model_provider, hosting_provider, family, snapshot, floating_alias}`.
 Pure string/regex parsing, no network call, no vendor SDK or API key required.
 Surfaces two findings: **floating alias** (id has no pinned snapshot — can
@@ -124,8 +124,8 @@ between the two = the BOM file.
 
 | # | Decision |
 |---|---|
-| Q1 | Vendor scanner = **new dedicated subcommand** (working name `ai-bom vendors`), NOT folded into `ai-bom scan`. |
-| Q2a | Input: **both** — explicit model-id string(s) on CLI, *and* a path (discovers ids in code/config/IaC). `ai-bom scan` also emits discovered ids so `vendors` can consume them. |
+| Q1 | Vendor scanner = **new dedicated subcommand** (working name `veribom vendors`), NOT folded into `veribom scan`. |
+| Q2a | Input: **both** — explicit model-id string(s) on CLI, *and* a path (discovers ids in code/config/IaC). `veribom scan` also emits discovered ids so `vendors` can consume them. |
 | Q2b | Fetch model: **hosted/curated registry preferred, direct vendor fetch as `--live` fallback.** (Partially revisited — see registry section; not fully closed on hosted-service-vs-bundled.) |
 | Q2c | **Online command.** Offline = degraded: bundled snapshot prints with staleness warning. User accepts offline is largely out of scope. |
 | Layer 2 | **CUT from v1 and from docs.** Contract-/tier-specific facts (zero-retention agreements, BAAs, negotiated residency, who's cleared for what) are org-private, un-generalizable, and belong in the company's existing third-party-contract system. Not a feature. If ever built = separate repo consuming this tool's output. |
@@ -138,7 +138,7 @@ between the two = the BOM file.
 1. Resolver identifies provider from the id string (`claude-*` -> Anthropic) — pattern rules, no per-model data.
 2. Fall back to bundled **provider-level doc roots** (~5 entries, one per provider).
 3. Best-effort discovery + extraction, output flagged **"source selection unverified — model not in registry."**
-4. Optional: `ai-bom vendors --contribute <id>` opens a PR template.
+4. Optional: `veribom vendors --contribute <id>` opens a PR template.
 
 ## Registry's three jobs
 

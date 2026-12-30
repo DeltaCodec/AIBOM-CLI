@@ -36,7 +36,7 @@ def generate_spdx(
         "spdxVersion": "SPDX-3.0",
         "creationInfo": {
             "created": now,
-            "creators": ["Tool: ai-bom-0.1.0"],
+            "creators": ["Tool: veribom-0.1.0"],
             "licenseListVersion": "3.23",
         },
         "name": f"AI-BOM for {project_name}",

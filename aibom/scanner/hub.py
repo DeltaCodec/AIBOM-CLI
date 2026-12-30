@@ -72,7 +72,7 @@ def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
         resp = requests.get(
             f"{HF_API_BASE}/{model_id}",
             timeout=_REQUEST_TIMEOUT,
-            headers={"User-Agent": "ai-bom/0.1.0"},
+            headers={"User-Agent": "veribom/0.1.0"},
         )
         if resp.status_code == 404:
             return None

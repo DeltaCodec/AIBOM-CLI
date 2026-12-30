@@ -16,7 +16,7 @@ Only the latest minor release receives security fixes during the `0.x` series.
 Use one of the following private channels:
 
 - **GitHub Security Advisories** — https://github.com/DeltaCodec/AIBOM-CLI/security/advisories/new (preferred)
-- **Email** — moacir.js.filho@gmail.com with subject prefix `[ai-bom security]`
+- **Email** — moacir.js.filho@gmail.com with subject prefix `[veribom security]`
 
 Please include:
 
@@ -36,7 +36,7 @@ We will credit reporters in the advisory unless anonymity is requested.
 
 In scope:
 
-- The `ai-bom` Python package on PyPI
+- The `veribom` Python package on PyPI
 - Code in this repository, including the Dash dashboard
 - GitHub Actions workflows in `.github/workflows/`
 
@@ -48,4 +48,4 @@ Out of scope:
 
 ## Threat model notes
 
-`ai-bom` is a defensive supply-chain tool. It deliberately inspects untrusted artifacts (pickle files, safetensors headers, YAML configs, model cards). The tool **never executes** the artifacts it inspects — pickle files are scanned at the opcode level, not deserialized. If you find a code path that loads an untrusted artifact via `pickle.load`, `torch.load`, `joblib.load`, `eval`, `exec`, or `yaml.load` (unsafe), please report it.
+`veribom` is a defensive supply-chain tool. It deliberately inspects untrusted artifacts (pickle files, safetensors headers, YAML configs, model cards). The tool **never executes** the artifacts it inspects — pickle files are scanned at the opcode level, not deserialized. If you find a code path that loads an untrusted artifact via `pickle.load`, `torch.load`, `joblib.load`, `eval`, `exec`, or `yaml.load` (unsafe), please report it.

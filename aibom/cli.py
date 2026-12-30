@@ -240,7 +240,7 @@ def _infer_snapshot_deps(snapshot: Path) -> list[Dependency]:
 
 
 @click.group()
-@click.version_option("0.1.0", prog_name="ai-bom")
+@click.version_option("0.1.0", prog_name="veribom")
 def main():
     """AI Bill of Materials generator for ML projects."""
 
@@ -473,7 +473,7 @@ def scan(
         )
 
     if fail_on and verdict.overall in FAIL_ON[fail_on]:
-        click.echo(f"ai-bom: verdict is {verdict.overall} (--fail-on {fail_on})", err=True)
+        click.echo(f"veribom: verdict is {verdict.overall} (--fail-on {fail_on})", err=True)
         sys.exit(1)
     sys.exit(0)
 
@@ -507,7 +507,7 @@ def dashboard(bom_file: Optional[str], host: str, port: int, debug: bool, no_bro
         bom_file = _latest_bom_file()
         if bom_file is None:
             console.print("[#e06c6c]Error:[/] No aibom-*.json found in current directory. "
-                          "Run [bold]aibom scan[/] first, or pass a BOM file path.")
+                          "Run [bold]veribom scan[/] first, or pass a BOM file path.")
             sys.exit(1)
         console.print(f"[dim]Using latest scan:[/] {bom_file}")
 
@@ -536,7 +536,7 @@ def dashboard(bom_file: Optional[str], host: str, port: int, debug: bool, no_bro
         app.run(host=host, port=port, debug=debug)
     except ImportError as e:
         console.print(f"[#e06c6c]Dashboard deps missing:[/] {e}")
-        console.print("Run: pip install ai-bom[dashboard]")
+        console.print("Run: pip install veribom[dashboard]")
         sys.exit(1)
 
 

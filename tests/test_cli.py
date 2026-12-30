@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def run_scan(path: str, extra_args: list[str] | None = None) -> tuple[int, str, Path]:
-    """Run `ai-bom scan` and return (exit_code, stdout, output_path)."""
+    """Run `veribom scan` and return (exit_code, stdout, output_path)."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "bom.json"
         cmd = [
@@ -22,7 +22,7 @@ def run_scan(path: str, extra_args: list[str] | None = None) -> tuple[int, str, 
 
 class TestScanSmoke:
     def test_scan_project_root_exits_zero(self):
-        """Scanning the ai-bom source itself should succeed."""
+        """Scanning the veribom source itself should succeed."""
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "bom.json"
             result = subprocess.run(

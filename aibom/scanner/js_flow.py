@@ -425,7 +425,11 @@ class _Project:
                     found = [f for f in home.functions if f.name in (wanted, method)]
                     return found[:1] or [f for f in self.by_name.get(method, [])][:1]
                 return []
-            return [f for f in file.functions if f.name == method][:1]
+            here = [f for f in file.functions if f.name == method][:1]
+            if not here and len(method) > 6 and method not in _COMMON and not method.startswith("set"):
+                elsewhere = self.by_name.get(method, [])          # <Form generateResponse={generateResponse} />
+                return elsewhere if len(elsewhere) == 1 else []
+            return here
         first = root.partition(".")[0]
         if first in file.imports and root == first:
             home = self.module(file, file.imports[first][0])

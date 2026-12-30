@@ -221,7 +221,7 @@ _PYTHON_SDK = {
 _JS_PACKAGES = {
     "openai": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
     "@ai-sdk/azure": "Microsoft (Azure OpenAI)", "@azure/openai": "Microsoft (Azure OpenAI)",
-    "@anthropic-ai/sdk": "Anthropic", "@ai-sdk/anthropic": "Anthropic",
+    "chatgpt": "OpenAI", "@anthropic-ai/sdk": "Anthropic", "@ai-sdk/anthropic": "Anthropic",
     "@langchain/anthropic": "Anthropic", "@anthropic-ai/bedrock-sdk": "AWS (Bedrock)",
     "@anthropic-ai/vertex-sdk": "Google", "@google/genai": "Google",
     "@google/generative-ai": "Google", "@google-cloud/vertexai": "Google",
@@ -1478,6 +1478,8 @@ def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
         return None              # JIRA_USERNAME is a setting
     if not is_key and (words in (["health"], ["username"]) or set(words) & {"repo", "repository", "branch", "commit"}):
         return None              # the health of a server, the full name of a repository
+    if words[0] in {"max", "min", "num", "total", "count"}:
+        return None              # max_emails: how many to read
     if "age" in words and set(words) & {"max", "min", "ms", "days", "hours", "seconds", "minutes", "cache", "message"}:
         return None              # maxAgeMs: how old a file is
     category = classify_column(name)
@@ -1505,6 +1507,9 @@ def _session_key(node: ast.AST) -> str:
 def _last_name(node: ast.AST) -> str:
     """"llm" of self.llm, "chain" of chain."""
     while isinstance(node, (ast.Call, ast.Subscript, ast.Await)):
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and isinstance(
+                node.slice.value, str) and _MODEL_LIKE.search(node.slice.value):
+            return node.slice.value          # session["chain"]
         node = node.func if isinstance(node, ast.Call) else node.value
     return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
 

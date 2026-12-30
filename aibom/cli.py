@@ -997,8 +997,16 @@ def _print_llm_calls(bom: dict) -> None:
         # Findings first: a long list of undetermined calls must not hide them
         order = {"personal": 0, "undetermined": 1, "fixed": 2}
         group = sorted(group, key=lambda c: (order[c["content"]], c["file"], c["line"]))
+        # The same data often reaches several calls: show it once
+        merged: dict[tuple, list[dict]] = {}
+        for c in group:
+            fields = tuple((f["field"], f["seenAt"]) for f in c["personalFields"])
+            merged.setdefault((c["content"], fields, c["model"] if fields else c["file"]), []).append(c)
+        group = [same[0] | {"others": len(same) - 1} for same in merged.values()]
         for c in group[:15]:
             where = f"{escape(c['file'])}:{c['line']}"
+            if c["others"]:
+                where += f" and {c['others']} more call{'s' if c['others'] > 1 else ''}"
             model = escape(c["model"] or "model not determined")
             extra = f", region {escape(c['region'])}" if c["region"] else ""
             if c["floatingAlias"]:

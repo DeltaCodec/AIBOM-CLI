@@ -198,6 +198,7 @@ def test_same_method_name_in_two_classes(tmp_path):
     ("class EmailRecommendation:\n    pass\n", "parser(EmailRecommendation)"),
     ("import os\nx = os.environ.get('CLIENT_ID')\n", "x"),
     ("import os\n", "os.environ['USER_ID']"),
+    ("", "json.dumps({'ssn': ['social security'], 'email': ('e-mail', 'mail')})"),
     ("", "db.buscar(user_id)"), ("", "'maior' if idade >= 18 else 'menor'"),
     ("", "df[df['idade'] > 30].valor"), ("", "r['age_bucket']"), ("", "whatsapp_token"),
     ("", "m.whatsapp_time"), ("", "vaga.job_title"), ("", "self._client"), ("", "row['User']"), ("", "tabela['surgery_pct']"),
@@ -211,3 +212,10 @@ def test_names_that_are_not_data(tmp_path, before, expression):
 def test_finding_says_where_the_field_appears(tmp_path):
     call, = scan(tmp_path, app=OPENAI + "texto = f'{c.cpf}'\n" + SEND % "texto")
     assert (call.line, call.fields[0].seen_at) == (4, "app.py:3")
+
+
+def test_address_counts_only_with_other_personal_data(tmp_path):
+    hotel, cliente = scan(tmp_path, app=OPENAI + SEND % "hotel['address']"
+                          + SEND % "f'{c.email} {c.address} {c.endereco}'")
+    assert hotel.content == "undetermined"
+    assert {f.name for f in cliente.fields} == {"email", "endereco"}

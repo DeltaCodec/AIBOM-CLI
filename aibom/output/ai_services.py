@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import re
 
+from aibom.scanner.ai_traces import TEST_FILE as _TEST_FILE
 from aibom.scanner.llm_apis import LOCAL, UNKNOWN, SdkUse, country_of
 from aibom.scanner.vendor_resolver import resolve_model_id
-
-_TEST_FILE = re.compile(
-    r"(?:^|/)(?:tests?|__tests__|e2e|specs?|__mocks__|mocks|fixtures)/"
-    r"|(?:^|/)test_[^/]*$|[._-](?:test|spec|e2e)\.\w+$")
 
 
 def add_ai_services(bom: dict, sdk_uses: list[SdkUse]) -> None:
@@ -29,6 +26,8 @@ def add_ai_services(bom: dict, sdk_uses: list[SdkUse]) -> None:
             imported.setdefault(use.provider, []).append(use)
     services += [_from_imports(provider, uses) for provider, uses in imported.items()]
 
+    _add_review(services, (bom.get("aiReview") or {}).get("flows", []))
+
     services.sort(key=lambda s: (s["provider"], s["model"] or ""))
     used: set[str] = set()
     for s in services:
@@ -43,6 +42,22 @@ def add_ai_services(bom: dict, sdk_uses: list[SdkUse]) -> None:
         {s["provider"] for s in services if not s["testOnly"]} - {LOCAL, UNKNOWN})
 
 
+def _add_review(services: list[dict], flows: list[dict]) -> None:
+    """Complete the services with the data a language model saw going to them."""
+    for flow in flows:
+        if not flow["supported"]:
+            continue       # a person has to confirm it first
+        if not any(s["provider"] == flow["provider"] and not s["testOnly"] for s in services):
+            services.append(_service(flow["provider"], None) | {
+                "evidence": "language model", "detectedIn": [flow["call"]], "testOnly": False,
+                "regions": [], "personalData": "found", "personalFields": [], "sensitiveData": False})
+        for s in services:
+            if s["provider"] == flow["provider"] and not s["testOnly"]:
+                s["personalData"] = "found"
+                s["personalCategories"] = list(dict.fromkeys(s["personalCategories"] + flow["categories"]))
+                s["sensitiveData"] = s["sensitiveData"] or flow["sensitive"]
+
+
 def _service(provider: str, model: str | None) -> dict:
     resolved = resolve_model_id(model) if model else None
     known = bool(resolved and resolved.resolved)
@@ -52,6 +67,7 @@ def _service(provider: str, model: str | None) -> dict:
         "providerCountry": country_of(provider),
         "hosted": provider != LOCAL,
         "model": model,
+        "personalCategories": [],     # seen by the language model of --ai-review
         "modelProvider": resolved.model_provider if known else None,
         # None: not enough in the code to tell
         "versionPinned": (not resolved.floating_alias) if known else None,

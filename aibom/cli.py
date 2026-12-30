@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sys
 import time
@@ -33,7 +34,7 @@ from aibom.compliance.cve import has_no_fix
 from aibom.compliance.lgpd import apply_declaration, draft_section
 from aibom.compliance.priorities import ACT, RECORD, REVIEW, SOON, priority_of
 from aibom.output import AuditTrail, add_ai_services, generate_spdx, to_spdx3
-from aibom.report import LANGUAGES, contents, default_language, describe, gaps, text
+from aibom.report import LANGUAGES, ai_use, contents, default_language, describe, gaps, text
 from aibom.scanner import (
     classify_eu_ai_act,
     detect_frameworks,
@@ -48,6 +49,8 @@ from aibom.scanner import (
     scan_hf_cache,
     scan_models,
 )
+from aibom.scanner.ai_review import review_ai_use
+from aibom.scanner.ai_traces import find_ai_traces
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
@@ -276,6 +279,12 @@ def main():
 @click.option("--inspect-values", is_flag=True,
               help="Also look for CPFs, emails and phones in a sample of data values "
                    "(values are never stored; default: column names only)")
+@click.option("--ai-review", is_flag=True,
+              help="Send the code that uses AI to a language model, which says what personal data it "
+                   "sends. Needs --ai-url and --ai-model; the key goes in VERIBOM_AI_KEY")
+@click.option("--ai-url", envvar="VERIBOM_AI_URL", default=None,
+              help="OpenAI-compatible address, e.g. http://localhost:11434/v1 for a local model")
+@click.option("--ai-model", envvar="VERIBOM_AI_MODEL", default=None, help="Model used by --ai-review")
 @click.option("--details", is_flag=True, help="Print every table instead of the one-screen report")
 @click.option("--lang", type=click.Choice(LANGUAGES), default=None,
               help="Language of the report (default: `language` in the config, or the system's)")
@@ -294,17 +303,25 @@ def scan(
     spdx_output: Optional[str],
     fail_on: Optional[str],
     use_environment: bool,
+    ai_review: bool,
+    ai_url: Optional[str],
+    ai_model: Optional[str],
     details: bool,
     lang: Optional[str],
     inspect_values: bool,
     quiet: bool,
 ):
     """Scan a project directory and generate an AI-BOM."""
+    # Only from the user: a scanned project must not choose where its code, or a key, is sent
+    if ai_review and not (ai_url and ai_model):
+        raise click.UsageError("--ai-review needs --ai-url and --ai-model")
     _scan_start = time.perf_counter()
     if details and not quiet:
         print_banner(console)
     config_issues: list[str] = []
     cfg = _load_config(_find_config(config, project_path), config_issues)
+    if lang is None:
+        lang = cfg.get("language") if cfg.get("language") in LANGUAGES else default_language()
     project_name = cfg.get("project", {}).get("name") or Path(project_path).resolve().name
     project_version = cfg.get("project", {}).get("version") or "0.0.0"
     # Command-line flags win over the config file
@@ -449,8 +466,25 @@ def scan(
 
         progress.update(t, description="Looking for LLM API calls...")
         sdk_uses: list = []
-        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues, sdk_uses)
-        audit.record("llm_apis_scanned", calls=len(llm_calls))
+        analyzed: set[str] = set()
+        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues, sdk_uses, analyzed)
+        traces, addresses = find_ai_traces(effective_scan_path)
+        known = {(u.provider, u.file) for u in sdk_uses} | {(c.provider, c.file) for c in llm_calls}
+        sdk_uses += [u for u in addresses if (u.provider, u.file) not in known]
+        not_analyzed = sorted(set(traces) - analyzed)
+        audit.record("llm_apis_scanned", calls=len(llm_calls), notAnalyzed=len(not_analyzed))
+        review = None
+        if ai_review and traces:
+            progress.update(t, description=f"Sending code that uses AI to {ai_url}...")
+            review = review_ai_use(
+                effective_scan_path, traces, {u.provider for u in sdk_uses} | {c.provider for c in llm_calls},
+                ai_url, ai_model, os.environ.get("VERIBOM_AI_KEY"))
+            if review.errors:
+                scan_issues.append(f"The language model did not answer {len(review.errors)} request(s) "
+                                   f"({', '.join(sorted(set(review.errors)))})")
+            if review.files_left_out:
+                scan_issues.append(f"{review.files_left_out} file(s) were not read by the language model")
+            audit.record("ai_review", host=review.host, model=ai_model, files=review.files_read)
 
         if not no_cve and deps:
             progress.update(t, description=f"Querying OSV for CVEs ({len(deps)} package(s))...")
@@ -491,6 +525,9 @@ def scan(
             llm_calls=llm_calls,
         )
 
+        bom["aiNotAnalyzed"] = not_analyzed
+        if review:
+            bom["aiReview"] = review.to_dict()
         if cfg.get("lgpd") is not None:
             apply_declaration(bom, cfg["lgpd"], sdk_uses=sdk_uses)
         add_ai_services(bom, sdk_uses)
@@ -514,8 +551,6 @@ def scan(
         progress.update(t, description=f"[green]Done → {out.resolve()}[/]")
 
     verdict = evaluate(bom)
-    if lang is None:
-        lang = cfg.get("language") if cfg.get("language") in LANGUAGES else default_language()
     if not quiet and not details:
         _print_report(bom, verdict.overall, project_name, lang, str(out), project_path)
     if not quiet and details:
@@ -1075,6 +1110,9 @@ def _print_report(bom: dict, verdict: str, name: str, lang: str, file: str, path
     """One screen: the verdict, what to do first, what is there and what was not checked."""
     color = _STATUS_STYLE[_VERDICT_STATUS[verdict]][1]
     console.print(f"\n[bold white]{escape(name)}[/]  [bold {color}]{text(verdict, lang)}[/]")
+    _section(text("ai", lang))
+    for line in ai_use(bom, lang):
+        console.print(Padding(escape(line), (0, 0, 0, 2)))
     actions = bom.get("firstActions", [])
     _section(text("first", lang))
     if actions:

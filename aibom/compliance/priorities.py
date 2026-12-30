@@ -122,6 +122,17 @@ def _personal_data(bom: dict) -> list[dict]:
         fields = sorted(entry["fields"], key=lambda f: not entry["fields"][f])
         out.append({"level": REVIEW, "kind": "personal_sent", "provider": provider, "fields": fields[:4],
                     "where": entry["where"], "sensitive": any(entry["fields"].values())})
+    # The same company seen by both: the fields followed in the code are the better evidence
+    seen: dict[str, dict] = {}
+    for f in (bom.get("aiReview") or {}).get("flows", []):
+        if f["provider"] not in sent:
+            a = seen.setdefault(f["provider"], {
+                "level": REVIEW, "kind": "personal_sent", "provider": f["provider"], "fields": [],
+                "where": f["where"], "sensitive": False, "supported": f["supported"], "by": "language model"})
+            if f["supported"] == a["supported"]:
+                a["fields"] += [c for c in f["categories"] if c not in a["fields"]]
+                a["sensitive"] = a["sensitive"] or f["sensitive"]
+    out += sorted(seen.values(), key=lambda a: (not a["supported"], not a["sensitive"]))
     in_git = [f["path"] for f in bom.get("personalData", []) if f["personalColumns"]
               and f.get("trackedByGit") and not f.get("declaredBy")]
     if in_git:

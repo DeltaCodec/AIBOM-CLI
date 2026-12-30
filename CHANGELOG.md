@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The report opens with each AI provider and the personal data it receives, or says that this is unknown
+- `scan --ai-review`: a language model reads the code that uses AI, and its answers are checked against the code (BOM section `aiReview`)
+- Signs of AI use in more languages and in calls without an SDK. Files whose data could not be followed are in `aiNotAnalyzed`, and the verdict is then never `COMPLIANT`
 - One-screen report in Portuguese or English (`--lang`): up to five things to do first, what is in the project and what could not be checked. `--details` prints every table
 - Flaws already used in real attacks, from CISA's KEV list, come first
 - Whether the project's code imports each package

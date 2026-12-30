@@ -33,7 +33,9 @@ _COUNTRY = {
     "Microsoft (Azure OpenAI)": "US", "Groq": "US", "Together AI": "US", "DeepInfra": "US",
     "OpenRouter": "US", "Fireworks AI": "US", "xAI": "US", "Perplexity": "US",
     "Hugging Face": "US", "Cohere": "CA", "Mistral AI": "FR", "DeepSeek": "CN",
-    "Alibaba (Qwen)": "CN", "Moonshot AI": "CN", "Maritaca AI": "BR",
+    "Alibaba (Qwen)": "CN", "Moonshot AI": "CN", "Maritaca AI": "BR", "Replicate": "US",
+    "Zhipu AI": "CN", "SiliconFlow": "CN", "ByteDance (Doubao)": "CN", "ElevenLabs": "US",
+    "Deepgram": "US", "AssemblyAI": "US", "Cerebras": "US", "NVIDIA": "US",
 }
 LOCAL = "local model"
 UNKNOWN = "unknown provider"
@@ -49,6 +51,9 @@ _HOSTS = {
     "api.deepseek.com": "DeepSeek", "dashscope.aliyuncs.com": "Alibaba (Qwen)",
     "dashscope-intl.aliyuncs.com": "Alibaba (Qwen)", "api.moonshot.ai": "Moonshot AI",
     "api.moonshot.cn": "Moonshot AI", "chat.maritaca.ai": "Maritaca AI",
+    "api.replicate.com": "Replicate", "open.bigmodel.cn": "Zhipu AI", "api.siliconflow.cn": "SiliconFlow",
+    "volces.com": "ByteDance (Doubao)", "api.elevenlabs.io": "ElevenLabs", "api.deepgram.com": "Deepgram",
+    "api.assemblyai.com": "AssemblyAI", "api.cerebras.ai": "Cerebras", "integrate.api.nvidia.com": "NVIDIA",
     "openai.azure.com": "Microsoft (Azure OpenAI)",
     "services.ai.azure.com": "Microsoft (Azure OpenAI)",
     "cognitiveservices.azure.com": "Microsoft (Azure OpenAI)",
@@ -159,7 +164,7 @@ _JS_SDK = re.compile(
 )
 _PYTHON_SDK = {
     "openai": "OpenAI", "anthropic": "Anthropic", "mistralai": "Mistral AI", "cohere": "Cohere",
-    "groq": "Groq", "maritalk": "Maritaca AI", "ollama": LOCAL, "vertexai": "Google",
+    "groq": "Groq", "maritalk": "Maritaca AI", "replicate": "Replicate", "ollama": LOCAL, "vertexai": "Google",
 }
 _JS_PACKAGES = {
     "openai": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
@@ -178,7 +183,7 @@ _JS_PACKAGES = {
     "@ai-sdk/xai": "xAI", "@ai-sdk/deepseek": "DeepSeek", "@ai-sdk/perplexity": "Perplexity",
     "@ai-sdk/fireworks": "Fireworks AI", "@ai-sdk/togetherai": "Together AI",
     "@openrouter/ai-sdk-provider": "OpenRouter", "together-ai": "Together AI",
-    "@huggingface/inference": "Hugging Face", "ollama": LOCAL, "@langchain/ollama": LOCAL,
+    "replicate": "Replicate", "@huggingface/inference": "Hugging Face", "ollama": LOCAL, "@langchain/ollama": LOCAL,
 }
 _JS_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"]([^'"\s]+)['"]""")
 _JS_URL = re.compile(r"""['"`]https?://([^/'"`\s:$]+)""")
@@ -291,10 +296,12 @@ class SdkUse:
 def scan_llm_apis(
     project_path: str, data_files: list[DataFileReport] | None = None,
     issues: list[str] | None = None, sdk_uses: list[SdkUse] | None = None,
+    analyzed: set[str] | None = None,
 ) -> list[LLMCall]:
     """Return the LLM API calls in a project. *data_files* links calls to files whose
     columns are already known; files that could not be analyzed go to *issues*, and
-    providers seen in files without a recognised call go to *sdk_uses*."""
+    providers seen in files without a recognised call go to *sdk_uses*. *analyzed* receives
+    the files whose calls were followed."""
     sdk_uses = sdk_uses if sdk_uses is not None else []
     root = Path(project_path).resolve()
     issues = issues if issues is not None else []
@@ -347,6 +354,8 @@ def scan_llm_apis(
     for module in modules:
         found = module.find_calls(wrappers)
         calls += found
+        if analyzed is not None and (found or any(path == module.path for path, _ in wrappers)):
+            analyzed.add(module.path)
         if not found and module.sdk() and not any(path == module.path for path, _ in wrappers):
             unseen.append(module.path)
             sdk_uses += module.sdk_providers()

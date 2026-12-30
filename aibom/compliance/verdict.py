@@ -47,7 +47,7 @@ class Verdict:
 
 def evaluate(bom: dict) -> Verdict:
     rows = [_licenses(bom), _vulnerabilities(bom), _privacy(bom), _datasets(bom), _models(bom)]
-    if bom.get("llmApiCalls"):
+    if bom.get("llmApiCalls") or bom.get("aiNotAnalyzed") or bom.get("aiReview"):
         rows.append(_llm_apis(bom))
     if bom.get("lgpd"):
         rows.append(_lgpd(bom["lgpd"]))
@@ -138,7 +138,7 @@ def _privacy(bom: dict) -> Row:
 
 def _llm_apis(bom: dict) -> Row:
     """Calling an LLM is not a finding; what the code puts in the call may be."""
-    calls = bom["llmApiCalls"]
+    calls = bom.get("llmApiCalls", [])
 
     def names(selected: list[dict]) -> str:
         return ", ".join(sorted({c["provider"] for c in selected}))
@@ -146,15 +146,25 @@ def _llm_apis(bom: dict) -> Row:
     external = [c for c in calls if c["provider"] != "local model" and not c.get("declaredBy")]
     personal = [c for c in external if c["content"] == "personal"]
     unknown = [c for c in external if c["content"] == "undetermined"]
+    flows = (bom.get("aiReview") or {}).get("flows", [])
+    unread = bom.get("aiNotAnalyzed", [])
     if personal:
         fields = {f["field"] for c in personal for f in c["personalFields"]}
         sensitive = any(f["sensitive"] for c in personal for f in c["personalFields"])
         kind = "personal data, some sensitive," if sensitive else "personal data"
         return Row("LLM APIs", "amber", f"{kind} may be sent to {names(personal)} "
                                         f"({', '.join(sorted(fields)[:4])})")
+    if flows:
+        proven = sum(f["supported"] for f in flows)
+        return Row("LLM APIs", "amber",
+                   f"personal data may be sent to {names(flows)}, according to a language model "
+                   f"({proven} of {len(flows)} with evidence in the code)")
     if unknown:
         return Row("LLM APIs", "unverified",
                    f"content of {_n(len(unknown), 'call')} to {names(unknown)} not determined")
+    if unread:
+        return Row("LLM APIs", "unverified",
+                   f"{_n(len(unread), 'file')} using AI, what they send was not determined")
     covered = [c for c in calls if c.get("declaredBy")]
     if covered:
         return Row("LLM APIs", "green", f"{_n(len(covered), 'call')} to {names(covered)} covered by "

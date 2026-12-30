@@ -89,6 +89,8 @@ veribom dashboard bom.json
 | `--no-hub` | off | Skip HuggingFace Hub API enrichment |
 | `--no-cache` | off | Skip HuggingFace local cache scan |
 | `--no-cve` | off | Skip OSV CVE enrichment |
+| `--ai-review` | off | Send the code that uses AI to a language model, which says what personal data it sends |
+| `--ai-url`, `--ai-model` | - | Where `--ai-review` sends the code (OpenAI-compatible) and the model to use |
 | `--details` | off | Print every table instead of the one-screen report |
 | `--lang` | system | Language of the report: `pt` or `en` |
 | `--quiet / -q` | off | Suppress all terminal output |
@@ -108,6 +110,26 @@ Flaws of low severity, and anything only used to develop the project, are record
 changing the verdict. By default the report is one screen: up to five things to do first, what is in the project, and
 what could not be checked. It is in Portuguese or English, by the system's language, `language`
 in `aibom.yaml` or `--lang`. Use `--details` for every table.
+
+### What personal data goes to which AI
+
+The report opens with each AI provider and the personal data it receives. Without help, veribom
+follows data only through common Python code. What it cannot follow is shown as unknown, and the
+verdict is then never `COMPLIANT`. A language model can read the rest:
+
+```bash
+# A model on your own machine: the code does not leave it
+veribom scan . --ai-review --ai-url http://localhost:11434/v1 --ai-model llama3.3
+```
+
+With a remote address, **source code is sent to that company**: the files that use AI and the ones
+that call them, with recognised keys and passwords removed. Data files are not sent. The key goes in
+`VERIBOM_AI_KEY`. These settings are read only from the command line and the environment, never from
+the project's `aibom.yaml`.
+
+A finding counts as evidence only when the lines the model quotes exist in the code, the provider is
+seen there too, and a second question confirms it. Even so it is an opinion to check. The model can add findings, but
+never clear a file.
 
 Set `license_policy: strict` in `aibom.yaml` to make a license outside the allowlist
 `ACTION REQUIRED`.

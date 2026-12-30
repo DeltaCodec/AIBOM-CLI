@@ -1,0 +1,82 @@
+"""Signs that a file uses AI, found in its text. They say where to look, not what is sent."""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from .llm_apis import _JS_PACKAGES, LOCAL, SdkUse, _known_host
+from .personal_data import _SKIP_DIRS
+
+CODE = {".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue", ".go",
+        ".java", ".kt", ".rb", ".php", ".cs", ".swift", ".rs", ".dart", ".scala", ".ex"}
+_CONFIG = {".json", ".yaml", ".yml", ".toml"}
+_NOT_CONFIG = re.compile(r"(?:lock|package|tsconfig|composer)[^/]*\.(?:json|ya?ml|toml)$|locales?/|i18n/")
+_MAX_BYTES = 2 * 1024 * 1024
+TEST_FILE = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|e2e|specs?|__mocks__|mocks|fixtures|evals?)/"
+    r"|(?:^|/)test_[^/]*$|[._-](?:test|spec|e2e)\.\w+$")
+
+_URL = re.compile(r"https?://[^\s'\"`<>)\\]+")
+_COMMENT = re.compile(r"^\s*(?://|#|\*|/\*|<!--).*$", re.M)
+_PYTHON = (r"openai|anthropic|google\.generativeai|google\.genai|vertexai|mistralai|cohere|groq|together|"
+           r"litellm|ollama|maritalk|replicate|langchain\w*|langgraph|llama_index|crewai|smolagents|autogen\w*|"
+           r"dspy|haystack|pydantic_ai|instructor|semantic_kernel|agno|dashscope|zhipuai|fireworks|agents")
+_SIGNS = re.compile(
+    rf"(?m)^\s*(?:from|import)\s+(?:{_PYTHON})\b|^\s*from\s+google\s+import\s+genai"
+    r"|/chat/completions\b|/v1/messages\b|:(?:stream)?[gG]enerateContent\b|/api/(?:generate|chat)\b.{0,80}11434"
+    r"|\bchat\.completions\.|\bmessages\.(?:create|stream)\(\s*\{?\s*model|\.generateContent(?:Stream)?\("
+    r"|\b(?:generateText|streamText|generateObject|streamObject)\(|\bnew\s+(?:Replicate|OpenAI|Anthropic|Groq)\("
+    r"|['\"](?:gpt-\d|claude-|gemini-\d|deepseek-|mistral-(?:large|small|medium)|llama-?\d|command-r)[\w.:-]*['\"]"
+    r"|bedrock-runtime")
+_JS_AI = re.compile(
+    r"""(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"](?:%s|ai|replicate|langchain|ai/react|@ai-sdk|@langchain|llamaindex|"""
+    r"""@openai|@mastra|@anthropic-ai)(?:/[^'"]*)?['"]""" % "|".join(map(re.escape, _JS_PACKAGES)))
+
+
+def find_ai_traces(project_path: str) -> tuple[dict[str, str], list[SdkUse]]:
+    """Return {code file: text} for the files that show signs of AI use, tests aside, and
+    the providers whose address is written in the code or its configuration."""
+    root = Path(project_path).resolve()
+    files: dict[str, str] = {}
+    uses: list[SdkUse] = []
+    for path, rel in project_files(root, CODE | _CONFIG):
+        config = path.suffix in _CONFIG
+        if TEST_FILE.search(rel) or config and _NOT_CONFIG.search(rel):
+            continue
+        text = read(path)
+        code = text if config else _COMMENT.sub("", text)
+        hosts = {p: u for u in _URL.findall(code) if (p := _known_host(u)) and _is_api(u)}
+        if hosts and not config or _SIGNS.search(code) and not config or not config and _JS_AI.search(code):
+            files[rel] = text
+        uses += [SdkUse(rel, provider, url.split("?")[0][:80]) for provider, url in hosts.items()]
+        if not config and re.search(r"\bnew\s+Replicate\(|^\s*import\s+replicate\b", code, re.M):
+            uses.append(SdkUse(rel, "Replicate", "replicate"))
+    # A configuration file on its own is not use: a list of prices names many companies
+    return files, [u for u in uses if files or u.provider == LOCAL]
+
+
+def _is_api(url: str) -> bool:
+    """Whether an address of a provider is its API and not a page, as openrouter.ai/docs."""
+    host = re.sub(r"^https?://", "", url).split("/")[0].lower()
+    return host != "openrouter.ai" or "/api" in url
+
+
+def project_files(root: Path, suffixes: set[str]):
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d not in {"dist", "build", ".next", "vendor"})
+        for name in sorted(names):
+            path = Path(folder) / name
+            if path.suffix.lower() in suffixes and not name.endswith((".min.js", ".d.ts")) and not path.is_symlink():
+                try:
+                    if path.stat().st_size <= _MAX_BYTES:
+                        yield path, path.relative_to(root).as_posix()
+                except OSError:
+                    continue
+
+
+def read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""

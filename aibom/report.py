@@ -20,9 +20,10 @@ _TEXT = {
         ACTION_REQUIRED: "AGIR AGORA", NEEDS_ATTENTION: "REVISAR",
         NOT_VERIFIED: "VERIFICAÇÃO INCOMPLETA", COMPLIANT: "NADA PENDENTE NO QUE FOI VERIFICADO",
         ACT: "urgente", SOON: "em breve", REVIEW: "revisar",
+        "ai": "PARA QUE IA VÃO OS DADOS",
         "first": "O QUE FAZER PRIMEIRO", "nothing": "Nada a fazer nos pontos verificados.",
         "project": "O QUE HÁ NO PROJETO", "gaps": "O QUE NÃO DEU PARA VERIFICAR",
-        "libraries": "Bibliotecas", "services": "Serviços de IA", "models": "Modelos",
+        "libraries": "Bibliotecas", "models": "Modelos",
         "datasets": "Datasets", "personal": "Dados pessoais", "flaws": "Falhas conhecidas",
         "licenses": "Licenças", "lgpd": "LGPD", "none": "nenhum encontrado",
         "details": "Lista completa: {file}\nPara ver tudo aqui: veribom scan {path} --details",
@@ -31,14 +32,35 @@ _TEXT = {
         ACTION_REQUIRED: "ACT NOW", NEEDS_ATTENTION: "REVIEW", NOT_VERIFIED: "INCOMPLETE CHECK",
         COMPLIANT: "NOTHING PENDING IN WHAT WAS CHECKED",
         ACT: "urgent", SOON: "soon", REVIEW: "review",
+        "ai": "WHERE THE DATA GOES",
         "first": "WHAT TO DO FIRST", "nothing": "Nothing to do in the points checked.",
         "project": "WHAT IS IN THE PROJECT", "gaps": "WHAT COULD NOT BE CHECKED",
-        "libraries": "Packages", "services": "AI services", "models": "Models",
+        "libraries": "Packages", "models": "Models",
         "datasets": "Datasets", "personal": "Personal data", "flaws": "Known flaws",
         "licenses": "Licenses", "lgpd": "LGPD", "none": "none found",
         "details": "Full list: {file}\nTo see everything here: veribom scan {path} --details",
     },
 }
+
+
+_CATEGORIES = {      # id: (Portuguese, English)
+    "health": ("saúde", "health"), "biometric": ("biometria", "biometrics"), "religion": ("religião", "religion"),
+    "race_or_ethnicity": ("raça ou etnia", "race or ethnicity"),
+    "political_opinion": ("opinião política", "political opinion"), "sexual_life": ("vida sexual", "sexual life"),
+    "union_membership": ("sindicato", "union membership"), "genetic": ("genética", "genetics"),
+    "conversation": ("conversas", "conversations"), "resume_or_employment": ("currículo ou emprego", "résumé or job"),
+    "name": ("nome", "name"), "contact": ("contato", "contact details"),
+    "government_id": ("CPF ou outro documento", "government id"), "financial": ("dados financeiros", "financial data"),
+    "address_or_location": ("endereço ou localização", "address or location"),
+    "documents": ("documentos", "documents"), "photo_or_voice": ("foto ou voz", "photo or voice"),
+    "education": ("escolaridade", "education"), "online_identifier": ("identificador online", "online identifier"),
+}
+
+
+def _in_words(categories: list[str], lang: str) -> list[str]:
+    """Category names in the order above, most delicate first; other names stay as they are."""
+    known = [names[lang != "pt"] for c, names in _CATEGORIES.items() if c in categories]
+    return known + [c for c in categories if c not in _CATEGORIES]
 
 
 @dataclass
@@ -109,12 +131,15 @@ def describe(a: dict, lang: str) -> Item:
                     "corrija o projeto ou a seção lgpd do aibom.yaml" if pt else
                     "fix the project or the lgpd section of aibom.yaml")
     if kind == "personal_sent":
-        fields = ", ".join(a["fields"])
+        fields = ", ".join(_in_words(a["fields"], lang) if a.get("by") else a["fields"])
         sensitive = (" (inclui dado sensível)" if pt else " (some sensitive)") if a["sensitive"] else ""
+        if a.get("by"):
+            fields += (". Quem apontou foi um LLM" if pt else ". Pointed out by a language model")
+            fields += ("" if a["supported"] else ", sem prova no código" if pt else ", without evidence in the code")
         return Item(a["level"], (f"Confira os dados pessoais enviados a {a['provider']}" if pt else
                                  f"Check the personal data sent to {a['provider']}"), fields + sensitive,
-                    (f"veja {a['where']}; retire o que não for necessário ou declare" if pt else
-                     f"see {a['where']}; remove what is not needed, or declare it"))
+                    (f"veja {a['where'] or 'o código'}; retire o que não for necessário ou declare" if pt else
+                     f"see {a['where'] or 'the code'}; remove what is not needed, or declare it"))
     if kind == "personal_in_git":
         more = a["count"] - len(a["files"])
         files = ", ".join(a["files"]) + ((f" e mais {more}" if pt else f" and {more} more") if more else "")
@@ -129,6 +154,55 @@ def describe(a: dict, lang: str) -> Item:
                              "not a direct upgrade"), packages,
                 "vieram dentro de outra biblioteca, ou não há correção confirmada" if pt else
                 "another package brings them in, or there is no confirmed fix")
+
+
+def ai_use(bom: dict, lang: str) -> list[str]:
+    """Each company that receives data from the project and what it receives, or that this is unknown."""
+    pt = lang == "pt"
+    by_provider: dict[str, list[dict]] = {}
+    for e in bom.get("elements", []):
+        if e.get("type") == "ai_service" and not e.get("testOnly"):
+            by_provider.setdefault(e["provider"], []).append(e)
+    doubtful: dict[str, dict] = {}
+    for f in (bom.get("aiReview") or {}).get("flows", []):
+        if not f["supported"]:
+            doubtful.setdefault(f["provider"], f)
+    lines = []
+    for provider, services in sorted(by_provider.items(), key=lambda s: (
+            not any(e["personalData"] == "found" for e in s[1]), s[0])):
+        country = services[0]["providerCountry"]
+        name = provider + (f" ({_COUNTRIES_PT.get(country, country) if pt else country})" if country else "")
+        if provider == "local model":
+            lines.append("Modelo local: os dados não saem para um fornecedor" if pt else
+                         "Local model: the data does not go to a provider")
+            continue
+        if provider == "unknown provider":
+            name = "Fornecedor não identificado" if pt else "Unidentified provider"
+        fields = list(dict.fromkeys(f for e in services for f in e["personalFields"]))
+        fields = fields[:3] + _in_words([c for e in services for c in e.get("personalCategories", [])], lang)
+        if fields:
+            sensitive = any(e["sensitiveData"] for e in services)
+            lines.append(f"{name}: {', '.join(fields[:6])}"
+                         + ((" [DADO SENSÍVEL]" if pt else " [SENSITIVE]") if sensitive else ""))
+        elif provider in doubtful:
+            lines.append(f"{name}: {', '.join(_in_words(doubtful[provider]['categories'], lang))} "
+                         + ("(a confirmar: sem prova no código)" if pt else "(to confirm: no evidence in the code)"))
+        elif all(e["personalData"] == "none found" for e in services):
+            lines.append(f"{name}: " + ("nenhum dado pessoal visto nas chamadas" if pt else
+                                        "no personal data seen in the calls"))
+        else:
+            lines.append(f"{name}: " + ("NÃO SEI que dados recebe" if pt else "UNKNOWN what data it receives"))
+    for provider, f in doubtful.items():
+        if provider not in by_provider:
+            name = ("Fornecedor não identificado" if pt else "Unidentified provider") \
+                if provider == "unknown provider" else provider
+            lines.append(f"{name}: {', '.join(_in_words(f['categories'], lang))} " + ("(a confirmar)" if pt else "(to confirm)"))
+    unread = bom.get("aiNotAnalyzed", [])
+    if unread and not lines:
+        shown = ", ".join(unread[:3]) + ("..." if len(unread) > 3 else "")
+        lines.append(f"Há uso de IA, mas NÃO SEI para quem vão os dados. Veja {shown}" if pt else
+                     f"AI is used, but it is UNKNOWN where the data goes. See {shown}")
+    return lines or ["Nenhum sinal de uso de IA no código" if pt else "No sign of AI use in the code"]
 
 
 def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
@@ -156,21 +230,6 @@ def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
     if to_review:
         out.append((t["licenses"], f"{to_review} {'a revisar' if pt else 'to review'}"))
 
-    services: dict[str, set[str]] = {}
-    for e in elements:
-        if e.get("type") == "ai_service" and not e.get("testOnly") and e["provider"] != "unknown provider":
-            services.setdefault(e["provider"], set()).add(e.get("model") or "")
-    if services:
-        names = []
-        for provider, models in sorted(services.items()):
-            country = next((e["providerCountry"] for e in elements
-                            if e.get("type") == "ai_service" and e["provider"] == provider), None)
-            place = _COUNTRIES_PT.get(country, country) if pt else country
-            if provider == "local model":
-                names.append("modelo local" if pt else "local model")
-            else:
-                names.append(f"{provider}{f' ({place})' if place else ''}")
-        out.append((t["services"], ", ".join(names)))
     models = [e for e in elements if e.get("type") == "ai_model" and not e.get("isTrainingScript")]
     if models:
         out.append((t["models"], ", ".join(e["name"] for e in models[:3])
@@ -215,6 +274,12 @@ def gaps(bom: dict, lang: str) -> list[str]:
     if calls:
         out.append(f"o conteúdo de {_count(len(calls), 'chamada', 'chamadas')} a LLMs, como o que o usuário digita"
                    if pt else f"what {_count(len(calls), 'call', 'calls')} to LLMs send, such as user input")
+    if unread := bom.get("aiNotAnalyzed", []):
+        n = _count(len(unread), "arquivo que usa", "arquivos que usam") if pt else _count(
+            len(unread), "file that uses", "files that use")
+        hint = "" if bom.get("aiReview") else ("; --ai-review pede a um LLM que leia" if pt else
+                                               "; --ai-review asks a language model to read them")
+        out.append(f"o que é enviado em {n} IA{hint}" if pt else f"what is sent in {n} AI{hint}")
     unsure = sum((e.get("inspection") or {}).get("pickleSafe") in ("skipped", "unverified")
                  for e in bom.get("elements", []) if e.get("type") == "ai_model")
     if unsure:

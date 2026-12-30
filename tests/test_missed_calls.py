@@ -1,6 +1,8 @@
 """A call that was not seen must not turn into "there is no personal data"."""
+import pytest
+
 from aibom.compliance.verdict import evaluate
-from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
+from aibom.scanner.llm_apis import name_likely_providers, personal_name, scan_llm_apis
 
 LIST_AND_SEND = '''
 import json, urllib.request
@@ -75,6 +77,22 @@ def test_address_of_somebody_else_is_not_the_likely_company(tmp_path):
     code = "import requests\ndef ask(text):\n    requests.post('https://llm.example.org/v1/chat/completions', json={'messages': [text]})\n"
     call = scan(tmp_path, a=code, b="from groq import Groq\nclient = Groq()\n")[0]
     assert call.host == "llm.example.org" and call.likely is None
+
+
+def test_file_of_a_local_model_is_not_the_likely_company(tmp_path):
+    calls = scan(tmp_path, llama_cpp_client=SEND, b="from groq import Groq\nclient = Groq()\n")
+    assert [c.likely for c in calls] == [None]
+
+
+def test_call_given_to_a_thread(tmp_path):
+    code = ("import asyncio\nfrom google import genai\nclient = genai.Client()\n"
+            "async def ask(text):\n    await asyncio.to_thread(client.models.generate_content, model='gemini-2.0-flash', contents=text)\n")
+    assert [(c.provider, c.content) for c in scan(tmp_path, a=code)] == [("Google", "undetermined")]
+
+
+@pytest.mark.parametrize("name,personal", [("HealthController", False), ("health_check", False), ("brandDNA", False), ("patient_dna", True)])
+def test_names_that_only_look_personal(name, personal):
+    assert bool(personal_name(name)) == personal
 
 
 def test_address_from_settings_and_functions(tmp_path):

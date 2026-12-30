@@ -292,7 +292,8 @@ _VERBS = {
     "obter", "extrair", "formatar", "gerar", "criar", "salvar",
 }
 _WHOLE_NAMES = {"username", "fullname", "firstname", "lastname", "surname", "sobrenome", "apelido"}
-_NOT_DATA_ENDINGS = {"bot", "prompt", "prompts", "template", "templates", "schema", "instructions", "tool",
+_NOT_DATA_ENDINGS = {
+    "controller", "service", "module", "provider", "router", "middleware", "repository", "endpoint", "check", "checks","bot", "prompt", "prompts", "template", "templates", "schema", "instructions", "tool",
                      "tools", "agent", "parser", "model", "config", "url", "path", "file", "type",
                      "pct", "percent", "rate", "base", "limit", "count", "total", "qtd",
                      # groups and statistics, not one person
@@ -1066,6 +1067,12 @@ class _Module:
             bound.update({kw.arg: kw.value for kw in call.keywords if kw.arg})
             return wrapper.client, [v for p, v in bound.items() if p in wrapper.sent]
 
+        # asyncio.to_thread(client.models.generate_content, model=..., contents=...)
+        for i, given in enumerate(call.args[:3]):
+            if isinstance(given, ast.Attribute) and given.attr in _SEND_METHODS and (client := self._client(given.value, scope)):
+                rest = [a for a in call.args[i + 1:]] + [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
+                return _Client(client.provider, client.region, model or client.model, client.host), rest or [given]
+
         kept = _session_key(call.func)
         if isinstance(call.func, ast.Name) or kept in self.class_attrs:       # qa({"question": q})
             values, owner = scope.lookup(call.func.id) if not kept else (self.class_attrs[kept], scope)
@@ -1572,7 +1579,8 @@ def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
         return None
     if re.search(r"^[A-Z]+_(?:[A-Z]+_)?(?:USERNAME|USER|LOGIN|ACCOUNT)$", name):
         return None              # JIRA_USERNAME is a setting
-    if not is_key and (words in (["health"], ["username"]) or set(words) & {"repo", "repository", "branch", "commit"}):
+    if not is_key and (words in (["health"], ["username"]) or set(words) & {"repo", "repository", "branch", "commit"}
+                       or "dna" in words and len(words) > 1 and not set(words) & {"sample", "patient", "person", "user", "human"}):
         return None              # the health of a server, the full name of a repository
     if words[-1] == "name" and set(words) & _CODE_THINGS:
         return None              # func_name
@@ -1690,7 +1698,8 @@ def name_likely_providers(calls: list[LLMCall], sdk_uses: list[SdkUse]) -> None:
     if len(known) == 1:
         likely = known.pop()
         for c in calls:
-            if c.provider == UNKNOWN and not c.host:
+            # A file called llamaCppService talks to a model on the machine, not to the company
+            if c.provider == UNKNOWN and not c.host and not re.search(r"(?i)llama[._-]?cpp|ollama|lm[._-]?studio|vllm|local", c.file):
                 c.likely = likely
 
 

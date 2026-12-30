@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AI services as supply chain components: provider, country, model, who trained it, pinned version and personal data, in the terminal, BOM, SPDX export and dashboard, including providers used from JavaScript and TypeScript
 - LGPD declaration: `lgpd:` section in `aibom.yaml`, `veribom lgpd init` to draft it, and rules that compare it with the scan (BOM section `lgpd`, dashboard and verdict)
 - `aibom.yaml` is also read from the scanned project when there is none in the current directory; if it cannot be read, the verdict is at least `NOT VERIFIED`
 - `NOT VERIFIED` verdict for scans where a check could not run

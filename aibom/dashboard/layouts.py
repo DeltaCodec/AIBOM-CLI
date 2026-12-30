@@ -163,6 +163,26 @@ def _section_models(bom: dict) -> html.Div:
     ]
     if len(models) >= 2:
         children.append(_pad(chart_box(params_bar(bom), height=220)))
+    services = [e for e in elements if e.get("type") == "ai_service"]
+    if services:
+        pinned = {True: "pinned", False: "unpinned", None: "unknown"}
+        rows = [tr([
+            td(s["provider"]),
+            td(s["providerCountry"] or "—", muted=True),
+            td(s["model"] or "not determined", mono=True),
+            td(pinned[s["versionPinned"]], muted=True),
+            td({"found": "yes, sensitive" if s["sensitiveData"] else "yes",
+                "undetermined": "not determined"}.get(s["personalData"], s["personalData"])),
+            td(s["detectedIn"][0] + (f" +{len(s['detectedIn']) - 1}" if len(s["detectedIn"]) > 1 else ""),
+               mono=True),
+        ], idx=i) for i, s in enumerate(services)]
+        children += [
+            html.Div("AI SERVICES", style={
+                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
+                "letterSpacing": "0.12em", "padding": "6px 24px 4px",
+            }),
+            _pad(bi_table(th("Provider", "Based in", "Model", "Version", "Personal data", "Seen in"), rows)),
+        ]
     if script_table:
         children += [
             html.Div("TRAINING SCRIPTS", style={

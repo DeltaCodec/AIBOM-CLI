@@ -20,8 +20,9 @@ UI_INPUTS = {
 # Parts of a web request that the sender fills in
 HTTP_PARTS = {"json", "form", "data", "body", "values", "args", "files", "POST", "GET", "FILES", "query_params", "stream"}
 # Calls that receive functions to run when a person does something
+GRADIO_EVENTS = {"ChatInterface", "Interface", "click", "submit"}
 REGISTERS_HANDLER = {
-    "ChatInterface", "Interface", "click", "submit", "MessageHandler", "CommandHandler", "add_handler",
+    "MessageHandler", "CommandHandler", "add_handler",
     "add_message_handler", "register_message_handler", "register_next_step_handler", "add_url_rule", "add_api_route",
     "add_event_handler",
 }
@@ -31,6 +32,9 @@ _CALLS = {
     "voice": {"audio_input", "recognize_google", "recognize_whisper", "recognize_sphinx", "receive_bytes"},
     "message": {"AskUserMessage", "AskFileMessage", "wait_for_message"},
 }
+# What someone says, unless it is said in a video: YouTubeTranscriptApi.get_transcript()
+_TRANSCRIBES = re.compile(r"(?i)^(?:get_)?(?:live_)?transcri(?:be|pt)(?:_?(?:audio|speech|voice|file|audio_file))?$")
+TERMINAL = re.compile(r"(?:^input|console\.input|Prompt\.ask|(?:click|typer|session)\.prompt)$")
 _VOICE_RECORDING = re.compile(r"(?:^|\.)(?:sounddevice|sd)\.rec$|(?:^|\.)(?:recognizer|\w*recogni[sz]er|r)\.listen$")
 _ROUTES = {"post", "get", "put", "patch", "route", "api_route", "websocket", "api_view"}
 _CHAT_EVENTS = {
@@ -41,23 +45,26 @@ _CHAT_FUNCTIONS = {"on_message", "on_message_edit", "on_mention", "on_chat_messa
 _CHAT_PARAMS = {"message", "msg", "update", "event", "payload", "body", "interaction", "text_data"}
 # Parameters that the framework fills in, not the person
 _NOT_CONTENT = re.compile(
-    r"^(?:db|session|request|req|response|res|background_tasks?|settings|ctx|context|bot|client|say|ack|respond|logger|"
+    r"^(?:db|session|response|res|background_tasks?|settings|ctx|context|bot|client|say|ack|respond|logger|"
     r"token|api_key|user|current_user|limit|offset|page|skip|model|temperature|config|state|self|cls|pk|slug|"
     r"websocket|ws|service|repo|cache|redis)$|(?:^|_)id$|_ids?$|_service$|_repo$|_client$")
 _NOT_CONTENT_TYPE = re.compile(
-    r"(?:Session|Request|Response|BackgroundTasks|Service|Client|Settings|WebSocket|Repository|Database|Engine)\b"
+    r"(?:Session|BackgroundTasks|Service|Client|Settings|WebSocket|Repository|Database|Engine)\b"
+    r"|^(?:\w+\.)?(?:Request|HttpRequest|Response)$"
     r"|^(?:int|float|bool|UUID|datetime|date)$")
 
 
 def call_origin(name: str, method: str, has_ui: bool, chain: str) -> Optional[str]:
     """Kind of content that a call receives from a person, or None."""
-    if name == "input" or name.endswith(("Prompt.ask", "click.prompt", "typer.prompt")):
-        return "typed"
     if name == "sys.stdin.read" or name == "sys.stdin.readline":
         return "typed"
     for kind, methods in _CALLS.items():
         if method in methods:
             return kind
+    if method == "recv" and re.search(r"(?i)(?:^|\.)w(?:eb)?s(?:ocket)?\.recv$", chain):
+        return "message"
+    if _TRANSCRIBES.search(method) and not re.search(r"(?i)youtube|ytt|video", chain):
+        return "voice"
     if _VOICE_RECORDING.search(name):
         return "voice"
     # request.form.get("x"), await request.json()
@@ -84,6 +91,8 @@ def handler_param(function: ast.AST, param: str, chat_library: bool, registered:
         return "message"
     if not (routed or registered or chat and chat_library):
         return None
+    if param in {"request", "req"} and not kind:
+        return None                  # the whole request: what matters is the part that is read
     if _NOT_CONTENT.search(param) or _NOT_CONTENT_TYPE.search(kind.strip("'\"")):
         return None
     defaults = dict(zip([p.arg for p in [*a.posonlyargs, *a.args]][::-1], a.defaults[::-1]))
@@ -92,17 +101,6 @@ def handler_param(function: ast.AST, param: str, chat_library: bool, registered:
     if re.match(r"(?:\w+\.)?(?:Depends|Security|Header|Cookie)\(", default) or "Depends(" in kind:
         return None
     return "file" if "UploadFile" in kind or "File(" in default else "typed"
-
-
-_NAMES = re.compile(
-    r"(?i)^(?:user_?(?:input|message|query|prompt|text|question|request|msg)|question|chat_?history|conversation"
-    r"(?:_?(?:history|text))?|message_?(?:text|body)|incoming_?(?:message|text)|transcript(?:ion)?|human_input|"
-    r"customer_?(?:message|query)|last_user_message|uploaded_files?|pdf_docs)$")
-
-
-def named_origin(name: str) -> bool:
-    """Whether a name says that people wrote the content: weaker than following it to its origin."""
-    return bool(_NAMES.search(name))
 
 
 def _decorator(node: ast.AST) -> str:

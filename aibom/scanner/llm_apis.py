@@ -19,12 +19,13 @@ from urllib.parse import urlparse
 
 from .origins import (
     CHAT_LIBRARIES,
+    GRADIO_EVENTS,
     HTTP_PARTS,
     REGISTERS_HANDLER,
+    TERMINAL,
     UI_INPUTS,
     call_origin,
     handler_param,
-    named_origin,
 )
 from .personal_data import _SKIP_DIRS, DataFileReport, classify_column
 from .textfile import read_text
@@ -178,6 +179,7 @@ _AGENT_MODELS = {
     "LiteLLMModel": UNKNOWN, "LiteLLM": UNKNOWN, "HfApiModel": "Hugging Face", "InferenceClientModel": "Hugging Face",
     "TransformersModel": LOCAL, "OpenAI": "OpenAI", "Anthropic": "Anthropic", "LLM": UNKNOWN,
 }
+_BY_NAME = ""        # a model known only by the name of its variable
 _FRAMEWORKS = {"langchain", "langchain_core", "langchain_community", "langgraph", "llama_index", "agno", "crewai",
                "smolagents", "pydantic_ai", "langchain_openai", "langchain_groq", "langchain_google_genai"}
 _MODEL_LIKE = re.compile(r"(?i)(?:llm|chat_?model|chain|agent|runnable|assistant|query_engine|chat_engine)$")
@@ -189,6 +191,10 @@ _COMMON_METHODS = {
     "write", "open", "close", "start", "stop", "load", "save", "process", "handle", "invoke", "ainvoke", "stream",
     "append", "extend", "format", "join", "split", "query", "search", "find", "filter", "list", "items", "keys",
     "values", "build", "parse", "init", "setup", "reset", "main", "connect", "commit", "fetch", "render", "reply",
+}
+_NOT_TELLING = {
+    "get", "set", "run", "add", "create", "update", "delete", "send", "execute", "read", "write", "open", "close",
+    "start", "stop", "save", "load", "main", "process", "data", "name", "text", "model", "config", "client", "id",
 }
 _HTTP_METHODS = {"post", "request", "stream", "urlopen", "Request"}
 _PACKAGES = re.compile(
@@ -396,11 +402,13 @@ def scan_llm_apis(
     by_path = {m.path: m for m in modules}
     for module in modules:
         module.functions, module.methods, module.modules = functions, methods, by_path
+    uses_framework = any(v.split(".")[0] in _FRAMEWORKS for m in modules for v in m.imports.values())
     state: dict[str, Origin] = {}
     for module in modules:
         state = module.find_state_origins() | state
     for module in modules:
         module.state_origins = state
+        module.frameworks = uses_framework
 
     wrappers: dict[tuple[str, str], _Wrapper] = {}
     for _ in range(_MAX_ROUNDS):
@@ -424,19 +432,78 @@ def scan_llm_apis(
         shown = ", ".join(unseen[:3]) + (", ..." if len(unseen) > 3 else "")
         issues.append(f"{len(unseen)} Python file(s) import an LLM client, but no call to it was "
                       f"recognised ({shown})")
+    _connect(calls, modules)
     _name_unknown_providers(calls, modules)
     return sorted(calls, key=lambda c: (c.file, c.line))
+
+
+def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
+    """Give calls that could not be followed the origins found in the functions that lead to them.
+
+    It shows that the two are connected, not that the content is sent: hence proven=False.
+    """
+    # Function names defined once or twice in the project are enough to say who calls whom
+    owners: dict[str, list[tuple[str, str]]] = {}
+    for m in modules:
+        for scope, _ in m.scopes:
+            if scope.key:
+                owners.setdefault(scope.key.rpartition(".")[2], []).append((m.path, scope.key))
+    callers: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    origins: dict[tuple[str, str], dict[str, Origin]] = {}
+    lines: dict[str, list[tuple[int, int, tuple[str, str]]]] = {}
+    for m in modules:
+        for scope, found in m.scopes:
+            here = (m.path, scope.key)
+            if scope.key:
+                lines.setdefault(m.path, []).append((scope.node.lineno, scope.node.end_lineno or 0, here))
+            for call in found:
+                used = [_last_name(call.func)]
+                if used[0] in {"delay", "apply_async", "remote"} and isinstance(call.func, ast.Attribute):
+                    used = [_last_name(call.func.value)]
+                # Thread(target=answer), add_task(answer, text)
+                used += [_last_name(v) for v in (*call.args, *(k.value for k in call.keywords))
+                         if isinstance(v, (ast.Name, ast.Attribute))]
+                for name in used:
+                    targets = owners.get(name, [])
+                    if len(targets) <= 12 and name not in _NOT_TELLING:
+                        for target in targets:
+                            callers.setdefault(target, set()).add(here)
+            flow = _Flow()
+            for param in scope.params:
+                kind = handler_param(scope.node, param, m.chat_library, m._handles_people(scope))
+                if kind:
+                    m._origin(flow, scope.node, kind, proven=False)
+            for call in found:
+                kind = m._received(call)
+                if kind:
+                    m._origin(flow, call, kind, proven=False)
+            if flow.origins:
+                origins[here] = flow.origins
+    for c in calls:
+        if c.content != "undetermined":
+            continue
+        inside = [(end - start, key) for start, end, key in lines.get(c.file, []) if start <= c.line <= end]
+        start = min(inside)[1] if inside else (c.file, "")
+        seen, queue = {start}, [start]
+        while queue and len(seen) < 400:
+            key = queue.pop(0)
+            if key in origins:
+                c.origins, c.content = list(origins[key].values()), "user_content"
+                break
+            for caller in sorted(callers.get(key, ())):
+                if caller not in seen:
+                    seen.add(caller)
+                    queue.append(caller)
 
 
 def _name_unknown_providers(calls: list[LLMCall], modules: list[_Module]) -> None:
     """A model received as an argument is from the only provider of the project, when there is one."""
     known = {c.provider for c in calls} | {u.provider for m in modules for u in m.sdk_providers()}
-    known -= {UNKNOWN}
-    if len(known) == 1:
-        provider = known.pop()
-        for c in calls:
-            if c.provider == UNKNOWN:
-                c.provider, c.country = provider, _COUNTRY.get(provider)
+    known -= {UNKNOWN, _BY_NAME}
+    provider = known.pop() if len(known) == 1 else UNKNOWN
+    for c in calls:
+        if c.provider == _BY_NAME:
+            c.provider, c.country = provider, _COUNTRY.get(provider)
 
 
 def _source_files(root: Path) -> Iterator[Path]:
@@ -540,11 +607,23 @@ class _Module:
         self.methods: dict[str, list[tuple[str, str]]] = {}       # method name → its definitions
         self.state_origins: dict[str, Origin] = {}
         self.top: Optional[_Scope] = None
-        self.handlers: set[str] = set()       # functions given to a chat or web framework
+        self.registered: list[tuple[str, str]] = []       # (what receives it, function)
+        self.looped: set[int] = set()         # calls inside "while": a conversation in the terminal
+        self.frameworks = False               # whether the project uses an agent framework
         self.top = _Scope(tree, None)
         self._collect(tree, self.top)
         roots = {v.lstrip(".").split(".")[0] for v in self.imports.values()}
         self.chat_library = bool(roots & CHAT_LIBRARIES)
+        # Functions given to a chat or web framework. "submit" is also how threads are started
+        self.handlers = {function for by, function in self.registered if (
+            "gradio" in roots if by in GRADIO_EVENTS else by in REGISTERS_HANDLER or self.chat_library)}
+        for loop in (n for n in ast.walk(tree) if isinstance(n, ast.While)):
+            inside = list(ast.walk(loop))
+            if any(isinstance(n, ast.Return) and n.value for n in inside):
+                continue              # asks again until the answer is valid: a date, a name of file
+            numbers = {id(c) for n in inside if isinstance(n, ast.Call) and getattr(n.func, "id", "") in {"int", "float"}
+                       for c in ast.walk(n) if c is not n}
+            self.looped |= {id(n) for n in inside if isinstance(n, ast.Call)} - numbers
         self.has_ui = any(isinstance(c.func, ast.Attribute) and c.func.attr in UI_INPUTS
                           for _, calls in self.scopes for c in calls)
 
@@ -585,13 +664,13 @@ class _Module:
                 calls.append(child)
                 f = child.func
                 registered = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-                if registered in REGISTERS_HANDLER or isinstance(f, ast.Call):
+                if registered in REGISTERS_HANDLER | GRADIO_EVENTS or isinstance(f, ast.Call):
                     for value in (*child.args, *(k.value for k in child.keywords)):
                         for item in value.elts if isinstance(value, ast.List) else [value]:
                             if isinstance(item, ast.Name):
-                                self.handlers.add(item.id)
+                                self.registered.append((registered, item.id))
                             elif isinstance(item, ast.Attribute) and _is_self(item):
-                                self.handlers.add(item.attr)
+                                self.registered.append((registered, item.attr))
                 # messages.append({...}) adds to what "messages" holds
                 if (isinstance(f, ast.Attribute) and f.attr in {"append", "extend", "insert"}
                         and child.args):
@@ -742,26 +821,33 @@ class _Module:
             if function:
                 module, inner = function
                 found = (module._client(v, inner, seen) for v in inner.returns)
-                return next((c for c in found if c), None)
+                return _outside(found)
             return self._client(node.func, scope, seen)
         if isinstance(node, ast.Attribute):
             if _is_self(node):
                 found = (self._client(v, s, seen) for v, s in self.class_attrs.get(node.attr, []))
-                return next((c for c in found if c), None)
+                return _outside(found)
             return self._client(node.value, scope, seen)
         if isinstance(node, ast.Name):
             values, owner = scope.lookup(node.id)
             if owner is None and (other := self._imported(node.id)):
                 module, name = other
                 found = (module._client(v, module.top, seen) for v in module.top.values.get(name, []))
-                return next((c for c in found if c), None)
+                return _outside(found)
             found = (self._client(v, owner, seen) for v in values)
-            return next((c for c in found if c), None)
+            return _outside(found)
+        if isinstance(node, ast.Subscript):              # models["gpt-4"]()
+            return self._client(node.value, scope, seen)
+        if isinstance(node, ast.Lambda):
+            return self._client(node.body, scope, seen)
+        if isinstance(node, ast.Dict):
+            found = (self._client(v, scope, seen) for v in node.values)
+            return _outside(found)
         if isinstance(node, ast.BinOp):
             return self._client(node.right, scope, seen) or self._client(node.left, scope, seen)
         if isinstance(node, (ast.Await, ast.IfExp, ast.BoolOp)):
             found = (self._client(c, scope, seen) for c in ast.iter_child_nodes(node))
-            return next((c for c in found if c), None)
+            return _outside(found)
         return None
 
     # ── places where data leaves ──────────────────────────────────────────────
@@ -804,7 +890,9 @@ class _Module:
                 body = [a for a in call.args if not self._text(a, scope)]
                 body += [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
                 return _Client(provider), body
-        if method not in _SEND_METHODS:
+        by_name = self.frameworks and method in _CHAIN_METHODS | {"acall", "arun", "kickoff"} and _MODEL_LIKE.search(
+            _last_name(call.func.value))
+        if method not in _SEND_METHODS and not by_name:
             return None
         parent = call.func.value.attr if isinstance(call.func.value, ast.Attribute) else ""
         if method == "create" and parent not in _CREATE_PARENTS:
@@ -827,8 +915,8 @@ class _Module:
                         imported or "twilio" not in roots)):
                     return None      # Twilio also sends SMS with client.messages.create()
                 return _Client(provider if imported else UNKNOWN, None, model), content
-        if method in _CHAIN_METHODS and roots & _FRAMEWORKS and _MODEL_LIKE.search(_last_name(call.func.value)):
-            return _Client(UNKNOWN, None, model), content + self._chain_content(call.func.value, scope)
+        if by_name:
+            return _Client(_BY_NAME, None, model), content + self._chain_content(call.func.value, scope)
         return None
 
     def _resolve(self, call: ast.Call, scope: _Scope, table: dict):
@@ -841,6 +929,12 @@ class _Module:
             return self._entry(self.imports.get(func.id, ""), func.id, "", table)
         if not isinstance(func, ast.Attribute):
             return None
+        if func.attr in {"delay", "apply_async", "remote", "send_task"}:      # run by a worker
+            func = func.value
+            if isinstance(func, ast.Name):
+                return self._entry(self.imports.get(func.id, ""), func.id, "", table)
+            if not isinstance(func, ast.Attribute):
+                return None
         if _is_self(func):
             return table.get((self.path, f"{scope.class_name}.{func.attr}"))
         if isinstance(func.value, ast.Name) and func.value.id in self.imports:
@@ -849,7 +943,7 @@ class _Module:
                 return found
         owner = self._instance_of(func.value, scope)
         found = self._entry(*owner, "." + func.attr, table) if owner else None
-        if found or func.attr in _COMMON_METHODS or func.attr.startswith("__"):
+        if found or owner and owner[1] in self.classes or func.attr in _COMMON_METHODS or func.attr.startswith("__"):
             return found
         # self.llm.chat_json(): whatever gave the object, few classes have such a method
         if isinstance(func.value, ast.Name) and func.value.id in self.imports and not self._imported(func.value.id):
@@ -885,6 +979,14 @@ class _Module:
         if len(values) == 1:
             return self._instance_of(*values[0], depth + 1)
         return None
+
+    def _received(self, call: ast.Call) -> Optional[str]:
+        """Kind of content that a call receives from a person."""
+        name = self._dotted(call.func) or _full_chain(call.func)
+        if TERMINAL.search(name):
+            # Once, it is an option of the program; again and again, a conversation
+            return "typed" if id(call) in self.looped else None
+        return call_origin(name, _last_name(call.func), self.has_ui, _full_chain(call.func))
 
     def _handles_people(self, scope: _Scope) -> bool:
         """Whether a function is run by a web or chat framework with what a person sent."""
@@ -1008,6 +1110,9 @@ class _Module:
                 return
             if self._add(flow, node, node.id):
                 return
+            if node.id in {"websocket", "ws"}:           # async for message in websocket
+                self._origin(flow, node, "message")
+                return
             values, owner = scope.lookup(node.id)
             if owner is None:
                 if re.fullmatch(r"(?:flask|quart|bottle)\.request", self.imports.get(node.id, "")):
@@ -1030,7 +1135,7 @@ class _Module:
         if isinstance(node, ast.Attribute):
             if self._add(flow, node, node.attr):
                 return
-            chain = _attribute_chain(node).split(".")
+            chain = _full_chain(node).split(".")
             if node.attr in HTTP_PARTS and chain[-2:-1] and chain[-2] in {"request", "req"}:
                 self._origin(flow, node, "file" if "file" in node.attr.lower() else "typed")
                 return
@@ -1095,7 +1200,7 @@ class _Module:
     def _trace_call(self, node: ast.Call, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
         name = self._dotted(node.func) or getattr(node.func, "attr", "")
         method = name.rpartition(".")[2]
-        kind = call_origin(name, method, self.has_ui, _attribute_chain(node.func))
+        kind = self._received(node)
         if kind:
             self._origin(flow, node, kind)
             return
@@ -1226,6 +1331,20 @@ def _attribute_chain(node: ast.AST) -> str:
         parts.append(node.attr)
         node = node.value
     return "." + ".".join(reversed(parts))
+
+
+def _outside(clients: Iterator[Optional[_Client]]) -> Optional[_Client]:
+    """Of the clients a value may be, one that sends data out, if any: a local model must not hide it."""
+    known = [c for c in clients if c]
+    return next((c for c in known if c.provider != LOCAL), known[0] if known else None)
+
+
+def _full_chain(node: ast.AST) -> str:
+    """The same with the first name: "request.form.get"."""
+    root = node
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    return getattr(root, "id", "") + _attribute_chain(node) if isinstance(node, ast.Attribute) else getattr(node, "id", "")
 
 
 def country_of(provider: str) -> Optional[str]:

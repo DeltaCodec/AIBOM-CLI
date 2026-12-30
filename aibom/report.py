@@ -125,6 +125,9 @@ def describe(a: dict, lang: str) -> Item:
         if not a["direct"]:
             how += ("\nVeio dentro de outra biblioteca: se não aceitar, atualize a que a trouxe" if pt else
                     "\nAnother package brings it in: if it does not accept this, upgrade that one")
+        if a.get("left"):
+            how += (f"\nEssa versão ainda tem {_count(a['left'], 'falha grave', 'falhas graves')} sem correção" if pt else
+                    f"\nThat version still has {_count(a['left'], 'serious flaw', 'serious flaws')} without a fix")
         if a["bigJump"]:
             how += ("\nSalto grande de versão: teste antes, o código pode precisar mudar" if pt else
                     "\nA big version jump: test it first, the code may need changes")

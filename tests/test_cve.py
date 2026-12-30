@@ -27,6 +27,7 @@ def isolated_cache(tmp_path, monkeypatch):
     monkeypatch.setattr("aibom.cache._ROOT", tmp_path)
     monkeypatch.setattr(cve, "osv_cache", DiskCache("osv", 60))
     monkeypatch.setattr(cve, "vuln_cache", DiskCache("vulns", 60))
+    monkeypatch.setattr(cve, "_RETRY_WAIT", 0)
 
 
 def response(payload):
@@ -58,6 +59,42 @@ def test_missing_detail_does_not_claim_no_fix(monkeypatch):
     dep = Dependency("demo", "1.0", vulnerabilities=[{"id": "GHSA-1"}])
     suggestion = cve.enrich_cves([dep])["demo"][0].suggestion
     assert "unknown" in suggestion and "No fix" not in suggestion
+
+
+def test_a_busy_server_is_asked_again(monkeypatch):
+    monkeypatch.setattr(cve, "_RETRY_WAIT", 0)
+    answers = iter([cve.requests.ConnectionError(), cve.requests.Timeout(), response(DETAIL)])
+
+    def get(*a, **k):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(cve, "known_exploited", lambda: set())
+    monkeypatch.setattr(cve.requests, "get", get)
+    dep = Dependency("demo", "1.9", vulnerabilities=[{"id": "GHSA-1"}])
+    found = cve.enrich_cves([dep])
+    assert found["demo"][0].severity == "HIGH" and cve.without_details(found) == 0
+
+
+def test_flaws_without_details_are_counted(monkeypatch):
+    monkeypatch.setattr(cve, "_RETRY_WAIT", 0)
+    monkeypatch.setattr(cve.requests, "get", MagicMock(side_effect=cve.requests.ConnectionError))
+    assert cve.without_details(cve.enrich_cves([Dependency("demo", "1.0", vulnerabilities=[{"id": "GHSA-1"}])])) == 1
+
+
+def test_advised_version_is_itself_clean(monkeypatch):
+    """1.10 fixes the first flaw and has another, fixed in 2.0."""
+    other = {"id": "GHSA-9", "database_specific": {"severity": "HIGH"}, "affected": [
+        {"package": {"name": "demo", "ecosystem": "PyPI"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.10"}, {"fixed": "2.0"}]}]}]}
+    monkeypatch.setattr(cve, "_osv_query", lambda q: [["GHSA-9"] if q[0]["version"] == "1.10" else []])
+    monkeypatch.setattr(cve.requests, "get", lambda *a, **k: response(other))
+    assert cve.clean_version("demo", "PyPI", "1.10") == ("2.0", 0)
+    from aibom.compliance.priorities import check_upgrades
+    action = {"kind": "upgrade", "package": "demo", "npm": False, "to": "1.10", "versions": ["1.9"], "files": ["requirements.txt"],
+              "command": "demo>=1.10", "bigJump": False}
+    check_upgrades([action])
+    assert (action["to"], action["command"], action["bigJump"], action["left"]) == ("2.0", "demo>=2.0", True, 0)
 
 
 def test_result_pages_are_followed(monkeypatch):

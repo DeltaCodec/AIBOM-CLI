@@ -48,6 +48,33 @@ class CVEDetail:
     exploited: bool = False      # in CISA's list of flaws used in real attacks
 
 
+_TRIES = 4
+_FETCH_FAILED = "Fix status unknown — details could not be fetched"
+
+
+def _osv_entry(vuln_id: str) -> dict:
+    """One advisory. A busy server or network is tried again: a flaw without details loses its urgency."""
+    for attempt in range(_TRIES):
+        try:
+            resp = requests.get(_OSV_URL.format(quote(vuln_id, safe="")), timeout=20)
+            resp.raise_for_status()
+            return resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if attempt == _TRIES - 1 or status in (400, 404):
+                raise
+            time.sleep(_RETRY_WAIT * 2 ** attempt)
+    raise AssertionError("unreachable")
+
+
+_RETRY_WAIT = 0.7
+
+
+def without_details(found: dict[str, list[CVEDetail]]) -> int:
+    """How many flaws are known only by their id."""
+    return sum(d.suggestion == _FETCH_FAILED for details in found.values() for d in details)
+
+
 def scan_cves_direct(deps: list, batch_size: int = 500) -> None:
     """Query OSV batch API and populate dep.vulnerabilities in-place.
 
@@ -276,6 +303,22 @@ def _merge_aliases(found: list[CVEDetail]) -> list[CVEDetail]:
     return merged
 
 
+def clean_version(package: str, ecosystem: str, version: str) -> tuple[str, int]:
+    """(the first version from *version* on without serious flaws, serious flaws left).
+
+    The version that fixes today's flaws can have others, that came with it or were found since.
+    """
+    for _ in range(6):
+        ids = _osv_query([{"package": {"name": package, "ecosystem": ecosystem}, "version": version}])[0] or []
+        found = _merge_aliases([_fetch_osv({"id": i}, version, package) for i in ids])
+        serious = [d for d in found if d.severity in ("HIGH", "CRITICAL")]
+        fixes = [d.suggestion.removeprefix("Upgrade to ") for d in serious if d.suggestion.startswith("Upgrade to ")]
+        if not fixes:
+            return version, len(serious)
+        version = max(fixes, key=lambda v: _version_key(v) or ())
+    return version, len(serious)
+
+
 def has_no_fix(suggestion: str) -> bool:
     return suggestion.startswith(("No fix", "No confirmed fix"))
 
@@ -317,9 +360,7 @@ def _fetch_ghsa_severity(ghsa_id: str) -> tuple[str, Optional[float], Optional[s
     if cached is not None:
         return tuple(cached)  # type: ignore[return-value]
     try:
-        resp = requests.get(_OSV_URL.format(quote(ghsa_id, safe="")), timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
+        data = _osv_entry(ghsa_id)
 
         cvss_vector = None
         for sev in data.get("severity", []):
@@ -392,9 +433,7 @@ def _fetch_osv(v: dict, installed: str, package: str) -> CVEDetail:
         return CVEDetail(**cached)
 
     try:
-        resp = requests.get(_OSV_URL.format(quote(vid, safe="")), timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
+        data = _osv_entry(vid)
 
         fix_versions = _osv_event_versions(data, package, "fixed")
         last_affected = _osv_event_versions(data, package, "last_affected")
@@ -474,7 +513,7 @@ def _fallback(v: dict, installed: str) -> CVEDetail:
         fix_versions=fix_versions,
         suggestion=(
             _make_suggestion(installed, fix_versions) if fix_versions
-            else "Fix status unknown — details could not be fetched"
+            else _FETCH_FAILED
         ),
         published=None,
         modified=None,

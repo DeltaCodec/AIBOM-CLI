@@ -24,6 +24,7 @@ from aibom.banner import print_banner
 from aibom.compliance import (
     FAIL_ON,
     check_licenses,
+    check_upgrades,
     enrich_cves,
     evaluate,
     first_actions,
@@ -31,6 +32,7 @@ from aibom.compliance import (
     known_exploited,
     scan_cves_direct,
     summarize_vulnerabilities,
+    without_details,
 )
 from aibom.compliance.cve import has_no_fix
 from aibom.compliance.lgpd import apply_declaration, draft_section
@@ -559,6 +561,9 @@ def scan(
         if any(d.vulnerabilities for d in deps):
             progress.update(t, description="Enriching CVE details from OSV...")
             cves_by_package = enrich_cves(deps)
+            if missing := without_details(cves_by_package):
+                scan_issues.append(f"The details of {missing} known flaw(s) could not be fetched, so their severity is unknown. "
+                                   "Scan again later")
             if known_exploited() is None:
                 scan_issues.append("The list of flaws used in real attacks (CISA KEV) could not be read")
             audit.record("cves_enriched", count=sum(len(v) for v in cves_by_package.values()))
@@ -603,6 +608,8 @@ def scan(
         add_ai_services(bom, sdk_uses)
         bom["summary"]["licensePolicy"] = license_policy
         bom["firstActions"] = first_actions(bom)
+        if not no_cve:
+            check_upgrades(bom["firstActions"])
 
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)

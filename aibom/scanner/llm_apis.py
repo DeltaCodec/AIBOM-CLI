@@ -51,7 +51,7 @@ _COUNTRY = {
     "Zhipu AI": "CN", "SiliconFlow": "CN", "ByteDance (Doubao)": "CN", "ElevenLabs": "US",
     "Deepgram": "US", "AssemblyAI": "US", "Cerebras": "US", "NVIDIA": "US",
     "iFlytek (Spark)": "CN", "MiniMax": "CN", "Baidu (Qianfan)": "CN", "Tencent (Hunyuan)": "CN",
-    "Dify": "US", "302.AI": "CN", "Stability AI": "US", "Voyage AI": "US", "fal": "US",
+    "Dify": "US", "302.AI": "CN", "Cloudflare (Workers AI)": "US", "Stability AI": "US", "Voyage AI": "US", "fal": "US",
 }
 LOCAL = "local model"
 UNKNOWN = "unknown provider"
@@ -1433,6 +1433,8 @@ def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
         return None              # JIRA_USERNAME is a setting
     if not is_key and (words in (["health"], ["username"]) or set(words) & {"repo", "repository", "branch", "commit"}):
         return None              # the health of a server, the full name of a repository
+    if "age" in words and set(words) & {"max", "min", "ms", "days", "hours", "seconds", "minutes", "cache", "message"}:
+        return None              # maxAgeMs: how old a file is
     category = classify_column(name)
     if category is None:
         return None

@@ -33,6 +33,7 @@ from .vendor_resolver import resolve_model_id
 
 SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue")
 _MAX_FILES = 500
+_MAX_CHARS = 400_000
 _MAX_DEPTH = 120
 _ROUNDS = 5
 
@@ -70,7 +71,8 @@ _CHAT_EVENT = re.compile(
     r"photo|document|data|speech|result)$")
 _CHAT_METHODS = {"on", "once", "onText", "command", "hears", "message", "event", "addEventListener", "onMessage",
                  "onCall", "onmessage", "handle", "addHandler", "action", "listen", "app_mention"}
-_CHAT_CALLS = {"simpleParser", "getString", "downloadMedia", "downloadMediaMessage", "getSelection", "getUserMedia"}
+_CHAT_LIBRARY = re.compile(r"(?i)discord|telegr|whatsapp|baileys|slack|grammy|wechaty|line|bot|twitch|matrix|messenger|carbon")
+_CHAT_CALLS = {"simpleParser", "downloadMedia", "downloadMediaMessage", "getSelection", "getUserMedia"}
 _PAGE = {"innerText", "textContent", "innerHTML", "outerHTML"}
 _UPLOADS = re.compile(r"(?i)^(?:pdf-?parse|pdfParse|extractText\w*|readAs(?:Text|DataURL|ArrayBuffer)|parsePdf|getDocument)$")
 _VOICE = re.compile(r"(?i)^(?:get_?|start_?)?transcri(?:be|pt)\w*$|^MediaRecorder$|^(?:webkit)?SpeechRecognition$")
@@ -175,6 +177,7 @@ class _File:
         self.server = bool(re.search(r"""^\s*['"]use server['"]""", text, re.M))
         self.from_github = bool(re.search(r"(?i)x-github-event|probot|@actions/(?:core|github)", text))
         self.about_videos = bool(re.search(r"(?i)youtube", text))
+        self.chat_library = bool(_CHAT_LIBRARY.search(" ".join(_IMPORT.findall(text))))
         self.setters: dict[str, str] = {}                    # setInput → input
         self.top = _Function(self, None, "", None)
         self._collect(self.tree.root_node, self.top)
@@ -269,7 +272,8 @@ class _File:
         chain = _chain(call.child_by_field_name("function"))
         method = chain.rpartition(".")[2]
         first = _string(parent.named_children[0]) if parent.named_children else ""
-        if method in _CHAT_METHODS and "." in chain:
+        if method in _CHAT_METHODS and "." in chain and (
+                method in ("on", "once", "addEventListener", "onText", "onCall", "onMessage") or self.chat_library):
             named_event = first if parent.named_children and parent.named_children[0].type == "string" else ""
             if method in ("on", "once", "addEventListener", "event", "handle"):
                 if not _CHAT_EVENT.match(named_event) or chain.startswith(("process.", "res.", "stream.", "rl.", "child")):
@@ -440,6 +444,13 @@ class _Project:
                         fn.file.imports[_text(node)][1], [])[:4])
         if node.type == "member_expression" and _chain(node).startswith("this."):
             return " ".join(self.written(v, fn, depth + 1) for v, _ in fn.file.top.values.get(_chain(node), [])[:4])
+        if node.type == "member_expression":                # ENDPOINTS.openai
+            owner = fn.lookup(_text(node.child_by_field_name("object")))
+            key = _text(node.child_by_field_name("property"))
+            return " ".join(self.written(p.child_by_field_name("value"), owner, depth + 1)
+                            for v, _ in (owner.values.get(_text(node.child_by_field_name("object")), []) if owner else [])
+                            for p in v.named_children if v.type == "object" and p.type == "pair"
+                            and _text(p.child_by_field_name("key")).strip("'\"") == key)
         if node.type in ("binary_expression", "ternary_expression", "parenthesized_expression", "new_expression",
                          "arguments", "object", "pair", "subscript_expression"):
             return " ".join(self.written(c, fn, depth + 1) for c in node.named_children)
@@ -466,6 +477,8 @@ class _Project:
             return _Client(self._sdk_provider(given, fn), model), given
         if method == "run" and (file.imports.get(root, ("",))[0] == "replicate" or root.lower().endswith("replicate")):
             return _Client("Replicate", model), given[1:]
+        if method == "run" and re.search(r"(?i)(?:^|\.)ai$", root) and len(given) > 1:       # env.AI.run("@cf/...", {...})
+            return _Client("Cloudflare (Workers AI)", model or self.written(given[0], fn) or None), given[1:]
         if _SINKS.search(chain):
             if method == "create" and chain.endswith("messages.create") and re.search(r"(?i)twilio|sms", chain + " ".join(
                     m for m, _ in file.imports.values())) and "Anthropic" not in file.providers:
@@ -786,7 +799,8 @@ class _Project:
         for a in given:
             out.add(self.trace(a, fn))
         if callee is not None and callee.type == "member_expression":
-            out.add(self.trace(callee.child_by_field_name("object"), fn))
+            asked = _string(given[0]) if given and method in ("get", "getAll") else ""      # form.get("file")
+            out.add(self.trace(callee.child_by_field_name("object"), fn, asked))
         if method not in _PURE:
             out.undetermined = True
         return out
@@ -925,7 +939,8 @@ def received(chain: str, file: _File) -> Optional[str]:
                     continue                       # c.json() answers; c.req.json() reads
                 return "file" if part in ("file", "files") else "typed"
         if last == "value" and ("target" in parts or "currentTarget" in parts or "current" in parts
-                                or "getElementById" in parts or "querySelector" in parts):
+                                or "getElementById" in parts or "querySelector" in parts
+                                or re.search(r"(?i)(?:input|textarea|textbox|editor|field)(?:El|Element|Ref)?$", parts[-2])):
             return "typed"
         if last in _PAGE and ("document" in parts or "querySelector" in parts or "body" in parts):
             return "page"
@@ -936,8 +951,10 @@ def received(chain: str, file: _File) -> Optional[str]:
         if last in ("get", "getAll") and re.search(r"(?i)^formData$|^form$", parts[-2]):
             return "typed"
         if root in ("message", "msg", "ctx", "interaction") and last in ("content", "body", "text", "caption", "conversation") \
-                and any(re.search(r"discord|telegr|whatsapp|baileys|slack|grammy|wechaty|line", m) for m, _ in file.imports.values()):
+                and file.chat_library:
             return "message"
+    if last == "getString" and file.chat_library:
+        return "message"                           # interaction.options.getString("question")
     if last in _CHAT_CALLS:
         return "page" if last == "getSelection" else "voice" if last == "getUserMedia" else "message"
     if _UPLOADS.match(last):
@@ -1011,6 +1028,9 @@ def scan_js(texts: dict[str, str], traced: set[str]) -> tuple[list[LLMCall], set
     *traced* are the files that show signs of AI use: only they, and the files connected
     to them by imports, are parsed.
     """
+    # A bundle of hundreds of thousands of characters was put together by a tool, not written
+    texts = {p: t for p, t in texts.items() if len(t) < _MAX_CHARS}
+    traced = traced & set(texts)
     if not traced:
         return [], set()
     imports = {p: {t for spec in set(_IMPORT.findall(text)) if (t := resolve(p, spec, texts))} for p, text in texts.items()}

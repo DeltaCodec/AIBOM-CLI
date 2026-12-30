@@ -26,6 +26,7 @@ _PYTHON = (r"openai|anthropic|google\.generativeai|google\.genai|vertexai|mistra
 _SIGNS = re.compile(
     rf"(?m)^\s*(?:from|import)\s+(?:{_PYTHON})\b|^\s*from\s+google\s+import\s+genai"
     r"|/chat/completions\b|/v1/messages\b|:(?:stream)?[gG]enerateContent\b|/api/(?:generate|chat)\b.{0,80}11434"
+    r"|\.(?:AI|ai)\.run\(|['\"]@cf/|\.create(?:Transcription|ChatCompletion|Completion|Embedding)\("
     r"|\bchat\.completions\.|\bmessages\.(?:create|stream)\(\s*\{?\s*model|\.generateContent(?:Stream)?\("
     r"|\b(?:generateText|streamText|generateObject|streamObject)\(|\bnew\s+(?:Replicate|OpenAI|Anthropic|Groq)\("
     r"|bedrock-runtime|\bInvokeModel(?:WithResponseStream)?Command\b|\bConverse(?:Stream)?Command\b")

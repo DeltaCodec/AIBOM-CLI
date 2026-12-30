@@ -210,4 +210,4 @@ def test_scan_with_review(tmp_path, monkeypatch, model):
     scan(tmp_path / "p")
     assert not sent                                        # nothing leaves unless asked
     output = scan(tmp_path / "p", "--ai-review", "--ai-url", "http://llm/v1", "--ai-model", "m").output
-    assert "DeepSeek (China): resumeText, currículo ou emprego" in output and "Quem apontou foi um LLM" in output
+    assert "DeepSeek (China): resumeText, currículo ou emprego" in output

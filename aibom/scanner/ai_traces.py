@@ -31,7 +31,7 @@ _SIGNS = re.compile(
     r"|\b(?:generateText|streamText|generateObject|streamObject)\(|\bnew\s+(?:Replicate|OpenAI|Anthropic|Groq)\("
     r"|\benv\.\w*(?:OPENAI|ANTHROPIC|GROQ|GEMINI|MISTRAL|DEEPSEEK|OPENROUTER)\w*(?:KEY|TOKEN)\b"
     r"|\bchoices\[0\]\??\.(?:message|delta)\b|wss://api\.openai\.com"
-    r"|bedrock-runtime|\bInvokeModel(?:WithResponseStream)?Command\b|\bConverse(?:Stream)?Command\b")
+    r"|(?:localhost|127\.0\.0\.1):11434\b|bedrock-runtime|\bInvokeModel(?:WithResponseStream)?Command\b|\bConverse(?:Stream)?Command\b")
 # A model name alone can be a menu of options: it counts only if there is nothing better
 _MODEL_NAME = re.compile(
     r"['\"](?:gpt-\d|claude-|gemini-\d|deepseek-|mistral-(?:large|small|medium)|llama-?\d|command-r)[\w.:-]*['\"]")

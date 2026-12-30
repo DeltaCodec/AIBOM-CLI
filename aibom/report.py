@@ -254,7 +254,7 @@ def ai_use(bom: dict, lang: str) -> list[str]:
         shown = ", ".join(unread[:3]) + ("..." if len(unread) > 3 else "")
         lines.append(f"Há uso de IA, mas NÃO SEI para quem vão os dados. Veja {shown}" if pt else
                      f"AI is used, but it is UNKNOWN where the data goes. See {shown}")
-    return lines or ["Nenhum sinal de uso de IA no código" if pt else "No sign of AI use in the code"]
+    return lines or ["Nenhum uso de IA reconhecido no código" if pt else "No use of AI was recognised in the code"]
 
 
 def contents(bom: dict, lang: str) -> list[tuple[str, str]]:

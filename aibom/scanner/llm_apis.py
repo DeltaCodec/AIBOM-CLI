@@ -1065,7 +1065,7 @@ class _Module:
             provider = next((p for u in urls if u and (p := _known_host(u))), None)
             if not provider:
                 if any(_ENDPOINT.search(self._written(a, scope)) for a in addresses):
-                    provider = UNKNOWN
+                    provider = LOCAL if any(_provider_of_url(u) == LOCAL for u in urls) else UNKNOWN
             if provider:
                 body = [a for a in call.args if not self._text(a, scope)]
                 body += [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]

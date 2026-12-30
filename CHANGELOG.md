@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `veribom dashboard` writes one HTML page that works without a server and without the internet, in Portuguese and English: who receives the data, with the lines of code that prove it, what to do first, packages and LGPD checks. `--share` leaves the code out. It replaces the Dash dashboard and the `veribom[dashboard]` extra
+- `veribom dashboard` writes one HTML page that works without a server and without the internet, in Portuguese and English: who receives the data, with the lines of code that prove it, what to do first, packages and LGPD checks. `--share` leaves the code out. It says only what was seen: calls with fixed text, or no recognised call, are not reported as "no personal data". It replaces the Dash dashboard and the `veribom[dashboard]` extra
 - The verdict and the LGPD findings are also in Portuguese
 - A project that says it is about health has its conversations marked as possible health data
 - What people type, say or upload is followed to the AI call in Python, JavaScript and TypeScript, by fixed rules, and shown with where it comes in and goes out (`userContent` in `llmApiCalls`)

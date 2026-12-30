@@ -30,6 +30,11 @@ def test_only_fixed_text_in_a_project_that_talks_to_people(tmp_path):
     assert call.content == "user_content" and not call.origins[0].linked
 
 
+def test_model_on_the_same_machine(tmp_path):
+    (tmp_path / "a.py").write_text('import httpx\nURL = "http://localhost:11434/api/generate"\ndef ask(email):\n    httpx.post(URL, json={"prompt": email["body"]})\n')
+    assert [c.provider for c in scan_llm_apis(str(tmp_path), [])] == ["local model"]
+
+
 def test_openai_library_with_an_address_from_a_setting(tmp_path):
     code = 'from openai import OpenAI\ndef make(cfg):\n    return OpenAI({})\ndef send(client, text):\n    client.chat.completions.create(model="m", messages=[text])\n'
     for given, provider in (("", "OpenAI"), ('base_url=cfg["url"]', "unknown provider"), ('base_url="https://api.groq.com/openai/v1"', "Groq")):

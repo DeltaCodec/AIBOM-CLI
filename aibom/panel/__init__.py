@@ -225,7 +225,7 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
     models = [m for m in bom.get("elements", []) if m.get("type") == "ai_model" and not m.get("isTrainingScript")]
     integrity = {True: "TAMPERED", False: "OK"}
     return {
-        "headline": _headline(name, providers, flows, pt), "also": _also(providers, flows, pt), "verdict": text(evaluate(bom).overall, lang).capitalize(), "actions": actions,
+        "headline": _headline(name, providers, flows, pt, bom.get("aiNotAnalyzed", [])), "also": _also(providers, flows, pt), "verdict": text(evaluate(bom).overall, lang).capitalize(), "actions": actions,
         "gaps": gaps(bom, lang), "checks": [[row.status, page(row.label, lang), verdict_text(row.text, lang)]
                                              for row in evaluate(bom).rows if row.label not in empty],
         "declared": bool(lgpd), "lgpd": [[f["status"], page(status[f["status"]], lang), f["treatment"] or "", lgpd_text(f["message"], lang),
@@ -283,7 +283,7 @@ def _by(flows: list[dict]) -> list[int]:
     return list(dict.fromkeys(f["provider"] for f in flows))
 
 
-def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool) -> list[list]:
+def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unread: list[str]) -> list[list]:
     """[[text, marked]]: what the project does with people's content, in one sentence. Only what was seen."""
     outside = _outside(providers, flows)
     sure = [f for f in outside if f["state"] in ("personal", "proven")]
@@ -312,7 +312,11 @@ def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool) -> 
     if flows:
         return [*start, [" usa um " if pt else " uses a ", False], ["modelo local" if pt else "local model", True],
                 [". Os dados não saem para um fornecedor." if pt else ". The data does not go to a provider.", False]]
-    return [["Não há sinal de uso de IA no código do " if pt else "There is no sign of AI use in the code of ", False], [name, True], [".", False]]
+    if unread:
+        return [*start, [" tem sinais de uso de IA em " if pt else " shows signs of AI use in ", False], [unread[0], True],
+                [". Não sei para quem vão os dados, nem quais são." if pt else ". Who receives the data, and which data, is unknown.", False]]
+    return [["Não encontrei uso de IA que eu reconheça no código do " if pt else "No use of AI that veribom recognises was found in the code of ", False],
+            [name, True], [".", False]]
 
 
 def _also(providers: list[dict], flows: list[dict], pt: bool) -> list[list]:

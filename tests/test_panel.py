@@ -55,7 +55,8 @@ def test_headline(minimal_bom):
     apart = call(userContent=[{"kind": "typed", "where": "a.py:1", "proven": False, "linked": False}])
     assert "was not seen" in headline(minimal_bom | {"llmApiCalls": [apart]}) and "sends" not in headline(minimal_bom | {"llmApiCalls": [apart]})
     assert "unknown" in headline(minimal_bom | {"llmApiCalls": [call(content="undetermined", userContent=[])]})
-    assert "no sign of AI" in headline(minimal_bom)
+    assert headline(minimal_bom).startswith("No use of AI that veribom recognises")
+    assert headline(minimal_bom | {"aiNotAnalyzed": ["run.py"]}).endswith("shows signs of AI use in run.py. Who receives the data, and which data, is unknown.")
 
 
 def also(bom, lang="en"):

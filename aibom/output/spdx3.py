@@ -86,7 +86,10 @@ def to_spdx3(bom: dict) -> dict:
         if e.get("SPDXID", "").startswith("SPDXRef-Dep-"):
             version = e.get("versionInfo")
             version = None if version in ("unknown", "editable") else version
-            purl = f"pkg:pypi/{re.sub(r'[-_.]+', '-', e['name']).lower()}"
+            if e["name"].startswith("npm:"):
+                purl = f"pkg:npm/{quote(e['name'].removeprefix('npm:'), safe='/')}"
+            else:
+                purl = f"pkg:pypi/{re.sub(r'[-_.]+', '-', e['name']).lower()}"
             if version:
                 purl += f"@{quote(version, safe='')}"
             dep = add("software_Package", f"dep-{e['name']}", name=e["name"],

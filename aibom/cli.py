@@ -264,6 +264,9 @@ def main():
               help="Also write a standard SPDX 3.0.1 JSON-LD document to this path")
 @click.option("--fail-on", type=click.Choice(list(FAIL_ON)), default=None,
               help="Exit with code 1 when the verdict is this or worse (default: always exit 0)")
+@click.option("--use-environment", is_flag=True,
+              help="Take versions from the packages installed next to veribom. Only for when it "
+                   "runs in the project's own environment")
 @click.option("--inspect-values", is_flag=True,
               help="Also look for CPFs, emails and phones in a sample of data values "
                    "(values are never stored; default: column names only)")
@@ -281,6 +284,7 @@ def scan(
     no_cache: bool,
     spdx_output: Optional[str],
     fail_on: Optional[str],
+    use_environment: bool,
     inspect_values: bool,
     quiet: bool,
 ):
@@ -324,13 +328,13 @@ def scan(
             # otherwise it falls back to the full env and bleeds every installed package.
             has_reqs = any(scan_target.glob("requirements*.txt"))
             if has_reqs:
-                deps = scan_dependencies(str(scan_target), scan_issues)
+                deps = scan_dependencies(str(scan_target), scan_issues, use_environment)
             else:
                 progress.update(t, description="Inferring model runtime requirements...")
                 deps = _infer_snapshot_deps(scan_target)
             progress.update(t, description=f"Found {len(deps)} inferred requirement(s)")
         else:
-            deps = scan_dependencies(project_path, scan_issues)
+            deps = scan_dependencies(project_path, scan_issues, use_environment)
             progress.update(t, description=f"Found {len(deps)} packages")
         audit.record("deps_scanned", count=len(deps))
 
@@ -771,7 +775,11 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         dt.add_column("Compliance", no_wrap=True)
         dt.add_column("CVEs",       no_wrap=True, justify="right")
 
-        for r in sorted(license_results, key=lambda x: x.package.lower()):
+        shown = sorted(license_results, key=lambda x: x.package.lower())
+        if len(shown) > 60:
+            # Real projects lock hundreds of packages: show the ones that need a look
+            shown = [r for r in shown if cve_count.get(r.package.lower()) or (r.spdx_id and not r.allowed)]
+        for r in shown:
             if r.allowed:
                 comp = "[#7dd3b0]compliant[/]"
             elif r.spdx_id:
@@ -790,6 +798,9 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
             dt.add_row(r.package, ver, lic, comp, cve_cell)
 
         console.print(dt)
+        if len(shown) < len(license_results):
+            console.print(f"[dim]{len(license_results) - len(shown)} packages with nothing to report "
+                          "are only in the BOM file[/]")
 
     # ── Scan issues ───────────────────────────────────────────────────────────
     if bom.get("scanIssues"):

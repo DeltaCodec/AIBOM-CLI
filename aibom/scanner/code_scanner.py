@@ -83,8 +83,11 @@ def scan_code_refs(project_path: str) -> tuple[list[CodeRef], list[CodeRef]]:
         rel = str(path.relative_to(root))
         for i, line in enumerate(lines, 1):
             for m in _FROM_PRETRAINED.finditer(line):
-                model_refs.append(CodeRef("model", m.group(1), "huggingface", rel, i))
+                source = "local" if m.group(1).startswith(("/", ".")) else "huggingface"
+                model_refs.append(CodeRef("model", m.group(1), source, rel, i))
             for m in _HF_HUB_DOWNLOAD.finditer(line):
+                if re.search(r"\.(?:md|json|txt|bin|pt|pth|safetensors|gguf|onnx|ya?ml)$", m.group(1)):
+                    continue      # the file name, not the repository
                 model_refs.append(CodeRef("model", m.group(1), "huggingface", rel, i))
             for m in _LOAD_DATASET.finditer(line):
                 dataset_refs.append(CodeRef("dataset", m.group(1), "huggingface", rel, i))

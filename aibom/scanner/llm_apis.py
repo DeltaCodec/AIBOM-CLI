@@ -27,8 +27,10 @@ from .origins import (
     UI_INPUTS,
     call_origin,
     handler_param,
+    says_something,
+    sets_up,
 )
-from .personal_data import _SKIP_DIRS, DataFileReport, classify_column
+from .personal_data import _SKIP_DIRS, Category, DataFileReport, classify_column
 from .textfile import read_text
 from .vendor_resolver import resolve_model_id
 
@@ -195,6 +197,7 @@ _COMMON_METHODS = {
     "append", "extend", "format", "join", "split", "query", "search", "find", "filter", "list", "items", "keys",
     "values", "build", "parse", "init", "setup", "reset", "main", "connect", "commit", "fetch", "render", "reply",
 }
+_RUNS = {"process", "run", "execute", "start", "send", "handle"}      # telling when the project defines it once or twice
 _NOT_TELLING = {
     "get", "set", "run", "add", "create", "update", "delete", "send", "execute", "read", "write", "open", "close",
     "start", "stop", "save", "load", "main", "process", "data", "name", "text", "model", "config", "client", "id",
@@ -233,13 +236,14 @@ _JS_PACKAGES = {
     "@openrouter/ai-sdk-provider": "OpenRouter", "together-ai": "Together AI",
     "@deepgram/sdk": "Deepgram", "elevenlabs": "ElevenLabs", "@elevenlabs/elevenlabs-js": "ElevenLabs",
     "assemblyai": "AssemblyAI", "voyageai": "Voyage AI", "@fal-ai/client": "fal",
-    "replicate": "Replicate", "@huggingface/inference": "Hugging Face", "ollama": LOCAL, "@langchain/ollama": LOCAL,
+    "replicate": "Replicate", "@huggingface/inference": "Hugging Face", "ollama": LOCAL, "@langchain/ollama": LOCAL, "@mlc-ai/web-llm": LOCAL,
+    "@huggingface/transformers": LOCAL, "@xenova/transformers": LOCAL, "node-llama-cpp": LOCAL, "ollama-ai-provider": LOCAL,
 }
 _JS_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"]([^'"\s]+)['"]""")
 _JS_URL = re.compile(r"""['"`]https?://([^/'"`\s:$]+)""")
 _JS_BASE_URL = re.compile(r"\bbaseU(?:RL|rl)\b\s*:")
 _JS_COMMENT = re.compile(r"^\s*(?://|\*|/\*).*$", re.M)
-_JS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
+_JS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue"}
 
 # Arguments that configure the call instead of carrying data
 _NOT_CONTENT = {
@@ -367,6 +371,9 @@ def scan_llm_apis(
     issues = issues if issues is not None else []
     modules: list[_Module] = []
     js_files: list[str] = []
+    js_texts: dict[str, str] = {}
+    from .ai_traces import shows_ai  # they use the tables of this module
+    from .js_flow import scan_js
     for path in _source_files(root):
         rel = path.relative_to(root).as_posix()
         try:
@@ -380,7 +387,9 @@ def scan_llm_apis(
         if path.suffix in _JS_SUFFIXES:
             uses = _js_providers(rel, text)
             sdk_uses += uses
-            if uses or _JS_SDK.search(text):
+            if not path.name.endswith((".min.js", ".d.ts")) and len(text) < 2_000_000:
+                js_texts[rel] = text
+            if (uses or _JS_SDK.search(text) or shows_ai(text)) and not TEST_FILE.search(rel):
                 js_files.append(rel)
             continue
         try:
@@ -389,11 +398,15 @@ def scan_llm_apis(
         except (SyntaxError, ValueError, RecursionError):
             if _PACKAGES.search(text):
                 issues.append(f"{rel}: uses an LLM API but could not be parsed")
+    js_calls, followed = scan_js(js_texts, set(js_files))
+    if analyzed is not None:
+        analyzed |= followed
+    js_files = [f for f in js_files if f not in followed]
     if js_files:
         shown = ", ".join(js_files[:3]) + (", ..." if len(js_files) > 3 else "")
         issues.append(
-            f"{len(js_files)} JavaScript/TypeScript file(s) use an LLM API; what they "
-            f"send was not analyzed ({shown})")
+            f"{len(js_files)} JavaScript/TypeScript file(s) use an LLM API, but no call "
+            f"to it was recognised ({shown})")
 
     # A function that forwards its argument to an LLM is itself a place where data leaves.
     # Repeat until no new wrapper is found: ask() → send() → client.messages.create()
@@ -406,12 +419,14 @@ def scan_llm_apis(
     for module in modules:
         module.functions, module.methods, module.modules = functions, methods, by_path
     uses_framework = any(v.split(".")[0] in _FRAMEWORKS for m in modules for v in m.imports.values())
+    about_videos = any(m.about_videos for m in modules)
     state: dict[str, Origin] = {}
     for module in modules:
         state = module.find_state_origins() | state
     for module in modules:
         module.state_origins = state
         module.frameworks = uses_framework
+        module.about_videos = about_videos
 
     wrappers: dict[tuple[str, str], _Wrapper] = {}
     for _ in range(_MAX_ROUNDS):
@@ -421,7 +436,7 @@ def scan_llm_apis(
         if len(wrappers) == before:
             break
 
-    calls = []
+    calls = js_calls
     unseen = []
     for module in modules:
         found = module.find_calls(wrappers)
@@ -471,12 +486,23 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
                     used = [_last_name(call.func.value)]
                 for name in used:
                     targets = owners.get(name, [])
-                    if len(targets) <= 12 and name not in _NOT_TELLING:
+                    own = isinstance(call.func, ast.Attribute) and len(targets) <= 2 and name in _RUNS and not (
+                        isinstance(call.func.value, ast.Name) and call.func.value.id in m.imports
+                        and not m._imported(call.func.value.id))
+                    if len(targets) <= 12 and (own or name not in _NOT_TELLING):
                         for target in targets:
                             callers.setdefault(target, set()).add(here)
             # Thread(target=answer), {"name": self.ask_name}: functions handed over to be run later
             if scope.key:
                 for n in ast.walk(scope.node):
+                    # getattr(self, f"handle_{state}")
+                    if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "getattr" and len(n.args) > 1 and isinstance(
+                            n.args[1], ast.JoinedStr) and isinstance(n.args[1].values[0], ast.Constant):
+                        for name, defined in owners.items():
+                            if name.startswith(str(n.args[1].values[0].value)):
+                                for target in defined:
+                                    if target[0] == m.path:
+                                        callers.setdefault(target, set()).add(here)
                     name = n.attr if isinstance(n, ast.Attribute) else n.id if isinstance(n, ast.Name) else ""
                     if name in owners and name not in _NOT_TELLING and len(owners[name]) <= 4:
                         for target in owners[name]:
@@ -488,13 +514,15 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
                 if chain and chain[-1] in HTTP_PARTS and chain[-2] in {"request", "req"}:
                     m._origin(flow, n, "file" if "file" in chain[-1].lower() else "typed", proven=False)
             for param in scope.params:
-                kind = handler_param(scope.node, param, m.chat_library, m._handles_people(scope))
+                kind = m._handler_kind(scope, param)
                 if kind:
                     m._origin(flow, scope.node, kind, proven=False)
             for call in found:
                 kind = m._received(call)
-                if kind:
+                if kind and not (kind == "voice" and m.about_videos):
                     m._origin(flow, call, kind, proven=False)
+            if scope.key and _reads_only_settings(scope.node):
+                flow.origins.pop("typed", None)
             if flow.origins:
                 origins[here] = flow.origins
     for c in calls:
@@ -512,6 +540,15 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
                 if caller not in seen:
                     seen.add(caller)
                     queue.append(caller)
+
+
+def _reads_only_settings(function: ast.AST) -> bool:
+    """Whether every key a function reads is an option of the program: data["target_path"]."""
+    keys = {n.slice.value for n in ast.walk(function) if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)
+            and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str)}
+    keys |= {n.args[0].value for n in ast.walk(function) if isinstance(n, ast.Call) and _last_name(n.func) == "get"
+             and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)}
+    return bool(keys) and all(sets_up(k) for k in keys)
 
 
 def _name_unknown_providers(calls: list[LLMCall], modules: list[_Module]) -> None:
@@ -711,6 +748,8 @@ class _Module:
             for i, item in enumerate(target.elts):
                 pair = isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
                 self._bind(item, value.elts[i] if pair else value, scope)
+        elif _session_key(target):
+            self.class_attrs.setdefault(_session_key(target), []).append((value, scope))
         elif isinstance(target, ast.Subscript):
             self._bind(target.value, value, scope)
         elif isinstance(target, ast.Attribute) and _is_self(target):
@@ -784,6 +823,15 @@ class _Module:
             return node.value if isinstance(node.value, str) else ""
         if isinstance(node, (ast.JoinedStr, ast.BinOp, ast.FormattedValue)) and depth < 6:
             return "".join(self._written(c, scope, depth + 1) for c in ast.iter_child_nodes(node))
+        if isinstance(node, ast.Name) and depth < 6:
+            values, owner = scope.lookup(node.id)
+            if owner and len(values) == 1:
+                return self._written(values[0], owner, depth + 1)
+        if isinstance(node, ast.Call) and depth < 6:
+            function = self._resolve(node, scope, self.functions)
+            if function:
+                module, inner = function
+                return " ".join(module._written(v, inner, depth + 1) for v in inner.returns)
         return self._text(node, scope) or ""
 
     def _argument(self, call: ast.Call, names: set[str], scope: _Scope) -> Optional[str]:
@@ -855,6 +903,8 @@ class _Module:
                 found = (module._client(v, inner, seen) for v in inner.returns)
                 return _outside(found)
             return self._client(node.func, scope, seen)
+        if _session_key(node):
+            return _outside(self._client(v, s, seen) for v, s in self.class_attrs.get(_session_key(node), []))
         if isinstance(node, ast.Attribute):
             if _is_self(node):
                 found = (self._client(v, s, seen) for v, s in self.class_attrs.get(node.attr, []))
@@ -912,8 +962,9 @@ class _Module:
             bound.update({kw.arg: kw.value for kw in call.keywords if kw.arg})
             return wrapper.client, [v for p, v in bound.items() if p in wrapper.sent]
 
-        if isinstance(call.func, ast.Name):       # qa({"question": q})
-            values, owner = scope.lookup(call.func.id)
+        kept = _session_key(call.func)
+        if isinstance(call.func, ast.Name) or kept in self.class_attrs:       # qa({"question": q})
+            values, owner = scope.lookup(call.func.id) if not kept else (self.class_attrs[kept], scope)
             client = self._client(call.func, scope) if owner and values else None
             return (client, content) if client else None
         if not isinstance(call.func, ast.Attribute):
@@ -1037,6 +1088,26 @@ class _Module:
                            " ".join(ast.unparse(a) for a in call.args[:2]) if _last_name(call.func).startswith((
                                "transcri", "get_transcri")) else "")
 
+    def _handler_kind(self, scope: _Scope, param: str) -> Optional[str]:
+        kind = handler_param(scope.node, param, self.chat_library, self._handles_people(scope))
+        if kind != "typed":
+            return kind
+        a = scope.node.args
+        annotation = next((p.annotation for p in (*a.posonlyargs, *a.args, *a.kwonlyargs) if p.arg == param), None)
+        fields = self._fields_of(_last_name(annotation)) if annotation is not None else None
+        # {"project_dir": ..., "profile": ...} sets up the program; it is not what someone has to say
+        return kind if fields is None or any(says_something(f) or classify_column(f) for f in fields) else None
+
+    def _fields_of(self, class_name: str) -> Optional[list[str]]:
+        """Fields of a class of the project, such as the body of a request, or None if unknown."""
+        home = self._imported(class_name)
+        for module in ([home[0]] if home else [self]):
+            for node in ast.walk(module.tree):
+                if isinstance(node, ast.ClassDef) and node.name == (home[1] if home else class_name):
+                    found = [n.target.id for n in node.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)]
+                    return found or None
+        return None
+
     def _handles_people(self, scope: _Scope) -> bool:
         """Whether a function is run by a web or chat framework with what a person sent."""
         return getattr(scope.node, "name", "") in self.handlers
@@ -1120,23 +1191,8 @@ class _Module:
              is_key: bool = False) -> bool:
         """Record *name* if it names personal data. is_key: a string key, as in row["cpf"],
         which is read like a column; variable and attribute names need more care."""
-        words = [w.lower() for w in re.split(r"[_\-\s.]+|(?<=[a-z])(?=[A-Z])", name) if w]
-        if not words or words[-1] in _NOT_DATA_ENDINGS or words[0] in _VERBS:
-            return False
-        if not is_key and (name.isupper() or set(words) & _AMBIGUOUS_IN_CODE):
-            return False
-        if re.search(r"^[A-Z]+_(?:[A-Z]+_)?(?:USERNAME|USER|LOGIN|ACCOUNT)$", name):
-            return False              # JIRA_USERNAME is a setting
-        if not is_key and (words == ["health"] or set(words) & {"repo", "repository", "branch", "commit"}):
-            return False              # the health of a server, the full name of a repository
-        category = classify_column(name)
+        category = personal_name(name, is_key)
         if category is None:
-            return False
-        # "_client" is usually a connection and "User" a chat role: one word that names
-        # a kind of person says nothing about the data
-        if category.id == "name" and len(words) == 1 and words[0] not in _WHOLE_NAMES:
-            return False
-        if category.id == "contact" and words[-1] in _CONTACT_DETAILS:
             return False
         key = (name, source)
         flow.fields.setdefault(key, SentField(
@@ -1174,7 +1230,7 @@ class _Module:
                 flow.undetermined = True          # imported, built-in or defined elsewhere
                 return
             if node.id in owner.params:
-                kind = handler_param(owner.node, node.id, self.chat_library, self._handles_people(owner))
+                kind = self._handler_kind(owner, node.id)
                 if kind:
                     self._origin(flow, node, kind)
                     return
@@ -1365,6 +1421,39 @@ class _Module:
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
+
+def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
+    """Category of the personal data that a name in code stands for, or None."""
+    words = [w.lower() for w in re.split(r"[_\-\s.]+|(?<=[a-z])(?=[A-Z])", name) if w]
+    if not words or words[-1] in _NOT_DATA_ENDINGS or words[0] in _VERBS:
+        return None
+    if not is_key and (name.isupper() or set(words) & _AMBIGUOUS_IN_CODE):
+        return None
+    if re.search(r"^[A-Z]+_(?:[A-Z]+_)?(?:USERNAME|USER|LOGIN|ACCOUNT)$", name):
+        return None              # JIRA_USERNAME is a setting
+    if not is_key and (words in (["health"], ["username"]) or set(words) & {"repo", "repository", "branch", "commit"}):
+        return None              # the health of a server, the full name of a repository
+    category = classify_column(name)
+    if category is None:
+        return None
+    # "_client" is usually a connection and "User" a chat role: one word that names
+    # a kind of person says nothing about the data
+    if category.id == "name" and len(words) == 1 and words[0] not in _WHOLE_NAMES:
+        return None
+    if category.id == "contact" and words[-1] in _CONTACT_DETAILS:
+        return None
+    return category
+
+
+def _session_key(node: ast.AST) -> str:
+    """"session_state.chat" for st.session_state.chat and st.session_state["chat"], or ""."""
+    if isinstance(node, ast.Attribute) and _last_name(node.value) == "session_state":
+        return f"session_state.{node.attr}"
+    if isinstance(node, ast.Subscript) and _last_name(node.value) == "session_state" and isinstance(
+            node.slice, ast.Constant):
+        return f"session_state.{node.slice.value}"
+    return ""
+
 
 def _last_name(node: ast.AST) -> str:
     """"llm" of self.llm, "chain" of chain."""

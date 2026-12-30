@@ -101,7 +101,30 @@ def handler_param(function: ast.AST, param: str, chat_library: bool, registered:
     default = ast.unparse(defaults[param]) if param in defaults else ""
     if re.match(r"(?:\w+\.)?(?:Depends|Security|Header|Cookie)\(", default) or "Depends(" in kind:
         return None
-    return "file" if "UploadFile" in kind or "File(" in default else "typed"
+    if "UploadFile" in kind or "File(" in default:
+        return "file"
+    simple = not kind or re.fullmatch(r"(?:Optional\[)?str\]?(?: \| None)?", kind)
+    if simple and routed and (_SETS_UP.search(param) or routed == {"get"} and not says_something(param)):
+        return None
+    return "typed"
+
+
+_SAYS = re.compile(
+    r"(?i)(?:^|_)(?:message|messages|msg|text|prompt|question|query|q|content|contents|input|body|chat|conversation|"
+    r"transcript|audio|voice|image|photo|file|files|document|resume|cv|answer|answers|comment|description|notes?|"
+    r"symptoms?|complaint|request|instructions?|topic|story|review|feedback|search|utterance|speech|history|data)$")
+_SETS_UP = re.compile(r"(?i)(?:^|_)(?:url|uri|path|dir|directory|repo|repository|branch|mode|type|format|lang|language|"
+                      r"symbol|ticker|profile|status|version|date|sort|order|filter|category|key|action|code|name)$")
+
+
+def sets_up(name: str) -> bool:
+    """Whether a field of a request is an option of the program: target_path, repoUrl, mode."""
+    return name != "name" and bool(_SETS_UP.search(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name)))
+
+
+def says_something(name: str) -> bool:
+    """Whether a field of a request carries content, rather than an option of the program."""
+    return bool(_SAYS.search(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name)))
 
 
 def _decorator(node: ast.AST) -> str:

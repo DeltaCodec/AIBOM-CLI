@@ -52,7 +52,7 @@ def test_supplier_is_not_always_who_trained_the_model(tmp_path):
     ("import { x } from '@anthropic-ai/sdk/resources'", "Anthropic"),
     ("import OpenAI from 'openai'\nnew OpenAI({baseURL: 'https://openrouter.ai/api/v1'})", "OpenRouter"),
     ("import OpenAI from 'openai'\nnew OpenAI({ baseURL: process.env.URL })", "unknown provider"),
-    ("fetch('https://api.deepseek.com/chat', {})", "DeepSeek"),
+    ("fetch('https://api.deepseek.com/chat', { body: x })", "DeepSeek"),
     ("import ollama from 'ollama'", "local model"),
 ])
 def test_javascript_providers(tmp_path, code, provider):

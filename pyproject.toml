@@ -34,6 +34,8 @@ dependencies = [
     "packaging>=24.0",
     "cvss>=3.6",
     "tomli>=2.0; python_version < '3.11'",
+    "tree-sitter>=0.23",
+    "tree-sitter-typescript>=0.23",
 ]
 
 [project.optional-dependencies]

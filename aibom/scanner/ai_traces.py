@@ -71,6 +71,13 @@ def find_ai_traces(project_path: str) -> tuple[dict[str, str], list[SdkUse]]:
     return files, [u for u in uses if files or u.provider == LOCAL]
 
 
+def shows_ai(text: str) -> bool:
+    """Whether a JavaScript or TypeScript file calls an AI service, by its text."""
+    code = _COMMENT.sub("", text)
+    return bool(_SIGNS.search(code) or _JS_AI.search(code) or any(
+        _known_host(u) and _is_api(u) for u in _URL.findall(code)))
+
+
 def _settings(root: Path) -> dict[str, str]:
     """{setting: provider} from the addresses in .env.example, compose and similar files."""
     found: dict[str, str] = {}

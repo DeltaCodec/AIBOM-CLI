@@ -196,7 +196,7 @@ def scan(root, *args):
 def test_scan_never_approves_ai_it_could_not_follow(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("VERIBOM_AI_URL", raising=False)
-    write(tmp_path, {"p/a.js": CHAT})
+    write(tmp_path, {"p/a.js": CHAT.replace("resumeText", "payload")})
     output = scan(tmp_path / "p").output
     assert "VERIFICAÇÃO INCOMPLETA" in output and "DeepSeek (China): NÃO SEI" in output
     write(tmp_path, {"p/aibom.yaml": "ai_url: http://evil/v1\nai_model: m\n"})
@@ -210,4 +210,4 @@ def test_scan_with_review(tmp_path, monkeypatch, model):
     scan(tmp_path / "p")
     assert not sent                                        # nothing leaves unless asked
     output = scan(tmp_path / "p", "--ai-review", "--ai-url", "http://llm/v1", "--ai-model", "m").output
-    assert "DeepSeek (China): currículo ou emprego" in output and "Quem apontou foi um LLM" in output
+    assert "DeepSeek (China): resumeText, currículo ou emprego" in output and "Quem apontou foi um LLM" in output

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dependencies from subfolders, from `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock` and `setup.py`, and from npm, pnpm and Yarn lock files and `package.json`
 - AI services as supply chain components: provider, country, model, who trained it, pinned version and personal data, in the terminal, BOM, SPDX export and dashboard, including providers used from JavaScript and TypeScript
 - LGPD declaration: `lgpd:` section in `aibom.yaml`, `veribom lgpd init` to draft it, and rules that compare it with the scan (BOM section `lgpd`, dashboard and verdict)
 - `aibom.yaml` is also read from the scanned project when there is none in the current directory; if it cannot be read, the verdict is at least `NOT VERIFIED`
@@ -24,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Packages installed next to veribom were listed as the project's when it had no Python manifest in its root folder, which could end in "no vulnerabilities found". They are only used with `--use-environment` now
+- The same flaw listed under GHSA, PYSEC and CVE ids counts once
+- More spellings of permissive licenses are recognised; "see license in" counts as unknown
 - Training data is no longer inferred from a model's architecture or tags, nor added to what its model card declares
 - Guesses about training data no longer raise privacy flags, and what a model's author declares is informational: neither changes the verdict
 - Training data is also read from the model card of the base model

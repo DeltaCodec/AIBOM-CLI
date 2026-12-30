@@ -78,7 +78,7 @@ CATEGORIES: tuple[Category, ...] = (
         "cpf", "nr cpf", "rg", "cnh", "ssn", "passaporte", "passport", "titulo eleitor", "pis",
         "pasep", "nis", "ctps", "rne", "documento", "document number", "identidade",
         "certidao nascimento", "matricula", "national id", "tax id", "titulo eleitoral", "nit",
-        "inscricao", "num doc", "nr doc", "nr documento", "doc identidade", "ra aluno",
+        "inscricao", "nr documento", "num documento", "doc identidade", "ra aluno",
     )),
     Category("person_document", "document about a person", False, (
         "curriculo", "curriculum vitae", "resume text", "resume content", "resume data",

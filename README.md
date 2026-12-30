@@ -17,7 +17,7 @@
 
 | Category | What it detects |
 |---|---|
-| **Dependencies** | Every declared package, installed or not: versions, SPDX licenses, copyleft flags, CVE exposure via OSV |
+| **Dependencies** | Python and JavaScript packages from every manifest and lock file in the project, subfolders included: versions, SPDX licenses, copyleft flags, CVE exposure via OSV |
 | **CVE enrichment** | OSV batch API → GHSA severity → NVD CVSS score, fix versions, no-fix warnings |
 | **Model inspection** | Architecture, parameter count, context length, dtype, pickle safety, safetensors validation |
 | **Integrity** | SHA-256 fingerprint per model; tamper detection against expected hashes |
@@ -80,6 +80,7 @@ veribom dashboard bom.json
 | `--output / -o` | auto-named | Output JSON path |
 | `--output-dir` | `.` | Directory for auto-named output |
 | `--spdx` | — | Also write a standard SPDX 3.0.1 JSON-LD document to this path |
+| `--use-environment` | off | Take versions from the packages installed next to veribom, when it runs in the project's own environment |
 | `--inspect-values` | off | Also look for CPFs, emails and phones in a sample of data values |
 | `--fail-on` | — | Exit with code 1 when the verdict is this or worse: `action-required`, `needs-attention` or `not-verified` |
 | `--allowlist` | — | Extra SPDX IDs to allow (repeatable) |
@@ -108,8 +109,8 @@ veribom scan . --fail-on not-verified
 ```
 
 With `--fail-on action-required` or `needs-attention`, a `NOT VERIFIED` result does
-not fail the build. Pin your dependencies: a version range can only be checked for
-CVEs when a matching version is installed next to `veribom`.
+not fail the build. Commit a lock file or pin your dependencies: a version range alone
+cannot be checked for CVEs.
 
 #### Personal data (LGPD / GDPR)
 

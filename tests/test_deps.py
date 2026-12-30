@@ -11,9 +11,9 @@ def fake_env(monkeypatch):
     })
 
 
-def scan(path):
+def scan(path, **options):
     issues = []
-    found = deps.scan_dependencies(str(path), issues)
+    found = deps.scan_dependencies(str(path), issues, **options)
     return {d.name: d for d in found}, issues
 
 
@@ -38,7 +38,8 @@ def test_pin_wins_over_scanner_environment(tmp_path):
 
 def test_installed_version_used_only_when_it_satisfies_the_range(tmp_path):
     write(tmp_path, "requirements.txt", "requests>=2.30\nhuggingface-hub<0.10\n")
-    found, _ = scan(tmp_path)
+    assert scan(tmp_path)[0]["requests"].version == "unknown"
+    found, _ = scan(tmp_path, use_environment=True)
     assert found["requests"].version == "2.31.0"
     assert found["huggingface_hub"].version == "unknown"
 
@@ -81,4 +82,137 @@ def test_unreadable_pyproject_is_an_issue(tmp_path, text):
 
 def test_tool_only_pyproject_is_not_a_manifest(tmp_path):
     write(tmp_path, "pyproject.toml", "[tool.ruff]\nline-length=100\n")
-    assert "Unrelated" in scan(tmp_path)[0]
+    assert "Unrelated" in scan(tmp_path, use_environment=True)[0]
+
+
+def test_without_a_manifest_nothing_is_made_up(tmp_path):
+    """The packages installed next to the tool are not the project's."""
+    found, issues = scan(tmp_path)
+    assert found == {} and "No dependency manifest" in issues[0]
+
+
+def test_subfolders_are_read(tmp_path):
+    write(tmp_path, "api/requirements.txt", "a==1\n")
+    write(tmp_path, "worker/requirements/prod.txt", "a==1\nb==2\n")
+    write(tmp_path, "node_modules/x/package.json", '{"dependencies": {"no": "1.0.0"}}')
+    found, _ = scan(tmp_path)
+    assert set(found) == {"a", "b"}
+    assert found["a"].declared_in == ["api/requirements.txt", "worker/requirements/prod.txt"]
+
+
+UV = """
+[[package]]
+name = "mine"
+version = "0.1"
+source = { editable = "." }
+[[package]]
+name = "torch"
+version = "2.3.0"
+source = { registry = "https://pypi.org/simple" }
+"""
+
+
+@pytest.mark.parametrize("name,text", [
+    ("uv.lock", UV), ("poetry.lock", '[[package]]\nname = "torch"\nversion = "2.3.0"\n'),
+    ("Pipfile.lock", '{"default": {"torch": {"version": "==2.3.0"}}}'),
+])
+def test_python_lock_files_give_the_version(tmp_path, name, text):
+    write(tmp_path, name, text)
+    write(tmp_path, "app/pyproject.toml", '[project]\nname="mine"\ndependencies=["Torch>=2", "extra"]\n')
+    found, _ = scan(tmp_path)
+    assert {n: d.version for n, d in found.items()} == {"torch": "2.3.0", "extra": "unknown"}
+
+
+NPM_V3 = """{"lockfileVersion": 3, "packages": {"": {"name": "app"}, "packages/ui": {"version": "1.0.0"},
+"node_modules/ui": {"resolved": "packages/ui", "link": true},
+"node_modules/@a/b": {"version": "1.2.3", "license": "MIT"},
+"node_modules/@a/b/node_modules/c": {"version": "4.0.0-beta.1"}}}"""
+NPM_V1 = """{"lockfileVersion": 1, "dependencies": {"@a/b": {"version": "1.2.3",
+"dependencies": {"c": {"version": "4.0.0-beta.1"}}}, "local": {"version": "file:../x"}}}"""
+PNPM_9 = """lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      ui: {}
+packages:
+
+  '@a/b@1.2.3':
+    resolution: {integrity: x}
+
+  c@4.0.0-beta.1(d@1.0.0):
+    resolution: {integrity: x}
+
+snapshots:
+  zzz@9.9.9: {}
+"""
+PNPM_5 = "packages:\n\n  /@a/b/1.2.3:\n    dev: false\n  /c/4.0.0-beta.1_d@1.0.0:\n    dev: true\n"
+YARN_1 = """# yarn lockfile v1
+
+
+"@a/b@^1.0.0", "@a/b@^1.2.0":
+  version "1.2.3"
+  dependencies:
+    c "^4.0.0"
+
+c@next:
+  version "4.0.0-beta.1"
+"""
+YARN_BERRY = """__metadata:
+  version: 6
+
+"@a/b@npm:^1.0.0":
+  version: 1.2.3
+  resolution: "@a/b@npm:1.2.3"
+
+"c@npm:next":
+  version: 4.0.0-beta.1
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+"""
+
+
+@pytest.mark.parametrize("name,text", [
+    ("package-lock.json", NPM_V3), ("package-lock.json", NPM_V1), ("pnpm-lock.yaml", PNPM_9),
+    ("pnpm-lock.yaml", PNPM_5), ("yarn.lock", YARN_1), ("yarn.lock", YARN_BERRY),
+])
+def test_npm_lock_files(tmp_path, name, text):
+    write(tmp_path, name, text)
+    write(tmp_path, "package.json", '{"dependencies": {"@a/b": "^1.0.0"}}')
+    found, issues = scan(tmp_path)
+    assert {n: d.version for n, d in found.items()} == {"npm:@a/b": "1.2.3", "npm:c": "4.0.0-beta.1"}
+    assert issues == []
+    assert (found["npm:@a/b"].ecosystem, found["npm:@a/b"].package) == ("npm", "@a/b")
+
+
+def test_package_json_without_a_lock(tmp_path):
+    write(tmp_path, "package.json", """{"dependencies": {"a": "1.2.3", "b": "^2.0.0", "c": "workspace:*",
+        "d": "npm:real@3.0.0"}, "devDependencies": {"e": "4.0.0"}}""")
+    write(tmp_path, "bun.lockb", "")
+    found, issues = scan(tmp_path)
+    assert {n: d.version for n, d in found.items()} == {
+        "npm:a": "1.2.3", "npm:b": "unknown", "npm:real": "3.0.0", "npm:e": "4.0.0"}
+    assert "bun.lockb" in issues[0]
+
+
+def test_setup_py_is_read_but_not_run(tmp_path):
+    write(tmp_path, "setup.py", "reqs = ['a==1', 'b>=2']\nsetup(install_requires=reqs)\nraise SystemExit\n")
+    found, issues = scan(tmp_path)
+    assert {n: d.version for n, d in found.items()} == {"a": "1", "b": "unknown"} and not issues
+    write(tmp_path, "setup.py", "setup(install_requires=open('r.txt').read())")
+    assert "setup.py" in scan(tmp_path)[1][0]
+
+
+@pytest.mark.parametrize("url,name", [
+    ("https://github.com/org/tool/archive/1.45.2.zip", "tool"),
+    ("https://example.com/files/tool-1.2.tar.gz", "tool"),
+    ("https://example.com/tool-1.2-py3-none-any.whl", "tool"), ("git+https://h/org/tool.git@v1", "tool"),
+])
+def test_names_from_urls(tmp_path, url, name):
+    write(tmp_path, "requirements.txt", url + "\n")
+    assert set(scan(tmp_path)[0]) == {name}
+
+
+def test_broken_lock_is_reported(tmp_path):
+    write(tmp_path, "web/package-lock.json", "{")
+    assert "web/package-lock.json" in scan(tmp_path)[1][0]

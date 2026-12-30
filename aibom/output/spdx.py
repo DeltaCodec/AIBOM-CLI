@@ -102,6 +102,8 @@ def generate_spdx(
                 else "unknown"
             ),
             "installed": getattr(dep, "installed", True),
+            "ecosystem": getattr(dep, "ecosystem", "PyPI"),
+            "declaredIn": getattr(dep, "declared_in", []),
             "cveStatus": getattr(dep, "cve_status", "not_checked"),
         }
         if dep.vulnerabilities:

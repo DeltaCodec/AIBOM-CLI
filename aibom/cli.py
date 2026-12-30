@@ -648,14 +648,16 @@ def _latest_bom_file() -> Optional[str]:
 
 @main.command()
 @click.argument("bom_file", default=None, required=False, type=click.Path())
-@click.option("--host", default="127.0.0.1", help="Host to bind")
-@click.option("--port", default=8050, type=int, help="Port to bind")
-@click.option("--debug", is_flag=True)
-@click.option("--no-browser", is_flag=True, help="Don't open browser automatically")
+@click.option("--output", "-o", default="veribom-report.html", type=click.Path(dir_okay=False), help="Where to write the page")
+@click.option("--project", default=".", type=click.Path(exists=True, file_okay=False), help="The scanned project, to show the lines of code of each path")
+@click.option("--share", is_flag=True, help="Leave the lines of code out, to send the page to someone else")
+@click.option("--no-browser", is_flag=True, help="Only write the page")
 @click.option("--lang", type=click.Choice(LANGUAGES), default=None,
               help="Language of the page (default: the system's). It can be changed in the page")
-def dashboard(bom_file: Optional[str], host: str, port: int, debug: bool, no_browser: bool, lang: Optional[str]):
-    """Open the result of a scan in the browser.
+def dashboard(bom_file: Optional[str], output: str, project: str, share: bool, no_browser: bool, lang: Optional[str]):
+    """Write the result of a scan as one HTML page and open it.
+
+    The page needs no server and no internet, and sends nothing anywhere.
 
     BOM_FILE defaults to the most recently generated aibom-*.json in the current directory.
     """
@@ -685,18 +687,14 @@ def dashboard(bom_file: Optional[str], host: str, port: int, debug: bool, no_bro
         console.print(f"[#e06c6c]Error:[/] {bom_file} is not valid JSON: {exc}")
         sys.exit(1)
 
-    try:
-        from aibom.dashboard.app import create_app
-        app = create_app(bom_file, lang or default_language())
-        url = f"http://{host}:{port}"
-        console.print(f"[#7dd3b0]Dashboard running at[/] [bold]{url}[/]")
-        if not no_browser:
-            webbrowser.open(url)
-        app.run(host=host, port=port, debug=debug)
-    except ImportError as e:
-        console.print(f"[#e06c6c]Dashboard deps missing:[/] {e}")
-        console.print("Run: pip install veribom[dashboard]")
-        sys.exit(1)
+    from aibom.panel import render
+    target = Path(output)
+    target.write_text(render(bom_data, lang or default_language(), None if share else Path(project)), encoding="utf-8")
+    console.print(f"[#7dd3b0]Page written to[/] [bold]{escape(str(target))}[/]")
+    if not share:
+        console.print("[dim]It may hold lines of your code. Use --share to leave them out before sending it.[/]")
+    if not no_browser:
+        webbrowser.open(target.resolve().as_uri())
 
 
 @main.command()

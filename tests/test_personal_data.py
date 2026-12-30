@@ -145,14 +145,6 @@ def test_public_web_data_is_covered_by_both_laws():
         assert meta["gdpr_relevant"] == meta["lgpd_relevant"], name
 
 
-def test_dashboard_shows_lgpd_flags(minimal_bom):
-    layouts = pytest.importorskip("aibom.dashboard.layouts", exc_type=ImportError)
-    minimal_bom["gdprFlags"] = [{"dataset": "clientes", "regulation": "LGPD", "riskLevel": "HIGH",
-                                 "reason": "keyword"}]
-    page = str(layouts.page_layout(minimal_bom))
-    assert "clientes" in page and "No LGPD flags" not in page
-
-
 class TestModelLineage:
     """Training data is inferred from a model's name, never from its architecture."""
 

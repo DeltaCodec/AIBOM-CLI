@@ -47,12 +47,6 @@ cd AIBOM-CLI
 pip install -e .
 ```
 
-For the Dash dashboard:
-
-```bash
-pip install "veribom[dashboard]"
-```
-
 ---
 
 ## Quick start
@@ -67,7 +61,7 @@ veribom scan ./my-ml-project --output bom.json
 # Scan without hitting external APIs (offline mode)
 veribom scan . --no-hub --no-cve --no-pypi
 
-# Launch the interactive dashboard
+# Open the result in the browser
 veribom dashboard bom.json
 ```
 
@@ -235,13 +229,20 @@ veribom resolve claude-3-5-sonnet-latest us.anthropic.claude-3-5-sonnet-20241022
 
 ### `veribom dashboard [BOM_FILE]`
 
+Writes the result as one HTML page, in Portuguese and English, and opens it. The page shows who receives
+the data, the lines of code that prove it, what to fix first, every package and the LGPD checks. It works
+without a server and without the internet, and sends nothing anywhere.
+
 | Flag | Default | Description |
 |---|---|---|
-| `--host` | `127.0.0.1` | Host to bind |
-| `--port` | `8050` | Port to bind |
+| `--output / -o` | `veribom-report.html` | Where to write the page |
+| `--share` | off | Leave the lines of code out, to send the page to someone else |
+| `--project` | `.` | The scanned project, where the lines of code are read |
 | `--lang` | the system's | `pt` or `en`. It can also be changed in the page |
-| `--no-browser` | off | Do not open the browser |
-| `--debug` | off | Enable Dash debug mode |
+| `--no-browser` | off | Only write the page |
+
+The flag beside each company is the country of the company, not where the data is processed. Names and logos
+belong to their companies; veribom is not affiliated with them.
 
 ---
 
@@ -326,3 +327,8 @@ To report a vulnerability, follow the process in [SECURITY.md](SECURITY.md). Ple
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+The page of `veribom dashboard` includes the fonts [Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk)
+and [Spline Sans Mono](https://github.com/SorkinType/SplineSansMono) (SIL OFL 1.1), icons from
+[Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT) and flags from
+[flag-icons](https://github.com/lipis/flag-icons) (MIT). Their licenses are in `aibom/panel/assets`.

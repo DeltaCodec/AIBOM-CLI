@@ -37,7 +37,7 @@ We will credit reporters in the advisory unless anonymity is requested.
 In scope:
 
 - The `veribom` Python package on PyPI
-- Code in this repository, including the Dash dashboard
+- Code in this repository, including the page written by `veribom dashboard`
 - GitHub Actions workflows in `.github/workflows/`
 
 Out of scope:

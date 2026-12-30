@@ -53,7 +53,7 @@ _COUNTRY = {
     "Zhipu AI": "CN", "SiliconFlow": "CN", "ByteDance (Doubao)": "CN", "ElevenLabs": "US",
     "Deepgram": "US", "AssemblyAI": "US", "Cerebras": "US", "NVIDIA": "US",
     "iFlytek (Spark)": "CN", "MiniMax": "CN", "Baidu (Qianfan)": "CN", "Tencent (Hunyuan)": "CN",
-    "Dify": "US", "302.AI": "CN", "Cloudflare (Workers AI)": "US", "Stability AI": "US", "Voyage AI": "US", "fal": "US",
+    "Dify": "US", "Cloudflare (Workers AI)": "US", "Stability AI": "GB", "Voyage AI": "US", "fal": "US",
 }
 LOCAL = "local model"
 UNKNOWN = "unknown provider"

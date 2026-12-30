@@ -1,0 +1,122 @@
+"""The page written by `veribom dashboard`."""
+import json
+import re
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from test_languages import _EN, _PT, full_bom
+
+from aibom.cli import main
+from aibom.panel import build, render
+from aibom.scanner.llm_apis import _COUNTRY
+
+PANEL = Path(__file__).parent.parent / "aibom" / "panel"
+
+
+def headline(bom, lang="en"):
+    return "".join(text for text, _ in build(bom)["text"][lang]["headline"])
+
+
+def call(**values):
+    return {"provider": "OpenAI", "providerCountry": "US", "file": "app/chat.py", "line": 3, "content": "user_content", "personalFields": [],
+            "userContent": [{"kind": "typed", "where": "app/chat.py:1", "proven": True}]} | values
+
+
+def test_both_languages(minimal_bom):
+    data = build(full_bom(minimal_bom))
+
+    def words(node):
+        if isinstance(node, str):
+            return [node]
+        return [w for n in (node.values() if isinstance(node, dict) else node if isinstance(node, (list, tuple)) else []) for w in words(n)]
+    pt, en = words(data["text"]["pt"]), words(data["text"]["en"])
+    assert "Falta a base legal." in pt and "The legal basis is missing." in en
+    assert not [w for w in en if " " in w and _PT.search(w)]
+    assert not [w for w in pt if " " in w and _EN.search(re.sub(r"--[\w-]+|\bdatasets?\b", "", w))]
+
+
+def test_every_text_of_the_script_has_two_languages():
+    script = (PANEL / "panel.js").read_text(encoding="utf-8")
+    table = script[script.index("const W={"):script.index("\n};")]
+    pairs = dict(re.findall(r'(\w+):\[("(?:[^"\\]|\\.)*","(?:[^"\\]|\\.)*")\]', table))
+    assert len(pairs) == len(re.findall(r"\w+:\[", table)) > 80
+    for key, pair in pairs.items():
+        pt, en = json.loads(f"[{pair}]")
+        assert pt and en and set(re.findall(r"\{\d\}", pt)) == set(re.findall(r"\{\d\}", en)), key
+    assert not set(re.findall(r'\bw\("(\w+)"[,)]', script)) - set(pairs)
+
+
+def test_headline(minimal_bom):
+    assert headline(minimal_bom | {"name": "AI-BOM: demo v0.0.0", "llmApiCalls": [call()]}) == "demo sends what people type to OpenAI, a US company."
+    likely = call(userContent=[{"kind": "typed", "where": "a.py:1", "proven": False}])
+    assert "probably sends" in headline(minimal_bom | {"llmApiCalls": [likely]})
+    assert "provavelmente envia" in headline(minimal_bom | {"llmApiCalls": [likely]}, "pt")
+    apart = call(userContent=[{"kind": "typed", "where": "a.py:1", "proven": False, "linked": False}])
+    assert "was not seen" in headline(minimal_bom | {"llmApiCalls": [apart]}) and "sends" not in headline(minimal_bom | {"llmApiCalls": [apart]})
+    assert "unknown" in headline(minimal_bom | {"llmApiCalls": [call(content="undetermined", userContent=[])]})
+    assert "no sign of AI" in headline(minimal_bom)
+
+
+def test_calls_in_tests_are_left_out(minimal_bom):
+    assert build(minimal_bom | {"llmApiCalls": [call(file="tests/test_chat.py")]})["flows"] == []
+
+
+def test_flaws_that_were_not_checked_are_not_zero(minimal_bom):
+    bom = minimal_bom | {"elements": [{"SPDXID": "SPDXRef-Dep-1", "name": "p", "versionInfo": "1", "vulnerabilitiesChecked": False}],
+                         "summary": minimal_bom["summary"] | {"totalDependencies": 1}}
+    from aibom.compliance.verdict import evaluate
+    row = next(r for r in evaluate(bom).rows if r.label == "Vulnerabilities")
+    assert build(bom)["flawsUnchecked"] == (row.status == "unverified")
+
+
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "chat.py").write_text('text = input()\nkey = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"\nclient.create(text)\n')
+    return tmp_path
+
+
+def test_code_is_shown_without_keys(minimal_bom, project):
+    bom = minimal_bom | {"llmApiCalls": [call()], "createdAt": "2999-01-01T00:00:00Z"}
+    page = render(bom, "pt", project)
+    assert "client.create(text)" in page and "sk-proj-abc" not in page
+    assert [mark for _, _, mark in build(bom, "pt", project)["flows"][0]["code"][0]["lines"]] == ["in", "", "out"]
+    assert "client.create(text)" not in render(bom, "pt")
+
+
+def test_code_changed_after_the_scan_or_outside_the_project_is_not_shown(minimal_bom, project):
+    old = minimal_bom | {"llmApiCalls": [call()], "createdAt": "2001-01-01T00:00:00Z"}
+    assert build(old, "pt", project)["flows"][0]["code"] == []
+    (project / "secret.py").write_text("a\nb\nc\n")
+    outside = minimal_bom | {"llmApiCalls": [call(file="../secret.py", userContent=[])], "createdAt": "2999-01-01T00:00:00Z"}
+    assert build(outside, "pt", project / "app")["flows"][0]["code"] == []
+
+
+def test_names_from_the_project_cannot_run_and_nothing_is_loaded_from_outside(minimal_bom):
+    evil = "</script><script>alert(1)</script>"
+    page = render(minimal_bom | {"name": evil, "llmApiCalls": [call(file=evil + ".py", provider=evil)]})
+    assert page.count("<script") == 1 and page.count("</script>") == 1
+    assert "default-src 'none'" in page and "%%" not in page
+    assert not re.search(r"""(?:src|href)=["']?https?:|url\(["']?https?:|@import|fetch\(|XMLHttpRequest|WebSocket|sendBeacon""", page)
+
+
+def test_a_command_with_strange_characters_is_not_offered(minimal_bom):
+    bom = minimal_bom | {"firstActions": [{"level": "act", "kind": "upgrade", "package": "p", "versions": ["1"], "direct": True, "to": "2", "flaws": 1,
+                                           "critical": 1, "exploited": 0, "files": [], "bigJump": False, "summary": "", "command": "pip install p; rm -rf ~"}]}
+    assert build(bom)["text"]["en"]["actions"][0]["command"] == ""
+
+
+def test_countries_have_a_flag_and_a_name():
+    flags = json.loads((PANEL / "assets" / "flags.json").read_text(encoding="utf-8"))
+    assert set(_COUNTRY.values()) <= set(flags)
+    brands = json.loads((PANEL / "assets" / "brands.json").read_text(encoding="utf-8"))
+    assert set(brands) <= {*_COUNTRY, "302.AI"} and not re.search(r"<script|\son\w+=|https?:", json.dumps(brands) + json.dumps(flags))
+
+
+def test_command(minimal_bom, tmp_path):
+    bom, out = tmp_path / "bom.json", tmp_path / "page.html"
+    bom.write_text(json.dumps(minimal_bom))
+    result = CliRunner().invoke(main, ["dashboard", str(bom), "-o", str(out), "--no-browser", "--lang", "pt"])
+    assert result.exit_code == 0, result.output
+    assert '"lang":"pt"' in out.read_text(encoding="utf-8") and "--share" in result.output

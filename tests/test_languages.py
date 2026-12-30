@@ -1,4 +1,4 @@
-"""Every text of the report and of the dashboard exists in Portuguese and in English."""
+"""Every text of the report and of the page exists in Portuguese and in English."""
 import ast
 import re
 from pathlib import Path
@@ -112,7 +112,7 @@ def test_project_about_health(tmp_path, name, readme, expected):
 
 
 def full_bom(minimal_bom):
-    """One of everything that the dashboard can show."""
+    """One of everything that the page can show."""
     return minimal_bom | {
         "name": "AI-BOM: demo v0.0.0", "createdAt": "2026-01-02T03:04:05Z",
         "summary": minimal_bom["summary"] | {"totalDependencies": 14, "aboutHealth": True, "nonCompliantLicenses": 1},
@@ -137,34 +137,3 @@ def full_bom(minimal_bom):
         "scanIssues": ["x: y"], "aiNotAnalyzed": ["c.js"],
         "firstActions": [{"level": "review", "kind": "user_content", "origins": ["typed"], "proven": True, "linked": True, "from": "a.py:1",
                           "providers": ["OpenAI"], "where": "a.py:2", "aboutHealth": True}]}
-
-
-def _words(node) -> list[str]:
-    """The texts of a page, in the order in which they are read."""
-    if isinstance(node, (list, tuple)):
-        return [w for n in node for w in _words(n)]
-    if isinstance(node, str):
-        return [node]
-    return _words(getattr(node, "children", None)) if node is not None and hasattr(node, "children") else []
-
-
-def test_dashboard_in_both_languages(minimal_bom):
-    layouts = pytest.importorskip("aibom.dashboard.layouts", exc_type=ImportError)
-    bom = full_bom(minimal_bom)
-    pt, en = _words(layouts.page_layout(bom, "pt")), _words(layouts.page_layout(bom, "en"))
-    assert "AGIR AGORA" in pt and "ACT NOW" in en
-    assert "Falta a base legal." in pt and "The legal basis is missing." in en
-    data = {"Datasets", "Dataset", "Status", "LGPD", "Script", "OK", "ok"}
-    assert not [w for w in pt if w not in data and _EN.search(re.sub(r"--[\w-]+|\bdatasets?\b", "", w)) and " " in w]
-    assert not [w for w in en if _PT.search(w) and " " in w]
-    assert len(layouts.sections(bom, "pt")) == 5 and layouts.sections(bom, "pt")[0] == ("overview", "Resumo")
-
-
-def test_dashboard_of_an_empty_project_and_of_a_big_one(minimal_bom):
-    layouts = pytest.importorskip("aibom.dashboard.layouts", exc_type=ImportError)
-    from aibom.dashboard.charts import flaws_bar
-    assert [key for key, _ in layouts.sections(minimal_bom, "en")] == ["overview", "packages", "privacy"]
-    layouts.page_layout(minimal_bom, "pt")
-    big = minimal_bom | {"cvesByPackage": {f"p{i}==1": [{"severity": "HIGH"}] * (i + 1) for i in range(700)}}
-    fig, height = flaws_bar(big, "en")
-    assert len(fig.data[0].y) == 10 and height < 400       # it was 17 thousand pixels tall

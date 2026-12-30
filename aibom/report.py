@@ -16,7 +16,7 @@ from aibom.messages import lgpd_text
 
 LANGUAGES = ("pt", "en")
 
-_COUNTRIES_PT = {"US": "EUA", "FR": "França", "CA": "Canadá", "CN": "China", "BR": "Brasil"}
+_COUNTRIES_PT = {"US": "EUA", "FR": "França", "CA": "Canadá", "CN": "China", "BR": "Brasil", "GB": "Reino Unido"}
 _TEXT = {
     "pt": {
         ACTION_REQUIRED: "AGIR AGORA", NEEDS_ATTENTION: "REVISAR",

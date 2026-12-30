@@ -141,39 +141,20 @@ def _agree(words: str, one: bool) -> str:
     return words
 
 
-_PAGE_PT = {         # everything else in the dashboard
-    "Overview": "Resumo", "Packages": "Bibliotecas", "AI and models": "IA e modelos", "Datasets": "Datasets", "Privacy": "Privacidade",
-    "History": "Histórico", "AI services": "Serviços de IA", "Models": "Modelos", "Known flaws": "Falhas conhecidas", "Verdict": "Resultado",
-    "What to do": "O que fazer", "Why": "Por quê", "How": "Como", "Checks": "Verificações", "Licenses": "Licenças",
-    "Vulnerabilities": "Falhas", "Coverage": "Cobertura", "LLM APIs": "APIs de IA", "LGPD": "LGPD",
-    "Flaws by severity": "Falhas por gravidade", "Packages with the most flaws": "Bibliotecas com mais falhas",
-    "CRITICAL": "CRÍTICA", "HIGH": "ALTA", "MODERATE": "MÉDIA", "MEDIUM": "MÉDIA", "LOW": "BAIXA", "UNKNOWN": "SEM NOTA", "NONE": "NENHUMA",
-    "Package": "Biblioteca", "Version": "Versão", "License": "Licença", "Flaws": "Falhas", "License status": "Licença: situação",
-    "ok": "ok", "to review": "a revisar", "unknown": "desconhecida",
-    "No packages found": "Nenhuma biblioteca encontrada", "No known flaws or licenses to review": "Nenhuma falha conhecida nem licença a revisar",
-    "Show the other {n} packages, with no known flaw or license to review": "Mostrar as outras {n} bibliotecas, sem falha conhecida nem licença a revisar",
-    "{n} not checked for flaws": "{n} sem verificação de falhas",
-    "Provider": "Fornecedor", "Based in": "Sede", "Model": "Modelo", "Personal data": "Dados pessoais", "Seen in": "Visto em",
-    "pinned": "fixa", "unpinned": "não fixa", "not determined": "não sei", "yes": "sim", "yes, sensitive": "sim, sensíveis",
-    "possible": "pode haver", "none found": "nenhum visto", "Library": "Biblioteca", "Size": "Tamanho", "Integrity": "Integridade",
-    "TAMPERED": "ADULTERADO", "OK": "OK", "NOT VERIFIED": "NÃO VERIFICADO", "Training scripts": "Scripts de treino", "Script": "Script", "Path": "Caminho",
-    "Dataset": "Dataset", "Source": "Origem", "Confidence": "Confiança", "Status": "Situação", "REVIEW": "REVISAR",
-    "CONFIRMED": "CONFIRMADO", "INFERRED": "DEDUZIDO", "Risk": "Risco", "Reason": "Motivo", "Law": "Lei", "Sensitive": "Sensível",
-    "Personal data in files": "Dados pessoais em arquivos", "File": "Arquivo", "Columns": "Colunas", "In git": "No Git", "Yes": "Sim", "No": "Não",
-    "Datasets to review": "Datasets a revisar", "What is sent to each AI": "O que é enviado a cada IA", "Where": "Onde", "What": "O quê",
-    "what people send, may hold personal data": "o que as pessoas enviam, pode conter dado pessoal",
-    "LGPD declaration": "Declaração da LGPD", "Contradiction": "Contradição", "To confirm": "A confirmar", "Pending": "Pendente",
-    "Treatment": "Tratamento", "What was seen": "O que foi visto", "Article": "Norma",
-    "EU AI Act risk": "Risco na lei europeia de IA", "HIGH RISK": "ALTO", "LIMITED": "LIMITADO", "MINIMAL": "MÍNIMO",
-    "Nothing found about personal data": "Nada encontrado sobre dados pessoais", "Date": "Data", "Result": "Resultado",
-    "Results over time": "Resultados ao longo do tempo", "Generated on {date}": "Gerado em {date}",
-    "Could not open the file": "Não consegui abrir o arquivo",
-    "This is not legal advice. The legal checks were not reviewed by a lawyer.":
-        "Isto não é parecer jurídico. As verificações legais não foram revisadas por um advogado.",
-    "Datasets in the project": "Datasets no projeto",
+_PAGE_PT = {         # labels of the page that come from the scan
+    "Packages": "Bibliotecas", "Datasets": "Datasets", "Privacy": "Privacidade", "Models": "Modelos",
+    "Known flaws": "Falhas conhecidas", "Licenses": "Licenças", "Vulnerabilities": "Falhas", "Coverage": "Cobertura",
+    "LLM APIs": "APIs de IA", "LGPD": "LGPD", "CRITICAL": "CRÍTICA", "HIGH": "ALTA", "MODERATE": "MÉDIA", "MEDIUM": "MÉDIA",
+    "LOW": "BAIXA", "UNKNOWN": "SEM NOTA", "Package": "Biblioteca", "Version": "Versão", "License": "Licença",
+    "to review": "a revisar", "unknown": "desconhecida", "Provider": "Fornecedor", "Based in": "Sede", "Model": "Modelo",
+    "Personal data": "Dados pessoais", "Seen in": "Visto em", "yes": "sim", "possible": "pode haver",
+    "none found": "nenhum visto", "Integrity": "Integridade", "TAMPERED": "ADULTERADO", "OK": "OK",
+    "NOT VERIFIED": "NÃO VERIFICADO", "Path": "Caminho", "Confidence": "Confiança", "REVIEW": "REVISAR",
+    "CONFIRMED": "CONFIRMADO", "INFERRED": "DEDUZIDO", "File": "Arquivo", "Contradiction": "Contradição",
+    "To confirm": "A confirmar", "Pending": "Pendente", "Date": "Data",
 }
 
 
-def page(text: str, lang: str, **values: object) -> str:
-    """A fixed text of the dashboard. A text without a translation is an error, not a gap."""
-    return (_PAGE_PT[text] if lang == "pt" else text).format(**values)
+def page(text: str, lang: str) -> str:
+    """A label of the page. A text without a translation is an error, not a gap."""
+    return _PAGE_PT[text] if lang == "pt" else text

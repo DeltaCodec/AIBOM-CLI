@@ -25,6 +25,7 @@ CONTRADICTION = "contradiction"   # the declaration contradicts itself, the law'
 CONFIRM = "confirm"               # the code suggests something a person has to check
 PENDING = "pending"               # an answer is missing
 
+_SENT_BY_PEOPLE = {"typed": "texto", "message": "mensagens", "file": "arquivos", "voice": "voz", "page": "página aberta"}
 # Words that say nothing about the purpose: "melhorar os nossos serviços"
 _VAGUE = set("""a ao aos as o os e ou de do da dos das em no na nos nas para por com um uma nosso nossa nossos nossas meu minha seu sua seus suas
     melhorar melhoria melhorias aprimorar otimizar oferecer prestar uso usar utilizar utilizacao analisar analise analises dados dado informacoes
@@ -337,7 +338,7 @@ def _providers(d: Declaration, facts: Facts) -> Iterator[Finding]:
             continue
         personal = [c for c in calls if c["content"] == "personal"]
         evidence = [f"{c['file']}:{c['line']}" + (
-            f" ({', '.join(f['field'] for f in c['personalFields'][:4])})" if c["personalFields"] else "")
+            f" ({', '.join(_SENT_BY_PEOPLE.get(f['field'], f['field']) for f in c['personalFields'][:4])})" if c["personalFields"] else "")
             for c in (personal or calls)[:5]]
         shared = any(same_party(s.who, provider) for t in d.treatments for s in t.sharing)
         denied = next((who for who in d.no_personal_data if same_party(who, provider)), None)

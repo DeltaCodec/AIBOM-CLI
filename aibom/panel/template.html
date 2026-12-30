@@ -12,7 +12,7 @@ h1,h2,h3{font-weight:600;letter-spacing:-.022em;text-wrap:balance}p{text-wrap:pr
 
 /* the marker */
 .mk{position:relative;display:inline-block;padding:0 .1em;margin:0 -.04em;color:inherit;isolation:isolate}
-.mk::before{content:"";position:absolute;z-index:-1;inset:.1em -.02em .04em;background:var(--mark);border-radius:.05em .14em .07em .12em;transform:scaleX(var(--k,0)) skewX(-3deg);transform-origin:0 50%;transition:transform .62s cubic-bezier(.65,0,.2,1) var(--d,0s)}
+.mk::before{content:"";position:absolute;z-index:-1;inset:.1em -.02em -.02em;background:var(--mark);border-radius:.05em .14em .07em .12em;transform:scaleX(var(--k,0)) skewX(-3deg);transform-origin:0 50%;transition:transform .62s cubic-bezier(.65,0,.2,1) var(--d,0s)}
 .on .mk::before,.mk.on::before{--k:1}.on .mk,.mk.on{color:var(--on-mark);transition:color .25s calc(var(--d,0s) + .22s)}
 
 /* bar */

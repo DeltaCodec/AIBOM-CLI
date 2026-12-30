@@ -27,6 +27,8 @@ _VERDICT_PT = [      # English phrase → Portuguese; longer ones first
     (r"No flags", "Nada encontrado"),
     (r"(\d+) datasets? flagged HIGH risk", r"\1 dataset(s) de ALTO risco"), (r"(\d+) datasets? flagged", r"\1 dataset(s) apontados"),
     (r"personal data, some sensitive, may be sent to (.+) \(", r"dados pessoais, alguns sensíveis, podem ir para \1 ("),
+    (r"\((?=[^()]*\b(?:messages|files|voice|open page|text)\b)([^()]*)\)$", lambda m: "(" + ", ".join(
+        {"text": "texto", "messages": "mensagens", "files": "arquivos", "voice": "voz", "open page": "página aberta"}.get(w, w) for w in m[1].split(", ")) + ")"),
     (r"personal data may be sent to (.+), according to a language model \((\d+) of (\d+) with evidence in the code\)",
      r"dados pessoais podem ir para \1, segundo um LLM (\2 de \3 com prova no código)"),
     (r"personal data may be sent to (.+) \(", r"dados pessoais podem ir para \1 ("),

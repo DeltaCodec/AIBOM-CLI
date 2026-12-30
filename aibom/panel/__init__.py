@@ -84,6 +84,7 @@ def build(bom: dict, lang: str = "en", project: Path | None = None) -> dict:
     return {
         "project": name, "created": bom.get("createdAt", "")[:16], "lang": lang, "providers": providers, "flows": flows[:_MAX_FLOWS],
         "more": max(0, len(flows) - _MAX_FLOWS), "calls": sum(len(f["at"]) for f in flows), "userInput": bom.get("summary", {}).get("userInput", "review"),
+        "answered": any(f["category"] == "user_content" for c in bom.get("llmApiCalls", []) for f in c["personalFields"]),
         "health": bool(bom.get("summary", {}).get("aboutHealth")), "verdict": evaluate(bom).overall, "packages": _packages(bom),
         "flawsUnchecked": rows.get("Vulnerabilities") == "unverified", "incomplete": "unverified" in rows.values(),
         "text": {x: _text(bom, x, name, providers, flows) for x in LANGS},
@@ -142,7 +143,9 @@ def _flows(bom: dict, project: Path | None) -> tuple[list[dict], list[dict]]:
 def _sent(c: dict, provider: int) -> dict:
     """One call that sends something, as a path of the page."""
     origins = c.get("userContent", [])
-    personal = c["content"] == "personal"
+    # With `user_input: personal` the content itself counts as personal, and there is no field to name
+    named = [f for f in c["personalFields"] if f["category"] != "user_content"]
+    personal = c["content"] == "personal" and bool(named or not origins)
     state = "personal" if personal else "proven" if any(o["proven"] for o in origins) else (
         "likely" if any(o.get("linked", True) for o in origins) else "unlinked")
     if state in ("personal", "proven"):
@@ -151,8 +154,8 @@ def _sent(c: dict, provider: int) -> dict:
     return {
         "provider": provider, "file": c["file"], "line": c["line"], "at": [f"{c['file']}:{c['line']}"], "models": [c["model"]] if c.get("model") else [],
         "regions": [[c["region"], *_place(c.get("regionCountry"))]] if c.get("region") else [], "state": state, "kinds": list(dict.fromkeys(o["kind"] for o in origins)), "name": _flow_name(c),
-        "fields": [[f["field"], *_DATA.get(f["category"], (f["label"], f["label"]))] for f in c["personalFields"]] if personal else [],
-        "sensitive": personal and any(f["sensitive"] for f in c["personalFields"]), "from": list(dict.fromkeys(o["where"] for o in origins)),
+        "fields": [[f["field"], *_DATA.get(f["category"], (f["label"], f["label"]))] for f in named] if personal else [],
+        "sensitive": personal and any(f["sensitive"] for f in named), "from": list(dict.fromkeys(o["where"] for o in origins)),
     }
 
 

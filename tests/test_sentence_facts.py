@@ -60,3 +60,9 @@ def test_address_in_a_settings_file(tmp_path):
 def test_a_label_and_an_ai_agent_are_not_people():
     from aibom.scanner.llm_apis import personal_name
     assert personal_name("display_name") is personal_name("agentName") is None and personal_name("patient_name")
+
+
+def test_audio_to_be_transcribed_is_voice(tmp_path):
+    code = ("from fastapi import FastAPI, UploadFile\nfrom groq import Groq\napp = FastAPI()\n@app.post('/x')\nasync def x(audio: UploadFile):\n"
+            "    return Groq().audio.transcriptions.create(model='w', file=await audio.read())\n")
+    assert [o.kind for c in scan(tmp_path, a_py=code) for o in c.origins] == ["voice"]

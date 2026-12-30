@@ -146,7 +146,7 @@ def describe(a: dict, lang: str) -> Item:
                     "baixe de novo da origem e compare" if pt else "download it again and compare")
     if kind == "lgpd":
         return Item(a["level"], f"LGPD: {a['treatment'] or ('declaração' if pt else 'declaration')}",
-                    f"{lgpd_text(a['message'], lang)} ({a['article']})",
+                    lgpd_text(a["message"], lang) + ("" if a["article"] in a["message"] else f" ({a['article']})"),
                     "corrija o projeto ou a seção lgpd do aibom.yaml" if pt else
                     "fix the project or the lgpd section of aibom.yaml")
     if kind == "personal_sent":

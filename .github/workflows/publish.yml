@@ -30,6 +30,14 @@ jobs:
       - name: Install build tools
         run: pip install hatch
 
+      # PyPI does not hold the pictures and pages of the README: point them at this release
+      - name: Make the links of the README absolute
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          raw="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG" page="https://github.com/$GITHUB_REPOSITORY/blob/$TAG"
+          sed -i -E "s#(src|srcset)=\"docs/#\\1=\"$raw/docs/#g; s#href=\"([A-Za-z][A-Za-z./-]*)\"#href=\"$page/\\1\"#g; s#\]\(([A-Za-z][A-Za-z./-]*)\)#]($page/\\1)#g" README.md
+
       - name: Build
         run: hatch build
 

@@ -200,3 +200,11 @@ def test_a_company_chosen_in_the_settings(minimal_bom):
     assert headline(bom) == "demo sends what people type to an AI that depends on the settings: OpenAI or Groq." and also(bom) == ""
     more = bom | {"llmApiCalls": bom["llmApiCalls"] + [call(provider=p, file=f"{p}.py", content="undetermined", userContent=[]) for p in ("xAI", "Cohere")]}
     assert headline(more, "pt").endswith("para uma IA que depende da configuração: OpenAI, Groq, xAI e mais 1.")
+
+
+def test_a_clinic_that_answered_that_people_send_personal_data(minimal_bom):
+    from aibom.output import count_user_content_as_personal
+    bom = minimal_bom | {"name": "AI-BOM: demo v0.0.0", "llmApiCalls": [call(personalFields=[], userContent=[{"kind": "voice", "where": "a.py:1", "proven": True}])]}
+    count_user_content_as_personal(bom)
+    page = build(bom)
+    assert headline(bom, "pt") == "O demo envia a voz para a OpenAI, empresa dos Estados Unidos." and page["answered"]

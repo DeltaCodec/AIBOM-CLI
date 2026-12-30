@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8">
+<!-- The cover of the README. Open with ?lang=en|pt&theme=light|dark and photograph #hero at 2x (1280 x 560). -->
+<style>
+@font-face{font-family:SG;src:url(../../aibom/panel/assets/schibsted-grotesk.woff2);font-weight:400 900}
+@font-face{font-family:SM;src:url(../../aibom/panel/assets/spline-sans-mono.woff2);font-weight:300 700}
+*{box-sizing:border-box;margin:0}body{background:transparent}
+#hero{--bg:#f6f6f4;--ink:#131313;--soft:#5e5e5a;--code:#151515;--edge:transparent;width:1280px;height:560px;position:relative;overflow:hidden;border-radius:28px;background:var(--bg);color:var(--ink);font-family:SG;-webkit-font-smoothing:antialiased}
+.dark #hero{--bg:#1a1a19;--ink:#f3f3ef;--soft:#a5a59e;--code:#0c0c0b;--edge:#30302d}
+.logo{position:absolute;left:56px;top:44px;font-size:34px;font-weight:750;letter-spacing:-.045em}
+h1{position:absolute;left:56px;top:138px;width:630px;font-size:50px;line-height:1.18;font-weight:600;letter-spacing:-.03em}
+mark{background:none;color:#131313;position:relative;padding:0 .1em;margin:0 -.04em;isolation:isolate;white-space:nowrap;display:inline-block}
+mark::before{content:"";position:absolute;z-index:-1;inset:.12em -.02em -.03em;background:#ffe14d;border-radius:.05em .14em .07em .12em;transform:skewX(-3deg)}
+p{position:absolute;left:56px;bottom:46px;width:560px;font-size:20.5px;line-height:1.42;color:var(--soft)}
+.code{position:absolute;left:748px;top:112px;width:620px;height:520px;background:var(--code);border:1px solid var(--edge);border-radius:20px;color:#f3f3ef;font:400 17px/1 SM;padding:30px 0}
+.code header{color:#8d8d86;font-size:15.5px;padding:0 30px 22px}.code div{height:38px;display:flex;align-items:center;padding-left:30px;white-space:pre}
+.code i{font-style:normal;color:#77776f;width:40px}.code .hit{background:#ffe14d;color:#131313;margin-left:14px;padding-left:16px;border-radius:7px 0 0 7px;font-weight:500}.code .hit i{color:#131313}
+.tag{position:absolute;left:0;font:600 16px SG;background:var(--bg);color:var(--ink);border-radius:9px;padding:8px 13px;transform:translateX(calc(-100% + 10px));box-shadow:0 8px 24px -10px #000a}.dark .tag{background:#f3f3ef;color:#131313}
+</style><body><div id="hero"><span class="logo">veribom</span><h1></h1><p></p><div class="code"></div></div>
+<script>
+const q=new URLSearchParams(location.search),pt=q.get("lang")=="pt";if(q.get("theme")=="dark")document.body.className="dark";
+document.querySelector("#hero").lang=pt?"pt":"en";
+document.querySelector("h1").innerHTML=pt?"O app envia o que as pessoas <mark>digitam</mark>, incluindo <mark>dados de saúde</mark>, para a <mark>OpenAI</mark>.":"The app sends what people <mark>type</mark>, including <mark>health data</mark>, to <mark>OpenAI</mark>.";
+document.querySelector("p").textContent=pt?"O veribom lê o código do seu projeto, diz isso em uma frase e mostra as linhas que provam. O código não sai da sua máquina.":"veribom reads the code of your project, says it in one sentence and shows the lines that prove it. Your code does not leave your machine.";
+const L=pt?["@app.post(\"/atendimento\")","def atender(relato: Relato):","    texto = f\"Sinto: {relato.sintomas}\"","","    resposta = client.chat","        .completions.create(","            model=\"gpt-4o\",","            messages=[pergunta(texto)],","        )"]:["@app.post(\"/intake\")","def intake(report: Report):","    text = f\"I feel: {report.symptoms}\"","","    answer = client.chat","        .completions.create(","            model=\"gpt-4o\",","            messages=[question(text)],","        )"];
+document.querySelector(".code").innerHTML=`<header>${pt?"app/atendimento.py":"app/intake.py"}</header>`+L.map((s,i)=>`<div class="${i==2||i==5?"hit":""}"><i>${i+16}</i>${s}</div>`).join("")+`<span class="tag" style="top:145px">${pt?"entra aqui":"comes in here"}</span><span class="tag" style="top:259px">${pt?"sai aqui":"goes out here"}</span>`;
+</script>

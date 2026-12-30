@@ -493,6 +493,10 @@ def scan_llm_apis(
     _name_unknown_providers(calls, modules)
     _same_project(calls, py_texts | js_texts)
     texts = {f: t for f, t in (py_texts | js_texts).items() if not TEST_FILE.search(f)}
+    for c in calls:                        # a file given to be transcribed is somebody's voice
+        lines = texts.get(c.file, "").splitlines()[max(0, c.line - 1):c.line + 2]
+        if any(o.kind == "file" for o in c.origins) and re.search(r"audio\.transcri|audio\.translations|whisper|\btranscribe\(", "\n".join(lines)):
+            c.origins = [Origin("voice", o.where, o.proven, o.linked) if o.kind == "file" else o for o in c.origins]
     _files(calls, texts)
     everywhere = {p: project_region(p, texts) for p in {c.provider for c in calls}}
     for c in calls:

@@ -1,0 +1,108 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-pt-dark.png">
+    <img src="docs/images/hero-pt-light.png" alt="veribom. O app envia o que as pessoas digitam, incluindo dados de saúde, para a OpenAI. Ao lado, as duas linhas de código por onde o dado entra e sai." width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>Português</b> · <a href="docs/reference.md">Referência (em inglês)</a> · <a href="CHANGELOG.md">Mudanças</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml"><img src="https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://pypi.org/project/veribom/"><img src="https://img.shields.io/pypi/v/veribom.svg?color=131313" alt="Versão no PyPI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-131313.svg" alt="Licença MIT"></a>
+</p>
+
+**O veribom diz para quais empresas de IA o seu projeto envia dados das pessoas, e mostra as linhas que provam.** Também aponta
+quais bibliotecas atualizar primeiro e compara o que você declara para a LGPD com o que o código faz.
+
+## Experimente
+
+```bash
+pip install veribom
+veribom scan .
+veribom dashboard
+```
+
+O último comando abre uma página HTML. Ela funciona sem servidor e sem internet.
+
+## O que você vê
+
+### Resumo: uma frase, e o caminho por trás dela
+
+<img src="docs/images/overview-pt.png" alt="A aba Resumo: uma frase diz o que é enviado e para quem, e um desenho vai do que as pessoas digitam, passando por cada arquivo, até a OpenAI, a Groq e a Anthropic." width="100%">
+
+### A prova: clique em um caminho e leia o código
+
+<img src="docs/images/proof-pt.png" alt="Um painel sobre a página com o código de app/atendimento.py. A linha por onde o dado entra e a linha por onde ele sai estão marcadas." width="100%">
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><b>Pendências</b><br>O que corrigir, do mais urgente ao menos.<br><br><img src="docs/images/todo-pt.png" alt="A aba Pendências, com cinco tarefas em ordem de urgência."></td>
+    <td width="50%" valign="top"><b>Bibliotecas</b><br>Cada biblioteca, suas falhas conhecidas e sua licença.<br><br><img src="docs/images/packages-pt.png" alt="A aba Bibliotecas, com uma barra de falhas por gravidade em cada biblioteca."></td>
+  </tr>
+</table>
+
+### Privacidade: a LGPD, os arquivos e cada verificação
+
+<img src="docs/images/privacy-pt.png" alt="A aba Privacidade: contradições e respostas pendentes da declaração da LGPD, um arquivo com dado pessoal que está no Git e o resultado de cada verificação." width="100%">
+
+<sub>As imagens são de um scan de verdade em um projeto inventado. Ninguém nele existe.</sub>
+
+## O que ele confere
+
+| | |
+|---|---|
+| **Dados enviados à IA** | O que as pessoas digitam, falam ou enviam, e campos pessoais como `sintomas` ou `cpf`, seguidos até a chamada que os envia. Python, JavaScript, TypeScript e fluxos do n8n |
+| **Quem recebe** | A empresa, o país dela, a região que o código pede e o que a empresa publica sobre onde processa os dados |
+| **Arquivos com dado pessoal** | Colunas de arquivos CSV, JSON, Parquet e SQL, e se o arquivo está no Git |
+| **Bibliotecas** | Falhas conhecidas, começando pelas que já são usadas em ataques, e a versão que corrige. Licenças também |
+| **Modelos e datasets** | Pickles inseguros, arquivos adulterados, classe de risco na lei europeia de IA, origem dos dados de treino |
+| **LGPD** | `veribom lgpd init` cria um rascunho. Você responde, e cada scan compara as respostas com o código |
+
+Ele grava um arquivo JSON e, com `--spdx`, um no padrão SPDX 3.0.1.
+
+## Quanto dá para confiar
+
+Rodamos o veribom em projetos públicos que ele nunca tinha visto, com as respostas certas anotadas antes de cada rodada.
+Estes são os resultados da primeira rodada, sem nenhuma correção:
+
+| Pergunta | Acertos |
+|---|---|
+| O projeto envia dados das pessoas a uma empresa de IA? | 149 de 173 projetos (86%) |
+| A frase do topo está toda certa e completa? | 30 de 45 projetos (67%) |
+| Quais colunas têm dado pessoal? | 112 de 129 colunas (87%) |
+| Falhas conhecidas, comparadas com `npm audit` e `pip-audit` | 5.473 de 5.476, em 72 projetos |
+
+- Das outras 15 frases, 10 citavam a empresa e diziam que o código não deixa ver o que é enviado, e 5 deixavam algo de fora. Nenhuma citou um dado que não é enviado.
+- Quem escreveu as respostas foi quem faz o veribom, lendo o código à mão.
+- **Não é parecer jurídico.** Nenhum advogado revisou as verificações de LGPD, GDPR e lei europeia de IA.
+- Ele lê o código e não acompanha o programa rodando, então não vê tudo. Quando não sabe, ele diz.
+
+## O que sai da sua máquina
+
+O seu código não sai. Para consultar falhas e licenças, o veribom pergunta ao OSV, NVD, PyPI, npm e Hugging Face pelos nomes e versões das
+suas bibliotecas e modelos. `--no-cve --no-pypi --no-hub` desliga isso.
+
+A única exceção é `--ai-review`, desligada por padrão: ela envia código ao modelo de linguagem que você escolher, que pode ser um na sua máquina.
+
+## No CI
+
+```bash
+veribom scan . --fail-on action-required
+```
+
+Opções, configurações e o formato da saída estão na [referência](docs/reference.md), em inglês.
+
+## Contribuir
+
+Veja [CONTRIBUTING.md](CONTRIBUTING.md). Para relatar uma vulnerabilidade, siga o [SECURITY.md](SECURITY.md) e, por favor, não abra uma issue pública.
+
+## Licença
+
+MIT, veja [LICENSE](LICENSE). A página inclui as fontes [Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) e
+[Spline Sans Mono](https://github.com/SorkinType/SplineSansMono) (OFL 1.1), ícones do [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT)
+e bandeiras do [flag-icons](https://github.com/lipis/flag-icons) (MIT), com as licenças em `aibom/panel/assets`.
+Nomes e logos pertencem às suas empresas. O veribom não tem ligação com elas.

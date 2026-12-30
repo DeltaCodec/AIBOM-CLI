@@ -151,7 +151,8 @@ def _llm_apis(bom: dict) -> Row:
     flows = (bom.get("aiReview") or {}).get("flows", [])
     unread = bom.get("aiNotAnalyzed", [])
     if personal:
-        fields = {f["field"] for c in personal for f in c["personalFields"]}
+        said = {"typed": "text", "message": "messages", "file": "files", "voice": "voice", "page": "open page"}
+        fields = {said.get(f["field"], f["field"]) if f.get("category") == "user_content" else f["field"] for c in personal for f in c["personalFields"]}
         sensitive = any(f["sensitive"] for c in personal for f in c["personalFields"])
         kind = "personal data, some sensitive," if sensitive else "personal data"
         return Row("LLM APIs", "amber", f"{kind} may be sent to {names(personal)} "

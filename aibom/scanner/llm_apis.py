@@ -198,8 +198,10 @@ _VERBS = {
     "process", "build", "make", "load", "save", "convert", "enviar", "validar", "buscar",
     "obter", "extrair", "formatar", "gerar", "criar", "salvar",
 }
+_WHOLE_NAMES = {"username", "fullname", "firstname", "lastname", "surname", "sobrenome", "apelido"}
 _NOT_DATA_ENDINGS = {"prompt", "prompts", "template", "templates", "schema", "instructions", "tool",
-                     "tools", "agent", "parser", "model", "config", "url", "path", "file", "type"}
+                     "tools", "agent", "parser", "model", "config", "url", "path", "file", "type",
+                     "pct", "percent", "rate", "base", "limit", "count", "total", "qtd"}
 _READERS = {
     "read_csv", "read_json", "read_parquet", "read_table", "read_excel", "open", "load_dataset",
     "read_text", "Path", "scan_csv", "read_ndjson",
@@ -747,9 +749,11 @@ class _Module:
         if not is_key and (name.isupper() or set(words) & _AMBIGUOUS_IN_CODE):
             return False
         category = classify_column(name)
-        # "user" or "cliente" alone names a record, not a piece of data
-        if category is None or category.id in {"name", "online_id"} and "_" not in name and (
-                name.lower() == name):
+        if category is None:
+            return False
+        # "_client" is usually a connection and "User" a chat role: one word that names
+        # a kind of person says nothing about the data
+        if category.id == "name" and len(words) == 1 and words[0] not in _WHOLE_NAMES:
             return False
         key = (name, source)
         flow.fields.setdefault(key, SentField(

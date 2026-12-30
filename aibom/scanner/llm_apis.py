@@ -171,7 +171,8 @@ _JS_SDK = re.compile(
 )
 _PYTHON_SDK = {
     "openai": "OpenAI", "anthropic": "Anthropic", "mistralai": "Mistral AI", "cohere": "Cohere",
-    "groq": "Groq", "maritalk": "Maritaca AI", "replicate": "Replicate", "ollama": LOCAL, "vertexai": "Google",
+    "groq": "Groq", "maritalk": "Maritaca AI", "replicate": "Replicate", "voyageai": "Voyage AI", "deepgram": "Deepgram",
+    "elevenlabs": "ElevenLabs", "assemblyai": "AssemblyAI", "ollama": LOCAL, "vertexai": "Google",
 }
 _JS_PACKAGES = {
     "openai": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
@@ -190,6 +191,8 @@ _JS_PACKAGES = {
     "@ai-sdk/xai": "xAI", "@ai-sdk/deepseek": "DeepSeek", "@ai-sdk/perplexity": "Perplexity",
     "@ai-sdk/fireworks": "Fireworks AI", "@ai-sdk/togetherai": "Together AI",
     "@openrouter/ai-sdk-provider": "OpenRouter", "together-ai": "Together AI",
+    "@deepgram/sdk": "Deepgram", "elevenlabs": "ElevenLabs", "@elevenlabs/elevenlabs-js": "ElevenLabs",
+    "assemblyai": "AssemblyAI", "voyageai": "Voyage AI", "@fal-ai/client": "fal",
     "replicate": "Replicate", "@huggingface/inference": "Hugging Face", "ollama": LOCAL, "@langchain/ollama": LOCAL,
 }
 _JS_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"]([^'"\s]+)['"]""")

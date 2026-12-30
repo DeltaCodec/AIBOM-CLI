@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Iterator, Optional
 from urllib.parse import urlparse
 
+from .n8n import scan_n8n
 from .origins import (
     CHAT_LIBRARIES,
     GRADIO_EVENTS,
@@ -89,8 +90,8 @@ _HOSTS = {
 
 # Constructors, by class name, with the packages they may come from
 _CLIENTS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "OpenAI": ("OpenAI", ("openai", "langfuse")),
-    "AsyncOpenAI": ("OpenAI", ("openai", "langfuse")),
+    "OpenAI": ("OpenAI", ("openai", "langfuse", "agents")),
+    "AsyncOpenAI": ("OpenAI", ("openai", "langfuse", "agents")),
     "AzureOpenAI": ("Microsoft (Azure OpenAI)", ("openai", "langchain_openai", "langfuse")),
     "AsyncAzureOpenAI": ("Microsoft (Azure OpenAI)", ("openai", "langfuse")),
     "Anthropic": ("Anthropic", ("anthropic",)),
@@ -221,7 +222,7 @@ _PACKAGES = re.compile(
     r"InferenceClient)\b|" + "|".join(re.escape(h) for h in _HOSTS)
 )
 _JS_SDK = re.compile(
-    r"""(?:from|require\()\s*['"](openai|@anthropic-ai/[\w-]+|@google/gen[\w-]*|@ai-sdk/[\w-]+|"""
+    r"""(?:from|require\()\s*['"](openai(?:-edge)?|@anthropic-ai/[\w-]+|@google/gen[\w-]*|@ai-sdk/[\w-]+|"""
     r"""ai|@langchain/[\w-]+|groq-sdk|cohere-ai|@mistralai/[\w-]+|@aws-sdk/client-bedrock-runtime)['"]"""
 )
 _PYTHON_SDK = {
@@ -230,7 +231,7 @@ _PYTHON_SDK = {
     "elevenlabs": "ElevenLabs", "assemblyai": "AssemblyAI", "ollama": LOCAL, "vertexai": "Google",
 }
 _JS_PACKAGES = {
-    "openai": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
+    "openai": "OpenAI", "openai-edge": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
     "@ai-sdk/azure": "Microsoft (Azure OpenAI)", "@azure/openai": "Microsoft (Azure OpenAI)",
     "chatgpt": "OpenAI", "@anthropic-ai/sdk": "Anthropic", "@anthropic-ai/claude-agent-sdk": "Anthropic", "@ai-sdk/anthropic": "Anthropic",
     "@langchain/anthropic": "Anthropic", "@anthropic-ai/bedrock-sdk": "AWS (Bedrock)",
@@ -459,7 +460,10 @@ def scan_llm_apis(
         if len(wrappers) == before:
             break
 
-    calls = js_calls
+    calls = js_calls + [
+        LLMCall(file, line, provider, _COUNTRY.get(provider), content="user_content" if kind else "undetermined",
+                origins=[Origin(kind, where, False)] if kind else [])
+        for file, line, provider, kind, where in scan_n8n(root, _SKIP_DIRS)]
     unseen = []
     for module in modules:
         found = module.find_calls(wrappers)
@@ -1072,6 +1076,11 @@ class _Module:
                     provider = _litellm_provider(model)
                 return _Client(provider, None, model), content
 
+        if isinstance(call.func, ast.Attribute) and call.func.attr in {"run", "run_sync", "run_streamed"} and (
+                self.imports.get(_last_name(call.func.value), "") == "agents.Runner"):        # the agents of OpenAI
+            given = call.args[1:] + [kw.value for kw in call.keywords if kw.arg == "input"]
+            return (_Client(self._agents_address()), given) if given else None
+
         wrapper = self._resolve(call, scope, wrappers)
         if wrapper:
             bound = dict(zip(wrapper.params, call.args))
@@ -1140,6 +1149,9 @@ class _Module:
                 if imported and provider == "OpenAI":
                     provider = self._openai_address()
                 return _Client(provider if imported else UNKNOWN, None, model), content
+        if method in {"send_message", "send_message_async", "send_message_stream"} and re.search(r"(?i)chat|convo|session", _last_name(
+                call.func.value)) and any(v.startswith(("google.genai", "google.generativeai")) for v in self.imports.values()):
+            return _Client("Google", None, model), content      # the chat came as an argument
         if by_name:
             return _Client(_BY_NAME, None, model), content + self._chain_content(call.func.value, scope)
         return None
@@ -1151,6 +1163,19 @@ class _Module:
                      if _last_name(call.func) in {"OpenAI", "AsyncOpenAI"} and (c := self._constructor(call, scope))}
             self.openai_address = built.pop() if len(built) == 1 else UNKNOWN if built else "OpenAI"
         return self.openai_address
+
+    def _agents_address(self) -> str:
+        """Who answers the agents of the OpenAI library: a client of another company may be set in another file."""
+        if any("LitellmModel" in v or "litellm" in v for m in self.modules.values() for v in m.imports.values()) or any(
+                _last_name(c.func) in {"Agent", "RunConfig"} and "/" in (self._text(k.value, scope) or "") for scope, calls in self.scopes
+                for c in calls for k in c.keywords if k.arg == "model"):
+            return UNKNOWN                     # Agent(model="litellm/anthropic/claude"): any company
+        own = self._openai_address()
+        if own != "OpenAI" or any(_last_name(c.func) in {"OpenAI", "AsyncOpenAI"} for _, calls in self.scopes for c in calls):
+            return own
+        others = {m._openai_address() for m in self.modules.values() if m is not self and any(
+            v.startswith("agents") for v in m.imports.values()) and not TEST_FILE.search(m.path)}
+        return others.pop() if len(others) == 1 else UNKNOWN if len(others - {"OpenAI"}) else "OpenAI"
 
     def _resolve(self, call: ast.Call, scope: _Scope, table: dict):
         """Entry of *table* for the project function or method that *call* runs, if known.
@@ -1475,6 +1500,10 @@ class _Module:
             return
         if _MASKING.search(method):
             flow.masked = flow.undetermined = True
+            return
+        if method == "get" and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "full_name" and "repo" in _full_chain(
+                node.func).lower():
+            flow.undetermined = True           # the name of a repository
             return
         if method in {"get", "getattr", "pop"} and node.args:
             key = next((a.value for a in node.args

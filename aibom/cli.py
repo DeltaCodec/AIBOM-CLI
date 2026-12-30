@@ -1,3 +1,4 @@
+import codecs
 import json
 import os
 import re
@@ -69,10 +70,20 @@ from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
 
+_PLAIN = {"→": "->", "─": "-", "━": "=", "│": "|", "✓": "v", "✗": "x", "≥": ">=", "≤": "<=", "⚠": "!"}
+
+
+def _in_plain_characters(error: UnicodeError) -> tuple[str, int]:
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    return "".join(_PLAIN.get(c, "?") for c in error.object[error.start:error.end]), error.end
+
+
+codecs.register_error("veribom", _in_plain_characters)
 for _stream in (sys.stdout, sys.stderr):
-    # An old Windows encoding has no "→": show a "?" in its place instead of stopping the scan
+    # An old Windows encoding has no "→": write "->" instead of stopping the scan
     if (getattr(_stream, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(_stream, "reconfigure"):
-        _stream.reconfigure(errors="replace")
+        _stream.reconfigure(errors="veribom")
 
 console = Console()
 

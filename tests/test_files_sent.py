@@ -32,3 +32,9 @@ def test_picture_for_a_model_of_the_project(tmp_path):
             "def advice(label):\n    return genai.GenerativeModel('gemini').generate_content(f'explain {label}')\n"
             "def page():\n    f = st.file_uploader('photo')\n    label = net(f)\n    advice(label)\n")
     assert not any(kind == "file" for _, kind, _ in kinds(tmp_path, app=code))
+
+
+def test_picture_given_in_the_chat_box(tmp_path):
+    code = ("import streamlit as st\nfrom google import genai\nfrom google.genai import types\nchat = genai.Client().chats.create(model='g')\n"
+            "p = st.chat_input('?', accept_file=True)\nchat.send_message([types.Part.from_bytes(data=p.files[0].getvalue(), mime_type='x'), p.text])\n")
+    assert {kind for _, kind, _ in kinds(tmp_path, app=code)} == {"typed", "file"}

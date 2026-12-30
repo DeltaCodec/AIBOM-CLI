@@ -233,7 +233,8 @@ _PYTHON_SDK = {
     "elevenlabs": "ElevenLabs", "assemblyai": "AssemblyAI", "ollama": LOCAL, "vertexai": "Google",
 }
 _JS_PACKAGES = {
-    "openai": "OpenAI", "openai-edge": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
+    "openai": "OpenAI", "openai-edge": "OpenAI", "langchain/llms/openai": "OpenAI", "langchain/chat_models/openai": "OpenAI",
+    "langchain/embeddings/openai": "OpenAI", "langchain/chat_models/anthropic": "Anthropic", "langchain/chat_models/googlevertexai": "Google", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
     "@ai-sdk/azure": "Microsoft (Azure OpenAI)", "@azure/openai": "Microsoft (Azure OpenAI)",
     "chatgpt": "OpenAI", "@anthropic-ai/sdk": "Anthropic", "@anthropic-ai/claude-agent-sdk": "Anthropic", "@ai-sdk/anthropic": "Anthropic",
     "@langchain/anthropic": "Anthropic", "@anthropic-ai/bedrock-sdk": "AWS (Bedrock)",

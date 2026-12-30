@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 _UPLOAD = re.compile(
-    r"UploadFile\b|\.file_uploader\(|\.camera_input\(|request\.files\b|\breq\.files?\b|\bmulter\(|useDropzone|gr\.(?:File|UploadButton|Image)\(|AskFileMessage|"
+    r"accept_file=(?:True|[\"']multiple)|UploadFile\b|\.file_uploader\(|\.camera_input\(|request\.files\b|\breq\.files?\b|\bmulter\(|useDropzone|gr\.(?:File|UploadButton|Image)\(|AskFileMessage|"
     r"\b(?:message|msg)\.(?:photo|document)\b|instanceof File\b|type=[\"']file[\"']|\.files\b.{0,20}\.arrayBuffer")
 _CUT = re.compile(r"TextSplitter|SentenceSplitter|VectorStoreIndex|SimpleDirectoryReader|(?:from|add)_documents\(|(?:from|add)Documents\(|"
                   r"\bcreate_?chunks\(|\bmake_?chunks\(|\bfrom_texts\(|\badd_texts\(|(?:chunk|split)_?(?:text|document|pages?)s?\(|(?:chunk|split)(?:Text|Document)s?\(", re.I)

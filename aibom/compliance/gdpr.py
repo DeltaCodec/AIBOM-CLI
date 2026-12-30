@@ -19,14 +19,19 @@ _GDPR_LOW = {
 }
 
 _LGPD_HIGH = {
-    "cpf", "cnpj", "rg", "cnh", "sus", "titulo_eleitor", "pis", "pasep",
-    "saude", "financeiro", "banco",
+    "cpf", "rg", "cnh", "sus", "titulo_eleitor", "pis", "pasep",
+    "saude", "paciente", "prontuario", "financeiro",
 }
 _LGPD_MEDIUM = {
     "lgpd", "dados_pessoais", "dadospessoais",
 }
-_LGPD_LOW = {
-    "brazil", "brasil", "brasileiro",
+_LGPD_LOW: set[str] = set()
+
+# Special categories (LGPD art. 5, II; GDPR art. 9). Documents and financial data are
+# personal, but not sensitive in the legal sense.
+_SENSITIVE = {
+    "clinical", "medical", "health", "biometric", "patient",
+    "sus", "saude", "paciente", "prontuario",
 }
 
 _ALL_GDPR = _GDPR_HIGH | _GDPR_MEDIUM | _GDPR_LOW
@@ -59,6 +64,7 @@ class GDPRFlag:
     regulation: str  # "GDPR" | "LGPD" | "GDPR+LGPD"
     risk_level: str  # "HIGH" | "MEDIUM" | "LOW"
     requires_dpa: bool = True
+    sensitive: bool = False   # special category of personal data, judging by the name
 
 
 def flag_gdpr(datasets: list, extra_patterns: list[str] | None = None) -> list[GDPRFlag]:
@@ -101,7 +107,11 @@ def flag_gdpr(datasets: list, extra_patterns: list[str] | None = None) -> list[G
                     _risk_level(name, _LGPD_HIGH, _LGPD_MEDIUM),
                     key=lambda r: _RANK[r],
                 )
-            reason = "Dataset contains both GDPR and LGPD-relevant personal data indicators"
+            reason = (
+                "Public web data that may contain personal data"
+                if getattr(ds, "source_type", "") == "web_scrape"
+                else "Dataset contains both GDPR and LGPD-relevant personal data indicators"
+            )
         elif gdpr_hit:
             regulation = "GDPR"
             risk = explicit_risk or _risk_level(name, _GDPR_HIGH, _GDPR_MEDIUM)
@@ -124,6 +134,7 @@ def flag_gdpr(datasets: list, extra_patterns: list[str] | None = None) -> list[G
             source=ds.source,
             regulation=regulation,
             risk_level=risk,
+            sensitive=_tokens_hit(name, _SENSITIVE) is not None,
         ))
 
     return flags

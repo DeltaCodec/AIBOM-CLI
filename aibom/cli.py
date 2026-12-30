@@ -44,6 +44,7 @@ from aibom.scanner import (
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
+from aibom.scanner.personal_data import scan_personal_data
 
 console = Console()
 
@@ -260,6 +261,9 @@ def main():
               help="Also write a standard SPDX 3.0.1 JSON-LD document to this path")
 @click.option("--fail-on", type=click.Choice(list(FAIL_ON)), default=None,
               help="Exit with code 1 when the verdict is this or worse (default: always exit 0)")
+@click.option("--inspect-values", is_flag=True,
+              help="Also look for CPFs, emails and phones in a sample of data values "
+                   "(values are never stored; default: column names only)")
 @click.option("--quiet", "-q", is_flag=True, help="Suppress progress output")
 def scan(
     project_path: str,
@@ -274,6 +278,7 @@ def scan(
     no_cache: bool,
     spdx_output: Optional[str],
     fail_on: Optional[str],
+    inspect_values: bool,
     quiet: bool,
 ):
     """Scan a project directory and generate an AI-BOM."""
@@ -413,6 +418,10 @@ def scan(
         gdpr_flags = flag_gdpr(datasets, gdpr_extra)
         audit.record("gdpr_flagged", count=len(gdpr_flags))
 
+        progress.update(t, description="Looking for personal data columns...")
+        personal_data = scan_personal_data(effective_scan_path, inspect_values)
+        audit.record("personal_data_scanned", files=len(personal_data), values=inspect_values)
+
         if not no_cve and deps:
             progress.update(t, description=f"Querying OSV for CVEs ({len(deps)} package(s))...")
             scan_cves_direct(deps)
@@ -446,6 +455,7 @@ def scan(
             cves_by_package=cves_by_package,
             provenance_gaps=provenance_gaps,
             scan_issues=scan_issues,
+            personal_data=personal_data,
         )
 
         out = Path(output_path)
@@ -834,6 +844,8 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
         console.print(dst)
 
+    _print_personal_data(bom)
+
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
         _section("PROVENANCE GAPS")
@@ -936,6 +948,27 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
             box=rich.box.ROUNDED,
             padding=(0, 2),
         ))
+
+
+def _print_personal_data(bom: dict) -> None:
+    files = [f for f in bom.get("personalData", [])
+             if f["personalColumns"] or f["freeTextColumns"] or f["status"] == "not_analyzed"]
+    if not files:
+        return
+    _section("PERSONAL DATA IN FILES")
+    for f in files:
+        in_git = "  [#e06c6c]committed to git[/]" if f["trackedByGit"] and f["personalColumns"] else ""
+        console.print(f"  [bold white]{escape(f['path'])}[/]{in_git}")
+        if f["status"] == "not_analyzed":
+            console.print(f"    [#78b4f0]?[/] not analyzed: {escape(f['reason'])}")
+        for c in f["personalColumns"]:
+            color, kind = ("#e06c6c", "SENSITIVE") if c["sensitive"] else ("#f0c070", "personal")
+            found_by = " [dim](found in values)[/]" if c["evidence"] == "values" else ""
+            console.print(f"    [{color}]{kind}[/]  {escape(c['column'])} — {c['label']}{found_by}")
+        if f["freeTextColumns"]:
+            hint = "" if f["valuesInspected"] else "; try --inspect-values"
+            console.print(f"    [#78b4f0]?[/] free text, may hold personal data{hint}: "
+                          f"{escape(', '.join(f['freeTextColumns'][:5]))}")
 
 
 _EU_RISK_COLOR = {"high": "#e06c6c", "limited": "#f0c070", "minimal": "dim white", "unknown": "dim"}

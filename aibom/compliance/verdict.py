@@ -100,13 +100,32 @@ def _vulnerabilities(bom: dict) -> Row:
 
 def _privacy(bom: dict) -> Row:
     flags = bom.get("gdprFlags", [])
+    files = bom.get("personalData", [])
+    parts = []
+    with_personal = [f for f in files if f.get("personalColumns")]
+    if with_personal:
+        sensitive = sum(1 for f in with_personal if any(c["sensitive"] for c in f["personalColumns"]))
+        in_git = sum(1 for f in with_personal if f.get("trackedByGit"))
+        extra = [f"{sensitive} with sensitive data"] if sensitive else []
+        extra += [f"{in_git} committed to git"] if in_git else []
+        parts.append(f"{_n(len(with_personal), 'data file')} with personal data"
+                     + (f" ({', '.join(extra)})" if extra else ""))
+    unread = sum(1 for f in files if f.get("status") == "not_analyzed")
+    free_text = sum(1 for f in files if f.get("freeTextColumns") and not f.get("personalColumns"))
+    unchecked = [f"{_n(unread, 'data file')} not analyzed"] if unread else []
+    unchecked += [f"{_n(free_text, 'data file')} with free text to review"] if free_text else []
     if not flags:
+        if parts:
+            return Row("Privacy", "amber", "; ".join(parts + unchecked))
+        if unchecked:
+            return Row("Privacy", "unverified", "; ".join(unchecked))
         return Row("Privacy", "green", "No flags")
     high = [f for f in flags if f.get("riskLevel") == "HIGH"]
     shown = high or flags
     names = ", ".join(f.get("dataset", "?") for f in shown[:3]) + (", ..." if len(shown) > 3 else "")
     label = "flagged HIGH risk" if high else "flagged"
-    return Row("Privacy", "amber", f"{_n(len(shown), 'dataset')} {label} ({names})")
+    parts.append(f"{_n(len(shown), 'dataset')} {label} ({names})")
+    return Row("Privacy", "amber", "; ".join(parts + unchecked))
 
 
 def _datasets(bom: dict) -> Row:

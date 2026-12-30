@@ -80,6 +80,7 @@ veribom dashboard bom.json
 | `--output / -o` | auto-named | Output JSON path |
 | `--output-dir` | `.` | Directory for auto-named output |
 | `--spdx` | — | Also write a standard SPDX 3.0.1 JSON-LD document to this path |
+| `--inspect-values` | off | Also look for CPFs, emails and phones in a sample of data values |
 | `--fail-on` | — | Exit with code 1 when the verdict is this or worse: `action-required`, `needs-attention` or `not-verified` |
 | `--allowlist` | — | Extra SPDX IDs to allow (repeatable) |
 | `--no-audit` | off | Skip writing the audit trail |
@@ -109,6 +110,17 @@ veribom scan . --fail-on not-verified
 With `--fail-on action-required` or `needs-attention`, a `NOT VERIFIED` result does
 not fail the build. Pin your dependencies: a version range can only be checked for
 CVEs when a matching version is installed next to `veribom`.
+
+#### Personal data (LGPD / GDPR)
+
+`scan` reads the column names of CSV, TSV, JSON, JSONL and Parquet files (Parquet needs
+`pyarrow`) and reports the ones that look like personal or sensitive data, in Portuguese
+or English, and whether the file is committed to git. Reports never contain data values.
+
+This is a first pass, not a legal opinion. Unusual abbreviations are missed, and sensitive
+columns more often than others. Free text, such as chat logs used for fine-tuning, is marked
+for review: `--inspect-values` finds numbers and emails in it, but not a name or an illness
+written in prose.
 
 ### `veribom resolve MODEL_ID [MODEL_ID ...]`
 

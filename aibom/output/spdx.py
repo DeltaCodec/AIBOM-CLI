@@ -23,6 +23,7 @@ def generate_spdx(
     cves_by_package: dict | None = None,
     provenance_gaps: list[str] | None = None,
     scan_issues: list[str] | None = None,
+    personal_data: list | None = None,
 ) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     doc_id = f"SPDXRef-DOCUMENT-{uuid.uuid4().hex[:8]}"
@@ -275,6 +276,7 @@ def generate_spdx(
                 "regulation": getattr(f, "regulation", "GDPR"),
                 "riskLevel": getattr(f, "risk_level", "MEDIUM"),
                 "requiresDPA": f.requires_dpa,
+                "sensitive": getattr(f, "sensitive", False),
             }
             for f in gdpr_flags
         ],
@@ -303,6 +305,7 @@ def generate_spdx(
         "auditTrail": audit_trail,
         "provenanceGaps": provenance_gaps or [],
         "scanIssues": scan_issues or [],
+        "personalData": [r.to_dict() for r in personal_data or []],
     }
 
 

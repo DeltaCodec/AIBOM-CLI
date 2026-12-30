@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import requests
 from cvss import CVSS3, CVSS4
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from aibom.cache import osv_cache, vuln_cache
@@ -45,9 +46,15 @@ def scan_cves_direct(deps: list, batch_size: int = 100) -> None:
     """Query OSV batch API and populate dep.vulnerabilities in-place.
 
     Works for any package/version — no pip-audit, no installation required.
-    Packages with version 'unknown' or 'editable' are skipped.
+    Sets dep.cve_status so callers can tell "no vulnerabilities" from "not checked":
+    packages without an exact version are "unresolved", lookup errors are "failed".
     """
-    queryable = [d for d in deps if d.version not in ("unknown", "editable", None, "")]
+    queryable = []
+    for d in deps:
+        if d.version in ("unknown", "editable", None, ""):
+            d.cve_status = "unresolved"
+        else:
+            queryable.append(d)
     if not queryable:
         return
 
@@ -57,6 +64,7 @@ def scan_cves_direct(deps: list, batch_size: int = 100) -> None:
         hit = osv_cache.get(f"{d.name}-{d.version}")
         if hit is not None:
             d.vulnerabilities = hit
+            d.cve_status = "checked"
         else:
             uncached.append(d)
 
@@ -71,44 +79,75 @@ def scan_cves_direct(deps: list, batch_size: int = 100) -> None:
             for d in batch
         ]
         try:
-            resp = requests.post(
-                _OSV_BATCH_URL,
-                json={"queries": queries},
-                timeout=30,
-            )
-            resp.raise_for_status()
-            results = resp.json().get("results", [])
-            for dep, result in zip(batch, results):
-                raw_vulns = result.get("vulns") or []
-                dep.vulnerabilities = [
-                    {
-                        "id": v.get("id", ""),
-                        "description": (v.get("summary") or v.get("details") or "")[:300],
-                        "fix_versions": _osv_fix_versions(v),
-                    }
-                    for v in raw_vulns
-                ]
-                osv_cache.set(f"{dep.name}-{dep.version}", dep.vulnerabilities)
+            results = _osv_query(queries)
         except Exception:
-            pass
+            results = [None] * len(batch)
+        for dep, vuln_ids in zip(batch, results):
+            if vuln_ids is None:
+                dep.cve_status = "failed"
+                continue
+            # querybatch returns ids only; enrich_cves() fills in description and fixes.
+            dep.vulnerabilities = [
+                {"id": vid, "description": "", "fix_versions": []} for vid in vuln_ids
+            ]
+            dep.cve_status = "checked"
+            osv_cache.set(f"{dep.name}-{dep.version}", dep.vulnerabilities)
 
 
-def _osv_fix_versions(vuln: dict) -> list[str]:
-    """Extract 'fixed' version strings from an OSV vulnerability entry."""
-    fixes: set[str] = set()
+_MAX_OSV_PAGES = 20
+
+
+def _osv_query(queries: list[dict]) -> list[Optional[list[str]]]:
+    """Return the vulnerability ids for each query, following result pages.
+
+    An entry is None when its results are incomplete.
+    """
+    found: list[Optional[list[str]]] = [[] for _ in queries]
+    pending = list(enumerate(queries))
+    for _ in range(_MAX_OSV_PAGES):
+        resp = requests.post(_OSV_BATCH_URL, json={"queries": [q for _, q in pending]}, timeout=30)
+        resp.raise_for_status()
+        results = resp.json()["results"]
+        if len(results) != len(pending):
+            raise ValueError("OSV returned an unexpected number of results")
+        next_pending = []
+        for (idx, query), result in zip(pending, results):
+            found[idx].extend(v["id"] for v in result.get("vulns") or [])
+            token = result.get("next_page_token")
+            if token:
+                next_pending.append((idx, {**query, "page_token": token}))
+        pending = next_pending
+        if not pending:
+            return found
+    for idx, _ in pending:
+        found[idx] = None
+    return found
+
+
+def _osv_event_versions(vuln: dict, package: str, event_type: str) -> list[str]:
+    """Extract the versions of *package* named by "fixed" or "last_affected" events."""
+    versions: set[str] = set()
     for affected in vuln.get("affected", []):
+        pkg = affected.get("package", {})
+        if pkg.get("ecosystem") != "PyPI":
+            continue
+        if canonicalize_name(pkg.get("name", "")) != canonicalize_name(package):
+            continue
         for r in affected.get("ranges", []):
+            if r.get("type") == "GIT":
+                continue    # commit hashes, not versions
             for event in r.get("events", []):
-                fv = event.get("fixed")
-                if fv:
-                    fixes.add(fv)
-    return sorted(fixes)
+                v = event.get(event_type)
+                if v and _is_valid_version(v):
+                    versions.add(v)
+    return sorted(versions, key=Version)
 
 
 def enrich_cves(dependencies: list, max_workers: int = 8) -> dict[str, list[CVEDetail]]:
     """Query OSV API for each vuln and return {package: [CVEDetail]}.
 
-    Vulns are already scoped to the installed version by pip-audit.
+    Vulns are already scoped to the installed version by scan_cves_direct(); their
+    description and fix versions are filled in here.
     Falls back to NVD API when OSV carries no severity data.
     """
     tasks: list[tuple[str, str, dict]] = []
@@ -122,7 +161,7 @@ def enrich_cves(dependencies: list, max_workers: int = 8) -> dict[str, list[CVED
     results: dict[str, list[CVEDetail]] = {}
 
     def fetch(pkg: str, installed: str, v: dict) -> tuple[str, CVEDetail]:
-        return pkg, _fetch_osv(v, installed)
+        return pkg, _fetch_osv(v, installed, pkg)
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {pool.submit(fetch, pkg, ver, v): (pkg, ver, v) for pkg, ver, v in tasks}
@@ -134,14 +173,30 @@ def enrich_cves(dependencies: list, max_workers: int = 8) -> dict[str, list[CVED
                 pkg, ver, v = futures[future]
                 results.setdefault(pkg, []).append(_fallback(v, ver))
 
+    details = {(pkg, d.vuln_id): d for pkg, lst in results.items() for d in lst}
+    for pkg, _, v in tasks:
+        detail = details.get((pkg, v.get("id", "")))
+        if detail:
+            v["description"] = detail.description[:300]
+            v["fix_versions"] = detail.fix_versions
+
     for pkg in results:
         results[pkg].sort(key=lambda d: _SEVERITY_ORDER.get(d.severity, 0), reverse=True)
 
     return results
 
 
-def _make_suggestion(installed: str, fix_versions: list[str]) -> str:
+def has_no_fix(suggestion: str) -> bool:
+    return suggestion.startswith(("No fix", "No confirmed fix"))
+
+
+def _make_suggestion(
+    installed: str, fix_versions: list[str], last_affected: list[str] | None = None
+) -> str:
     if not fix_versions:
+        if last_affected:
+            # Later releases may be fixed, or may just not have been assessed yet
+            return f"No confirmed fix — last version known to be affected is {last_affected[-1]}"
         return "No fix available — monitor for patches"
     try:
         inst = Version(installed)
@@ -241,11 +296,11 @@ def _fetch_nvd_severity(cve_id: str) -> tuple[str, Optional[float], Optional[str
     return "UNKNOWN", None, None
 
 
-def _fetch_osv(v: dict, installed: str) -> CVEDetail:
+def _fetch_osv(v: dict, installed: str, package: str) -> CVEDetail:
     vid = v.get("id", "")
-    fix_versions = v.get("fix_versions", [])
+    cache_key = f"osv2-{vid}-{canonicalize_name(package)}-{installed}"
 
-    cached = vuln_cache.get(f"osv-{vid}-{installed}")
+    cached = vuln_cache.get(cache_key)
     if cached is not None:
         return CVEDetail(**cached)
 
@@ -254,6 +309,8 @@ def _fetch_osv(v: dict, installed: str) -> CVEDetail:
         resp.raise_for_status()
         data = resp.json()
 
+        fix_versions = _osv_event_versions(data, package, "fixed")
+        last_affected = _osv_event_versions(data, package, "last_affected")
         aliases = data.get("aliases", [])
         cve_id = next((a for a in aliases if a.startswith("CVE-")), None)
         description = (data.get("details") or v.get("description") or "").strip()
@@ -303,17 +360,18 @@ def _fetch_osv(v: dict, installed: str) -> CVEDetail:
             cvss_vector=cvss_vector,
             installed_version=installed,
             fix_versions=fix_versions,
-            suggestion=_make_suggestion(installed, fix_versions),
+            suggestion=_make_suggestion(installed, fix_versions, last_affected),
             published=published,
             modified=modified,
         )
-        vuln_cache.set(f"osv-{vid}-{installed}", asdict(detail))
+        vuln_cache.set(cache_key, asdict(detail))
         return detail
     except Exception:
         return _fallback(v, installed)
 
 
 def _fallback(v: dict, installed: str) -> CVEDetail:
+    """Details could not be fetched: say so instead of claiming there is no fix."""
     vid = v.get("id", "")
     fix_versions = v.get("fix_versions", [])
     return CVEDetail(
@@ -326,7 +384,10 @@ def _fallback(v: dict, installed: str) -> CVEDetail:
         cvss_vector=None,
         installed_version=installed,
         fix_versions=fix_versions,
-        suggestion=_make_suggestion(installed, fix_versions),
+        suggestion=(
+            _make_suggestion(installed, fix_versions) if fix_versions
+            else "Fix status unknown — details could not be fetched"
+        ),
         published=None,
         modified=None,
     )

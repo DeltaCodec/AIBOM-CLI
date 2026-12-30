@@ -1,15 +1,15 @@
-# ai-bom
+# veribom
 
 [![CI](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/codeql.yml)
-[![PyPI version](https://img.shields.io/pypi/v/ai-bom.svg)](https://pypi.org/project/ai-bom/)
-[![Python versions](https://img.shields.io/pypi/pyversions/ai-bom.svg)](https://pypi.org/project/ai-bom/)
+[![PyPI version](https://img.shields.io/pypi/v/veribom.svg)](https://pypi.org/project/veribom/)
+[![Python versions](https://img.shields.io/pypi/pyversions/veribom.svg)](https://pypi.org/project/veribom/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![SPDX 3.0](https://img.shields.io/badge/output-SPDX_3.0-teal.svg)](https://spdx.github.io/spdx-spec/v3.0/)
+[![SPDX 3.0](https://img.shields.io/badge/export-SPDX_3.0.1-teal.svg)](https://spdx.github.io/spdx-spec/v3.0.1/)
 
 **AI Bill of Materials generator for ML projects.**
 
-`ai-bom` scans your machine learning project and produces a structured, auditable inventory of everything it contains: Python dependencies with CVE exposure, HuggingFace models with integrity hashes and EU AI Act risk classification, training datasets with LGPD/GDPR privacy flags, and ML frameworks. Output is SPDX 3.0 JSON — the emerging standard for AI system transparency — plus a rich terminal summary designed for quick compliance review.
+`veribom` scans your machine learning project and produces a structured, auditable inventory of everything it contains: Python dependencies with CVE exposure, HuggingFace models with integrity hashes and EU AI Act risk classification, training datasets with LGPD/GDPR privacy flags, and ML frameworks. Output is a detailed JSON BOM, an optional standard SPDX 3.0.1 export, and a rich terminal summary designed for quick compliance review.
 
 ---
 
@@ -17,7 +17,7 @@
 
 | Category | What it detects |
 |---|---|
-| **Dependencies** | All pip packages, versions, SPDX licenses, copyleft flags, CVE exposure via OSV |
+| **Dependencies** | Every declared package, installed or not: versions, SPDX licenses, copyleft flags, CVE exposure via OSV |
 | **CVE enrichment** | OSV batch API → GHSA severity → NVD CVSS score, fix versions, no-fix warnings |
 | **Model inspection** | Architecture, parameter count, context length, dtype, pickle safety, safetensors validation |
 | **Integrity** | SHA-256 fingerprint per model; tamper detection against expected hashes |
@@ -25,15 +25,15 @@
 | **Dataset provenance** | Auto-detected from code imports, HF cache, model cards, and known family lineage |
 | **Privacy compliance** | LGPD / GDPR flagging with HIGH / MEDIUM / LOW risk levels; safe-list suppression |
 | **ML frameworks** | Distinguishes orchestration frameworks (Ray, DeepSpeed, vLLM) from ML libraries (PyTorch, JAX…) |
-| **SPDX 3.0 output** | Full element graph: packages, datasets, models, CVEs, audit trail, provenance gaps |
-| **Compliance summary** | Pass/fail verdict across Licenses, Vulnerabilities, Privacy, Datasets, Models |
+| **SPDX 3.0.1 export** | `--spdx` writes standard JSON-LD: packages, models, datasets, licenses, checksums, vulnerabilities |
+| **Compliance summary** | Verdict (see [Verdicts](#verdicts)) across Licenses, Vulnerabilities, Privacy, Datasets, Models |
 
 ---
 
 ## Installation
 
 ```bash
-pip install ai-bom
+pip install veribom
 ```
 
 From source:
@@ -47,7 +47,7 @@ pip install -e .
 For the Dash dashboard:
 
 ```bash
-pip install "ai-bom[dashboard]"
+pip install "veribom[dashboard]"
 ```
 
 ---
@@ -56,29 +56,31 @@ pip install "ai-bom[dashboard]"
 
 ```bash
 # Scan the current project
-ai-bom scan .
+veribom scan .
 
 # Scan a specific directory, write output to a fixed path
-ai-bom scan ./my-ml-project --output bom.json
+veribom scan ./my-ml-project --output bom.json
 
 # Scan without hitting external APIs (offline mode)
-ai-bom scan . --no-hub --no-cve --no-pypi
+veribom scan . --no-hub --no-cve --no-pypi
 
 # Launch the interactive dashboard
-ai-bom dashboard bom.json
+veribom dashboard bom.json
 ```
 
 ---
 
 ## CLI reference
 
-### `ai-bom scan [PROJECT_PATH]`
+### `veribom scan [PROJECT_PATH]`
 
 | Flag | Default | Description |
 |---|---|---|
 | `--config / -c` | `aibom.yaml` | Config file path |
 | `--output / -o` | auto-named | Output JSON path |
 | `--output-dir` | `.` | Directory for auto-named output |
+| `--spdx` | — | Also write a standard SPDX 3.0.1 JSON-LD document to this path |
+| `--fail-on` | — | Exit with code 1 when the verdict is this or worse: `action-required`, `needs-attention` or `not-verified` |
 | `--allowlist` | — | Extra SPDX IDs to allow (repeatable) |
 | `--no-audit` | off | Skip writing the audit trail |
 | `--no-pypi` | off | Skip PyPI license lookups |
@@ -87,7 +89,28 @@ ai-bom dashboard bom.json
 | `--no-cve` | off | Skip OSV CVE enrichment |
 | `--quiet / -q` | off | Suppress all terminal output |
 
-### `ai-bom resolve MODEL_ID [MODEL_ID ...]`
+`--output` and `--output-dir` take precedence over `output.path` in the config file.
+
+#### Verdicts
+
+| Verdict | Meaning |
+|---|---|
+| `ACTION REQUIRED` | Disallowed license, high/critical CVE with no confirmed fix, tampered model or unsafe pickle |
+| `NEEDS ATTENTION` | Other CVEs, privacy flags, or datasets to review |
+| `NOT VERIFIED` | Nothing wrong was found, but some check could not run: a lookup failed or was skipped, a dependency has no exact version, a license is unknown, or a pickle could not be cleared |
+| `COMPLIANT` | Every check ran and found nothing |
+
+To block a CI pipeline:
+
+```bash
+veribom scan . --fail-on not-verified
+```
+
+With `--fail-on action-required` or `needs-attention`, a `NOT VERIFIED` result does
+not fail the build. Pin your dependencies: a version range can only be checked for
+CVEs when a matching version is installed next to `veribom`.
+
+### `veribom resolve MODEL_ID [MODEL_ID ...]`
 
 Resolves one or more vendor model-id strings (as found in code, config, or
 IaC) into their model provider, hosting provider, and whether the id is a
@@ -97,10 +120,10 @@ non-zero if any id is a floating alias, has hosting indirection (governed by
 a different entity than its trainer, e.g. Bedrock -> AWS), or is unresolvable.
 
 ```bash
-ai-bom resolve claude-3-5-sonnet-latest us.anthropic.claude-3-5-sonnet-20241022-v2:0
+veribom resolve claude-3-5-sonnet-latest us.anthropic.claude-3-5-sonnet-20241022-v2:0
 ```
 
-### `ai-bom dashboard [BOM_FILE]`
+### `veribom dashboard [BOM_FILE]`
 
 | Flag | Default | Description |
 |---|---|---|
@@ -160,13 +183,19 @@ hf_cache_dir: null
 
 ## Output format
 
-`ai-bom` produces **SPDX 3.0 JSON** containing:
+The main output is `veribom`'s own JSON format, which the dashboard reads. It borrows
+SPDX vocabulary but is not a conformant SPDX document; use `--spdx` for one. The
+SPDX export leaves out what the standard has no place for: verdicts, privacy
+reasons and the audit trail.
+
+The main output contains:
 
 - `elements` — one entry per dependency, dataset, and model
 - `cvesByPackage` — full CVE detail with CVSS scores and fix suggestions
 - `gdprFlags` — per-dataset privacy flags with risk level and regulation
 - `provenanceGaps` — models with no traceable dataset origin
 - `summary` — aggregate counts for quick dashboard consumption
+- `scanIssues` — dependency declarations that could not be read
 - `auditTrail` — timestamped record of every scan step
 
 ---

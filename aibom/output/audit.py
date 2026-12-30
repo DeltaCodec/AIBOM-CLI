@@ -24,7 +24,7 @@ class AuditTrail:
         self._history_path = Path(history_path) if history_path else None
         self._scan_id = uuid.uuid4().hex[:12]
 
-    def record(self, action: str, actor: str = "ai-bom", **details):
+    def record(self, action: str, actor: str = "veribom", **details):
         entry = AuditEntry(
             timestamp=datetime.now(timezone.utc).isoformat(),
             action=action,

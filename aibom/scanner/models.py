@@ -3,11 +3,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .model_inspector import ModelInspection, inspect_model_dir
+from .model_inspector import ModelInspection, inspect_model_dir, inspect_pickle_file
 
 MODEL_EXTENSIONS = {
     ".pt", ".pth", ".bin", ".ckpt", ".safetensors",
-    ".h5", ".pb", ".onnx", ".tflite", ".pkl", ".joblib",
+    ".h5", ".pb", ".onnx", ".tflite", ".pkl", ".pickle", ".joblib",
     ".mlmodel", ".engine", ".plan",
 }
 
@@ -58,7 +58,7 @@ def scan_models(
                 _expected[entry["source_id"].lower()] = eh
     models: list[ModelFile] = []
     root = Path(project_path)
-    inspected_dirs: set[Path] = set()
+    inspected_dirs: dict[Path, bool] = {}    # dir → True when inspected as a whole
 
     root_resolved = root.resolve()
     for item in root.rglob("*"):
@@ -68,7 +68,9 @@ def scan_models(
             entry = _build_model_entry(item, root)
             if item.parent not in inspected_dirs:
                 entry.inspection = inspect_model_dir(item.parent)
-                inspected_dirs.add(item.parent)
+                inspected_dirs[item.parent] = entry.inspection is not None
+            if not inspected_dirs[item.parent]:
+                entry.inspection = inspect_pickle_file(item)
             # Apply tamper detection if config provided expected hash
             _check_key = (entry.source_id or entry.name).lower()
             if _check_key in _expected:

@@ -47,5 +47,5 @@ jobs:
 
       - name: Smoke test — scan the project itself
         run: |
-          ai-bom scan . --no-hub --no-cve --quiet --output "${RUNNER_TEMP}/aibom-ci.json"
+          veribom scan . --no-hub --no-cve --quiet --output "${RUNNER_TEMP}/aibom-ci.json"
           python -c "import json, os; d=json.load(open(os.environ['RUNNER_TEMP'] + '/aibom-ci.json')); assert d.get('spdxVersion') == 'SPDX-3.0', 'invalid output'"

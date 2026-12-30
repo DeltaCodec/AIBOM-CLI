@@ -1,0 +1,145 @@
+"""Compliance verdict for a BOM — the single source used by the CLI, dashboard and exit code."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .cve import has_no_fix
+
+COMPLIANT = "COMPLIANT"
+NOT_VERIFIED = "NOT VERIFIED"
+NEEDS_ATTENTION = "NEEDS ATTENTION"
+ACTION_REQUIRED = "ACTION REQUIRED"
+
+# Row status → overall verdict, worst first. "unverified" means the check did not
+# (fully) run, so the row can be neither approved nor rejected.
+_VERDICTS = (
+    ("red", ACTION_REQUIRED),
+    ("amber", NEEDS_ATTENTION),
+    ("unverified", NOT_VERIFIED),
+)
+
+# `scan --fail-on` threshold → verdicts that make the command fail
+FAIL_ON = {
+    "action-required": {ACTION_REQUIRED},
+    "needs-attention": {ACTION_REQUIRED, NEEDS_ATTENTION},
+    "not-verified": {ACTION_REQUIRED, NEEDS_ATTENTION, NOT_VERIFIED},
+}
+
+_UNCHECKED_REASONS = {
+    "failed": "lookup failed",
+    "unresolved": "no exact version",
+    "not_checked": "check skipped",
+}
+
+
+@dataclass
+class Row:
+    label: str
+    status: str    # "green" | "amber" | "red" | "unverified"
+    text: str
+
+
+@dataclass
+class Verdict:
+    rows: list[Row]
+    overall: str
+
+
+def evaluate(bom: dict) -> Verdict:
+    rows = [_licenses(bom), _vulnerabilities(bom), _privacy(bom), _datasets(bom), _models(bom)]
+    issues = bom.get("scanIssues") or []
+    if issues:
+        rows.insert(0, Row("Dependencies", "unverified",
+                           f"{_n(len(issues), 'problem')} reading the project's dependencies"))
+    statuses = {r.status for r in rows}
+    overall = next((v for status, v in _VERDICTS if status in statuses), COMPLIANT)
+    return Verdict(rows, overall)
+
+
+def _n(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _licenses(bom: dict) -> Row:
+    s = bom.get("summary", {})
+    bad = s.get("nonCompliantLicenses", 0)
+    unknown = s.get("unknownLicenses", 0)
+    if bad:
+        return Row("Licenses", "red", _n(bad, "non-compliant package"))
+    if unknown:
+        return Row("Licenses", "unverified", f"{_n(unknown, 'package')} with unknown license")
+    return Row("Licenses", "green", "All compliant")
+
+
+def _vulnerabilities(bom: dict) -> Row:
+    s = bom.get("summary", {})
+    total = s.get("totalCVEs", 0)
+    severities = s.get("cveSeverityCounts", {})
+    serious = severities.get("CRITICAL", 0) + severities.get("HIGH", 0)
+    no_fix = sum(
+        1 for cves in bom.get("cvesByPackage", {}).values() for c in cves
+        if has_no_fix(c.get("suggestion", "")) and c.get("severity") in ("CRITICAL", "HIGH")
+    )
+    not_checked = {k: n for k, n in s.get("cveNotChecked", {}).items() if n}
+    unchecked = sum(not_checked.values())
+    reasons = ", ".join(_UNCHECKED_REASONS.get(k, k) for k in not_checked)
+    suffix = f"; {_n(unchecked, 'package')} not checked ({reasons})" if unchecked else ""
+
+    if no_fix:
+        status, text = "red", f"{no_fix} high/critical with no confirmed fix"
+    elif serious:
+        status, text = "amber", f"{serious} high/critical — fix available"
+    elif total:
+        status, text = "amber", f"{total} found, none rated high/critical"
+    elif unchecked:
+        return Row("Vulnerabilities", "unverified", suffix.lstrip("; "))
+    else:
+        status, text = "green", "None found"
+    return Row("Vulnerabilities", status, text + suffix)
+
+
+def _privacy(bom: dict) -> Row:
+    flags = bom.get("gdprFlags", [])
+    if not flags:
+        return Row("Privacy", "green", "No flags")
+    high = [f for f in flags if f.get("riskLevel") == "HIGH"]
+    shown = high or flags
+    names = ", ".join(f.get("dataset", "?") for f in shown[:3]) + (", ..." if len(shown) > 3 else "")
+    label = "flagged HIGH risk" if high else "flagged"
+    return Row("Privacy", "amber", f"{_n(len(shown), 'dataset')} {label} ({names})")
+
+
+def _datasets(bom: dict) -> Row:
+    review = sum(1 for e in bom.get("elements", [])
+                 if e.get("type") == "dataset" and e.get("reviewRequired"))
+    if review:
+        return Row("Datasets", "amber", f"{_n(review, 'dataset')} to review manually")
+    return Row("Datasets", "green", "All documented")
+
+
+def _models(bom: dict) -> Row:
+    models = [e for e in bom.get("elements", []) if e.get("type") == "ai_model"]
+    if not models:
+        return Row("Models", "green", "No models scanned")
+
+    def pickle_status(e: dict) -> str | None:
+        return (e.get("inspection") or {}).get("pickleSafe")
+
+    tampered = sum(1 for e in models if e.get("tamperDetected") is True)
+    unsafe = sum(1 for e in models if pickle_status(e) == "unsafe")
+    unscanned = sum(1 for e in models if pickle_status(e) in ("skipped", "unverified"))
+    problems = []
+    if tampered:
+        problems.append(f"{_n(tampered, 'model')} TAMPERED")
+    if unsafe:
+        problems.append(f"{_n(unsafe, 'model')} with UNSAFE pickle")
+    if problems:
+        return Row("Models", "red", ", ".join(problems))
+    if unscanned:
+        return Row("Models", "unverified",
+                   f"{_n(unscanned, 'model')} with pickle content that could not be cleared")
+    no_baseline = sum(1 for e in models if e.get("tamperDetected") is None and e.get("checksums"))
+    if no_baseline:
+        # No expected_hash configured: nothing to compare against, which is not a finding.
+        return Row("Models", "green", f"{no_baseline} without integrity baseline")
+    return Row("Models", "green", "No problems found")

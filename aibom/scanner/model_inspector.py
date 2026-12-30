@@ -6,23 +6,11 @@ from __future__ import annotations
 
 import json
 import struct
-import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-# Pickle opcodes that reference external globals
-_PICKLE_GLOBAL_OPCODE = b"c"       # protocol 0-2 GLOBAL: module\nname\n
-_PICKLE_STACK_GLOBAL = b"\x93"     # protocol 4+ STACK_GLOBAL
-
-_DANGEROUS_PATTERNS = [
-    b"os\nsystem", b"os\npopen", b"os\ngetenv",
-    b"subprocess\nPopen", b"subprocess\ncall", b"subprocess\ncheck_output",
-    b"builtins\neval", b"builtins\nexec", b"builtins\n__import__",
-    b"__builtin__\neval", b"__builtin__\nexec",
-    b"commands\ngetoutput", b"posix\nsystem",
-    b"nt\nsystem", b"importlib\nimport_module",
-]
+from .pickle_scan import PICKLE_SUFFIXES, scan_pickle, worst_status
 
 _EU_HIGH_RISK_PIPELINE = {
     "image-segmentation", "object-detection", "image-classification",
@@ -76,7 +64,7 @@ class ModelInspection:
     torch_dtype: Optional[str] = None
     library_name: Optional[str] = None
     tokenizer_type: Optional[str] = None
-    pickle_safe: Optional[str] = None      # "safe" | "unsafe" | "skipped"
+    pickle_safe: Optional[str] = None      # "safe" | "unsafe" | "unverified" | "skipped" | "safetensors"
     pickle_threats: list[str] = field(default_factory=list)
     safetensors_valid: Optional[bool] = None
     eu_ai_act_risk: Optional[str] = None   # "high" | "limited" | "minimal" | "unknown"
@@ -101,10 +89,8 @@ def inspect_model_dir(directory: Path) -> Optional[ModelInspection]:
     for f in directory.iterdir():
         if not f.is_file():
             continue
-        if f.suffix in (".pkl", ".pt", ".pth", ".ckpt"):
-            safe, threats = _scan_pickle(f)
-            insp.pickle_safe = safe
-            insp.pickle_threats.extend(threats)
+        if f.suffix.lower() in PICKLE_SUFFIXES:
+            _apply_pickle_scan(f, insp)
         elif f.suffix == ".safetensors":
             valid = _validate_safetensors(f)
             insp.safetensors_valid = valid if insp.safetensors_valid is None else (insp.safetensors_valid and valid)
@@ -114,6 +100,24 @@ def inspect_model_dir(directory: Path) -> Optional[ModelInspection]:
         insp.pickle_safe = "safetensors"
 
     return insp
+
+
+def inspect_pickle_file(path: Path) -> Optional[ModelInspection]:
+    """Pickle-only inspection for a model file that has no config.json next to it."""
+    if path.suffix.lower() not in PICKLE_SUFFIXES:
+        return None
+    insp = ModelInspection()
+    _apply_pickle_scan(path, insp)
+    return insp if insp.pickle_safe else None
+
+
+def _apply_pickle_scan(path: Path, insp: ModelInspection) -> None:
+    """Merge one file's result into *insp*, keeping the worst status seen so far."""
+    status, findings = scan_pickle(path)
+    if status is None:
+        return
+    insp.pickle_safe = worst_status(insp.pickle_safe, status)
+    insp.pickle_threats.extend(f for f in findings if f not in insp.pickle_threats)
 
 
 def infer_pipeline_from_architecture(architecture: Optional[str]) -> Optional[str]:
@@ -251,51 +255,6 @@ def _extract_tokenizer_type(directory: Path, insp: ModelInspection) -> None:
             insp.tokenizer_type = data.get("tokenizer_class") or data.get("model_type")
         except Exception:
             pass
-
-
-def _scan_pickle(path: Path) -> tuple[str, list[str]]:
-    """Scan a file for dangerous pickle globals without executing it."""
-    try:
-        if path.suffix in (".pt", ".pth", ".ckpt"):
-            raw = _extract_pytorch_pickle(path)
-        else:
-            raw = path.read_bytes()
-
-        if raw is None:
-            return "skipped", []
-
-        threats: list[str] = []
-        for pattern in _DANGEROUS_PATTERNS:
-            if pattern in raw:
-                threats.append(pattern.decode("utf-8", errors="replace").replace("\n", "."))
-
-        return ("unsafe" if threats else "safe"), threats
-    except Exception:
-        return "skipped", []
-
-
-_MAX_PICKLE_BYTES = 64 * 1024 * 1024   # cap embedded pickle reads at 64 MB — guards against zip bombs
-
-
-def _extract_pytorch_pickle(path: Path) -> Optional[bytes]:
-    """PyTorch saves are ZIP archives containing archive/data.pkl."""
-    try:
-        with zipfile.ZipFile(path, "r") as zf:
-            pkl_names = [n for n in zf.namelist() if n.endswith("data.pkl")]
-            if pkl_names:
-                info = zf.getinfo(pkl_names[0])
-                if info.file_size > _MAX_PICKLE_BYTES:
-                    return None
-                return zf.read(pkl_names[0])
-    except (zipfile.BadZipFile, Exception):
-        pass
-    # Fallback: might be a raw pickle
-    try:
-        if path.stat().st_size > _MAX_PICKLE_BYTES:
-            return None
-        return path.read_bytes()
-    except Exception:
-        return None
 
 
 def _validate_safetensors(path: Path) -> bool:

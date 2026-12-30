@@ -9,7 +9,7 @@ A clear description of what the bug is.
 
 **Steps to reproduce**
 ```
-ai-bom scan ...
+veribom scan ...
 ```
 
 **Expected behavior**
@@ -21,7 +21,7 @@ What actually happened. Include the full error message or terminal output.
 **Environment**
 - OS:
 - Python version:
-- ai-bom version (`ai-bom --version`):
+- veribom version (`veribom --version`):
 - Installation method (pip / source):
 
 **Additional context**

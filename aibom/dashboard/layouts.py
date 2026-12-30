@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dash import html
 
+from aibom.compliance.cve import has_no_fix
+
 from .charts import (
     confidence_donut,
     cve_donut,
@@ -59,7 +61,7 @@ def _section_compliance_cve(bom: dict) -> html.Div:
 
     no_fix_pkgs = [
         pkg for pkg, cves in cves_by_pkg.items()
-        if any("No fix" in c.get("suggestion", "") and c.get("severity") in ("CRITICAL", "HIGH")
+        if any(has_no_fix(c.get("suggestion", "")) and c.get("severity") in ("CRITICAL", "HIGH")
                for c in cves)
     ]
 

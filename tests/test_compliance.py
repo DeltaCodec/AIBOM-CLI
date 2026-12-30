@@ -1,66 +1,11 @@
 """Tests for compliance verdict logic."""
+import pytest
+
+from aibom.compliance.verdict import evaluate
 
 
 def _verdict(bom: dict) -> str:
-    """
-    Reproduce the verdict logic from _print_compliance_summary without Rich output.
-    Returns 'COMPLIANT', 'NEEDS ATTENTION', or 'ACTION REQUIRED'.
-    """
-    s = bom.get("summary", {})
-    elements = bom.get("elements", [])
-    statuses = []
-
-    # Licenses
-    if s.get("nonCompliantLicenses", 0) == 0:
-        statuses.append("green")
-    else:
-        statuses.append("red")
-
-    # Vulnerabilities
-    total_cves = s.get("totalCVEs", 0)
-    sev = s.get("cveSeverityCounts", {})
-    critical_high = sev.get("CRITICAL", 0) + sev.get("HIGH", 0)
-    no_fix = sum(
-        1 for cves in bom.get("cvesByPackage", {}).values()
-        for c in cves
-        if "No fix" in c.get("suggestion", "") and c.get("severity") in ("CRITICAL", "HIGH")
-    )
-    if total_cves == 0:
-        statuses.append("green")
-    elif no_fix > 0:
-        statuses.append("red")
-    elif critical_high > 0:
-        statuses.append("amber")
-    else:
-        statuses.append("amber")
-
-    # Privacy
-    gdpr_flags = bom.get("gdprFlags", [])
-    if not gdpr_flags:
-        statuses.append("green")
-    else:
-        statuses.append("amber")
-
-    # Datasets
-    review_req = sum(1 for e in elements if e.get("type") == "dataset" and e.get("reviewRequired"))
-    statuses.append("amber" if review_req else "green")
-
-    # Models
-    model_elems = [e for e in elements if e.get("type") == "ai_model"]
-    tampered = sum(1 for e in model_elems if e.get("tamperDetected") is True)
-    unverified = sum(1 for e in model_elems if e.get("tamperDetected") is None and e.get("checksums"))
-    if tampered:
-        statuses.append("red")
-    elif unverified:
-        statuses.append("amber")
-    else:
-        statuses.append("green")
-
-    if "red" in statuses:
-        return "ACTION REQUIRED"
-    if "amber" in statuses:
-        return "NEEDS ATTENTION"
-    return "COMPLIANT"
+    return evaluate(bom).overall
 
 
 class TestVerdict:
@@ -106,16 +51,50 @@ class TestVerdict:
         }]
         assert _verdict(bom) == "ACTION REQUIRED"
 
-    def test_unverified_model_is_needs_attention(self, minimal_bom):
+    def test_model_without_baseline_is_not_a_finding(self, minimal_bom):
         bom = dict(minimal_bom)
         bom["elements"] = [{
             "type": "ai_model", "name": "test-model",
             "tamperDetected": None,
             "checksums": [{"algorithm": "SHA256", "checksumValue": "abc123"}],
         }]
-        assert _verdict(bom) == "NEEDS ATTENTION"
+        assert _verdict(bom) == "COMPLIANT"
 
     def test_review_required_dataset_is_needs_attention(self, minimal_bom):
         bom = dict(minimal_bom)
         bom["elements"] = [{"type": "dataset", "name": "internal-data", "reviewRequired": True}]
         assert _verdict(bom) == "NEEDS ATTENTION"
+
+
+class TestNotVerified:
+    """A check that did not run must never produce COMPLIANT."""
+
+    @pytest.mark.parametrize("reason", ["failed", "unresolved", "not_checked"])
+    def test_unchecked_cves(self, minimal_bom, reason):
+        minimal_bom["summary"]["cveNotChecked"] = {reason: 2}
+        assert _verdict(minimal_bom) == "NOT VERIFIED"
+
+    def test_unknown_license(self, minimal_bom):
+        minimal_bom["summary"]["unknownLicenses"] = 1
+        assert _verdict(minimal_bom) == "NOT VERIFIED"
+
+    def test_unreadable_manifest(self, minimal_bom):
+        minimal_bom["scanIssues"] = ["pyproject.toml: could not be read"]
+        assert _verdict(minimal_bom) == "NOT VERIFIED"
+
+    @pytest.mark.parametrize("status,expected", [
+        ("safe", "COMPLIANT"), ("safetensors", "COMPLIANT"),
+        ("skipped", "NOT VERIFIED"), ("unverified", "NOT VERIFIED"),
+        ("unsafe", "ACTION REQUIRED"),
+    ])
+    def test_pickle_status(self, minimal_bom, status, expected):
+        minimal_bom["elements"] = [{
+            "type": "ai_model", "name": "m", "inspection": {"pickleSafe": status},
+        }]
+        assert _verdict(minimal_bom) == expected
+
+    def test_findings_still_mention_unchecked_packages(self, bom_with_cve):
+        bom_with_cve["summary"]["cveNotChecked"] = {"failed": 1}
+        verdict = evaluate(bom_with_cve)
+        assert verdict.overall == "ACTION REQUIRED"
+        assert any("1 package not checked" in r.text for r in verdict.rows)

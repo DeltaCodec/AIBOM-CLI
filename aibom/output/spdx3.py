@@ -1,0 +1,152 @@
+"""
+Exports a native BOM (see spdx.py) as SPDX 3.0.1 JSON-LD.
+
+Spec: https://spdx.github.io/spdx-spec/v3.0.1/
+Covers what the standard can express: packages, AI models, datasets, licenses,
+checksums and vulnerabilities. Verdicts, privacy reasons and the audit trail
+exist only in the native format.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from urllib.parse import quote
+
+_CONTEXT = "https://spdx.org/rdf/3.0.1/spdx-context.jsonld"
+_CREATION_INFO = "_:creationInfo"
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+_PRESENCE = {True: "yes", False: "noAssertion"}   # "not flagged" is not proof of absence
+
+
+def to_spdx3(bom: dict) -> dict:
+    base = f"https://aibom.local/spdx3/{uuid.uuid4()}"
+    created = _timestamp(bom["createdAt"])
+    graph: list[dict] = [{
+        "type": "CreationInfo",
+        "@id": _CREATION_INFO,
+        "specVersion": "3.0.1",
+        "created": created,
+        "createdBy": [f"{base}#agent"],
+    }]
+    elements: list[dict] = []
+    used_ids: set[str] = set()
+
+    def add(type_: str, id_hint: str, **props) -> str:
+        frag = re.sub(r"[^A-Za-z0-9._-]", "-", id_hint)
+        unique, n = frag, 2
+        while unique in used_ids:
+            unique, n = f"{frag}-{n}", n + 1
+        used_ids.add(unique)
+        elem = {"type": type_, "spdxId": f"{base}#{unique}", "creationInfo": _CREATION_INFO}
+        elem.update({k: v for k, v in props.items() if v not in (None, "", [])})
+        elements.append(elem)
+        return elem["spdxId"]
+
+    def relate(source: str, kind: str, targets: list[str]) -> None:
+        if targets:
+            add("Relationship", "rel", **{
+                "from": source, "relationshipType": kind, "to": list(dict.fromkeys(targets)),
+            })
+
+    licenses: dict[str, str] = {}
+
+    def license_of(source: str, expression: str | None) -> None:
+        if not expression or expression in ("NOASSERTION", "UNKNOWN"):
+            return
+        if expression not in licenses:
+            licenses[expression] = add(
+                "simplelicensing_LicenseExpression", f"license-{len(licenses) + 1}",
+                simplelicensing_licenseExpression=expression,
+            )
+        relate(source, "hasConcludedLicense", [licenses[expression]])
+
+    add("SoftwareAgent", "agent", name="veribom")
+
+    native = bom.get("elements", [])
+    root_elem = next((e for e in native if "aiExtension" in e), {})
+    root = add(
+        "software_Package", "project",
+        name=root_elem.get("name") or bom.get("name"),
+        software_packageVersion=root_elem.get("versionInfo"),
+    )
+
+    vulns: dict[str, str] = {}
+    dep_ids, model_ids, dataset_ids = [], [], []
+    for e in native:
+        if e.get("SPDXID", "").startswith("SPDXRef-Dep-"):
+            version = e.get("versionInfo")
+            version = None if version in ("unknown", "editable") else version
+            purl = f"pkg:pypi/{re.sub(r'[-_.]+', '-', e['name']).lower()}"
+            if version:
+                purl += f"@{quote(version, safe='')}"
+            dep = add("software_Package", f"dep-{e['name']}", name=e["name"],
+                      software_packageVersion=version, software_packageUrl=purl)
+            dep_ids.append(dep)
+            license_of(dep, e.get("licenseConcluded"))
+            found = []
+            for c in e.get("cves", []):
+                if c["vulnId"] not in vulns:
+                    vulns[c["vulnId"]] = add(
+                        "security_Vulnerability", f"vuln-{c['vulnId']}",
+                        name=c["vulnId"],
+                        description=c.get("description"),
+                        security_publishedTime=_timestamp(c.get("published")),
+                        security_modifiedTime=_timestamp(c.get("modified")),
+                        externalIdentifier=[_identifier(i) for i in dict.fromkeys(
+                            [c["vulnId"], *([c["cveId"]] if c.get("cveId") else [])]
+                        )],
+                    )
+                found.append(vulns[c["vulnId"]])
+            relate(dep, "hasAssociatedVulnerability", found)
+        elif e.get("type") == "ai_model" and not e.get("isTrainingScript"):
+            insp = e.get("inspection") or {}
+            model = add(
+                "ai_AIPackage", f"model-{e['name']}", name=e["name"],
+                verifiedUsing=_hashes(e),
+                ai_typeOfModel=[insp["architecture"]] if insp.get("architecture") else None,
+            )
+            model_ids.append(model)
+            license_of(model, e.get("licenseConcluded"))
+        elif e.get("type") == "dataset":
+            ds = add(
+                "dataset_DatasetPackage", f"dataset-{e['name']}", name=e["name"],
+                verifiedUsing=_hashes(e),
+                software_packageVersion=_text(e.get("versionInfo")),
+                dataset_datasetType=["noAssertion"],
+                dataset_hasSensitivePersonalInformation=_PRESENCE[
+                    bool(e.get("gdprRelevant") or e.get("lgpdRelevant"))],
+            )
+            dataset_ids.append(ds)
+            license_of(ds, e.get("licenseConcluded"))
+
+    relate(root, "dependsOn", dep_ids)
+    relate(root, "contains", model_ids + dataset_ids)
+
+    members = [e["spdxId"] for e in elements]
+    add("SpdxDocument", "document", name=bom.get("name"), rootElement=[root],
+        element=members, profileConformance=[
+            "core", "software", "simpleLicensing", "security", "ai", "dataset"])
+    return {"@context": _CONTEXT, "@graph": graph + elements}
+
+
+def _text(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def _timestamp(value: str | None) -> str | None:
+    """SPDX wants whole seconds in UTC: 2024-01-31T12:00:00Z."""
+    m = re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", value or "")
+    return f"{m.group(0)}Z" if m else None
+
+
+def _hashes(elem: dict) -> list[dict]:
+    return [
+        {"type": "Hash", "algorithm": "sha256", "hashValue": c["checksumValue"].lower()}
+        for c in elem.get("checksums", [])
+        if _SHA256_RE.fullmatch(str(c.get("checksumValue")))
+    ]
+
+
+def _identifier(vuln_id: str) -> dict:
+    kind = "cve" if vuln_id.startswith("CVE-") else "securityOther"
+    return {"type": "ExternalIdentifier", "externalIdentifierType": kind, "identifier": vuln_id}

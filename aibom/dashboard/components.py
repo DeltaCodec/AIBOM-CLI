@@ -4,8 +4,11 @@ from __future__ import annotations
 import dash_bootstrap_components as dbc
 from dash import html
 
+from aibom.compliance.verdict import evaluate
+
 from .theme import (
     AMBER,
+    BLUE,
     CHART_BG,
     CONF_HEX,
     DIM,
@@ -114,8 +117,8 @@ def chart_box(fig, height: int = 200) -> html.Div:
 
 def metrics_strip(bom: dict) -> html.Div:
     s  = bom.get("summary", {})
-    cd = _compliance_data(bom)
-    verdict_text, verdict_color = cd["verdict"]
+    verdict_text = evaluate(bom).overall
+    verdict_color = _VERDICT_COLORS[verdict_text]
 
     chips = [
         ("PACKAGES",   s.get("totalDependencies", 0), WHITE),
@@ -174,91 +177,31 @@ def section_anchor(section_id: str, title: str) -> html.Div:
 
 # ── compliance data (shared logic) ────────────────────────────────────────────
 
-_STATUS_COLORS = {"green": TEAL, "amber": AMBER, "red": RED}
-
-
-def _compliance_data(bom: dict) -> dict:
-    s        = bom.get("summary", {})
-    elements = bom.get("elements", [])
-    out      = {}
-
-    nc = s.get("nonCompliantLicenses", 0)
-    out["licenses"] = ("green", "All compliant", TEAL) if not nc \
-        else ("red", f"{nc} non-compliant", RED)
-
-    total_cves = s.get("totalCVEs", 0)
-    no_fix = sum(
-        1 for cves in bom.get("cvesByPackage", {}).values()
-        for c in cves
-        if "No fix" in c.get("suggestion", "") and c.get("severity") in ("CRITICAL", "HIGH")
-    )
-    if not total_cves:
-        out["vulns"] = ("green", "No vulnerabilities", TEAL)
-    elif no_fix:
-        out["vulns"] = ("red", f"{no_fix} with no fix", RED)
-    else:
-        out["vulns"] = ("amber", f"{total_cves} moderate", AMBER)
-
-    gdpr_flags = bom.get("gdprFlags", [])
-    out["privacy"] = ("green", "No flags", TEAL) if not gdpr_flags \
-        else ("amber", f"{len(gdpr_flags)} flagged", AMBER)
-
-    review_req = sum(1 for e in elements if e.get("type") == "dataset" and e.get("reviewRequired"))
-    out["datasets"] = ("green", "All documented", TEAL) if not review_req \
-        else ("amber", f"{review_req} require review", AMBER)
-
-    model_elems = [e for e in elements if e.get("type") == "ai_model"]
-    tampered = sum(1 for e in model_elems if e.get("tamperDetected") is True)
-    if tampered:
-        out["models"] = ("red", f"{tampered} TAMPERED", RED)
-    elif not model_elems:
-        out["models"] = ("green", "No models", DIM)
-    else:
-        unverified = sum(1 for e in model_elems
-                         if e.get("tamperDetected") is None and e.get("checksums"))
-        out["models"] = ("green",
-                         f"{unverified} unverified (no baseline)" if unverified else "All verified",
-                         DIM if unverified else TEAL)
-
-    statuses = [v[0] for v in out.values()]
-    if "red" in statuses:
-        out["verdict"] = ("ACTION REQUIRED", RED)
-    elif "amber" in statuses:
-        out["verdict"] = ("NEEDS ATTENTION", AMBER)
-    else:
-        out["verdict"] = ("COMPLIANT", TEAL)
-    return out
-
-
-_VERDICT_BG = {"ACTION REQUIRED": RED, "NEEDS ATTENTION": AMBER, "COMPLIANT": TEAL}
+_STATUS_COLORS = {"green": TEAL, "amber": AMBER, "red": RED, "unverified": BLUE}
+_VERDICT_COLORS = {
+    "ACTION REQUIRED": RED, "NEEDS ATTENTION": AMBER,
+    "NOT VERIFIED": BLUE, "COMPLIANT": TEAL,
+}
 
 
 def compliance_table(bom: dict) -> html.Div:
-    data = _compliance_data(bom)
-    verdict_text, verdict_color = data["verdict"]
+    verdict = evaluate(bom)
 
     rows = []
-    for label, key in [
-        ("Licenses",       "licenses"),
-        ("Vulnerabilities","vulns"),
-        ("Privacy",        "privacy"),
-        ("Datasets",       "datasets"),
-        ("Models",         "models"),
-    ]:
-        status, text, color = data[key]
-        sq_color = _STATUS_COLORS.get(status, DIM)
+    for row in verdict.rows:
+        color = _STATUS_COLORS[row.status]
         rows.append(html.Div([
-            status_square(sq_color),
-            html.Span(label, style={"color": TEXT_MUTED, "fontSize": "0.8rem",
-                                    "width": "100px", "display": "inline-block"}),
-            html.Span(text, style={"color": color, "fontSize": "0.8rem"}),
+            status_square(color),
+            html.Span(row.label, style={"color": TEXT_MUTED, "fontSize": "0.8rem",
+                                        "width": "100px", "display": "inline-block"}),
+            html.Span(row.text, style={"color": color, "fontSize": "0.8rem"}),
         ], style={"display": "flex", "alignItems": "center",
                   "padding": "6px 12px", "borderBottom": f"1px solid {GRIDLINE}"}))
 
     return html.Div([
         html.Div(rows),
-        html.Div(verdict_text, style={
-            "backgroundColor": _VERDICT_BG.get(verdict_text, TEAL),
+        html.Div(verdict.overall, style={
+            "backgroundColor": _VERDICT_COLORS[verdict.overall],
             "color": "#fff", "fontWeight": "700", "fontSize": "1rem",
             "textAlign": "center", "padding": "9px",
             "letterSpacing": "0.04em",
@@ -281,7 +224,7 @@ def empty_state(message: str, icon: str = "✓") -> html.Div:
 def no_fix_banner(pkgs: list[str]) -> dbc.Alert:
     pkg_str = ", ".join(pkgs[:5]) + ("…" if len(pkgs) > 5 else "")
     return dbc.Alert([
-        html.Strong(f"⚠  {len(pkgs)} vulnerabilit{'y has' if len(pkgs)==1 else 'ies have'} no upstream fix"),
+        html.Strong(f"⚠  {len(pkgs)} vulnerabilit{'y has' if len(pkgs)==1 else 'ies have'} no confirmed fix"),
         html.Span(f" — consider removing or isolating: {pkg_str}", style={"color": RED}),
     ], color="danger", style={"fontSize": "0.82rem", "padding": "8px 12px", "marginBottom": "10px"})
 

@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "ai-bom"
+name = "veribom"
 version = "0.1.0"
 description = "AI Bill of Materials generator for ML projects"
 readme = "README.md"
@@ -33,6 +33,7 @@ dependencies = [
     "requests>=2.31",
     "packaging>=24.0",
     "cvss>=3.6",
+    "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
@@ -46,6 +47,7 @@ dev = [
     "pytest>=8.0",
     "pytest-cov",
     "ruff>=0.4",
+    "spdx-python-model>=0.0.4",
 ]
 
 [project.urls]
@@ -55,7 +57,7 @@ Issues = "https://github.com/DeltaCodec/AIBOM-CLI/issues"
 Changelog = "https://github.com/DeltaCodec/AIBOM-CLI/blob/main/CHANGELOG.md"
 
 [project.scripts]
-ai-bom = "aibom.cli:main"
+veribom = "aibom.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aibom"]

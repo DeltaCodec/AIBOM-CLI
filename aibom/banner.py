@@ -6,7 +6,7 @@ from rich.panel import Panel
 def _resolve_version() -> str:
     try:
         from importlib.metadata import version
-        return version("ai-bom")
+        return version("veribom")
     except Exception:
         pass
     try:
@@ -24,7 +24,7 @@ def _resolve_version() -> str:
 def print_banner(console: Console) -> None:
     version = _resolve_version()
     content = (
-        "[bold white]AI-BOM[/]\n"
+        "[bold white]VERIBOM[/]\n"
         "[bold #7dd3b0]A I   B I L L   O F   M A T E R I A L S   G E N E R A T O R[/]\n"
         "\n"
         f"[dim white]v{version}[/]  "

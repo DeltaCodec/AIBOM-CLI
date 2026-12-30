@@ -91,12 +91,16 @@ def build(bom: dict, lang: str = "en", project: Path | None = None) -> dict:
 # ── who receives what ─────────────────────────────────────────────────────────
 
 def _flows(bom: dict, project: Path | None) -> tuple[list[dict], list[dict]]:
-    calls = [c for c in bom.get("llmApiCalls", []) if not TEST_FILE.search(c["file"])]
+    # The only company of the project stands in for the one that a call does not name, and then the path is never certain
+    calls = [c | {"provider": c["likelyProvider"], "guessed": True} if c.get("likelyProvider") not in (None, LOCAL) else c
+             for c in bom.get("llmApiCalls", []) if not TEST_FILE.search(c["file"])]
     services = [e for e in bom.get("elements", []) if e.get("type") == "ai_service" and not e.get("testOnly")]
+    if any(c.get("guessed") for c in calls):
+        services = [e for e in services if e["provider"] != UNKNOWN]      # it is the same one
     names = list(dict.fromkeys([*(c["provider"] for c in calls if c["content"] in _SENT), *(e["provider"] for e in services),
                                 *(c["provider"] for c in calls)]))
     names.sort(key=lambda n: (n == LOCAL, n == UNKNOWN))
-    known = {e["provider"]: e.get("providerCountry") for e in services} | {c["provider"]: c.get("providerCountry") for c in calls}
+    known = {e["provider"]: e.get("providerCountry") for e in services} | {c["provider"]: c.get("providerCountry") for c in calls if not c.get("guessed")}
     providers = [{"name": n, "country": known.get(n), "local": n == LOCAL,
                   "label": [{LOCAL: "Modelo local", UNKNOWN: "Não identificado"}.get(n, n), {LOCAL: "Local model", UNKNOWN: "Unidentified"}.get(n, n)],
                   "place": list(_COUNTRY.get(known.get(n), ("", "")))} for n in names]
@@ -139,6 +143,7 @@ def _sent(c: dict, provider: int) -> dict:
         "likely" if any(o.get("linked", True) for o in origins) else "unlinked")
     if state in ("personal", "proven"):
         origins = [o for o in origins if o["proven"]]
+        state = "likely" if c.get("guessed") else state
     return {
         "provider": provider, "file": c["file"], "line": c["line"], "at": [f"{c['file']}:{c['line']}"], "models": [c["model"]] if c.get("model") else [],
         "state": state, "kinds": list(dict.fromkeys(o["kind"] for o in origins)), "name": _flow_name(c),
@@ -262,7 +267,7 @@ def _companies(providers: list[dict], found: list[int], pt: bool) -> list[list]:
     for p in sorted(found, key=lambda p: providers[p]["name"] == UNKNOWN):
         name = providers[p]["name"]
         if name == UNKNOWN:
-            parts.append([["uma empresa de IA que não identifiquei" if pt else "an AI company that was not identified", True]])
+            parts.append([["uma IA que não identifiquei" if pt else "an AI that was not identified", True]])
         else:
             article = [["o " if name == "Google" else "a ", False]] if pt else []
             parts.append([*article, [re.sub(r" \(.*\)", "", name), True]])

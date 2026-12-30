@@ -26,6 +26,7 @@ from .llm_apis import (
     _js_providers,
     _known_host,
     _litellm_provider,
+    other_host,
     personal_name,
 )
 from .origins import TEST_FILE, named_origin, says_something, sets_up
@@ -129,6 +130,7 @@ class _Function:
 class _Client:
     provider: str
     model: Optional[str] = None
+    host: str = ""
 
 
 @lru_cache(maxsize=2)
@@ -569,7 +571,7 @@ class _Project:
             if by_key and not url.strip() and sent and method in _HTTP and re.search(r"\bbody\b", _text(sent[0])):
                 return _Client(UNKNOWN, model), sent       # fetch(process.env.API_URL, ...) with the key of an AI service
             if _ENDPOINT.search(url) or not url.strip().startswith("/") and self._looks_like_chat(sent, fn):
-                return _Client(UNKNOWN, model), sent
+                return _Client(UNKNOWN, model, other_host(url)), sent
         if len(given) > 1 and _ENDPOINT.search(file.text):         # providerFetch(name, `${base}/chat/completions`, {...})
             for i, a in enumerate(given[:3]):
                 if a.type in ("string", "template_string") and _ENDPOINT.search(self.written(a, fn)):
@@ -955,7 +957,7 @@ class _Project:
                 file=fn.file.path, line=call.start_point[0] + 1, provider=client.provider,
                 country=_COUNTRY.get(client.provider), model=client.model,
                 floating_alias=resolved.floating_alias if resolved and resolved.resolved else None,
-                content=content, fields=list(fields.values()), origins=list(value.origins.values())))
+                content=content, fields=list(fields.values()), origins=list(value.origins.values()), host=client.host))
             if content == "undetermined":
                 connected = self._connected(fn)
                 if connected or value.named:

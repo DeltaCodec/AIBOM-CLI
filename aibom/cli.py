@@ -63,7 +63,7 @@ from aibom.scanner.ai_traces import find_ai_traces
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
-from aibom.scanner.llm_apis import scan_llm_apis
+from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
 
@@ -520,6 +520,7 @@ def scan(
         traces, addresses = find_ai_traces(effective_scan_path)
         known = {(u.provider, u.file) for u in sdk_uses} | {(c.provider, c.file) for c in llm_calls}
         sdk_uses += [u for u in addresses if (u.provider, u.file) not in known]
+        name_likely_providers(llm_calls, sdk_uses)
         not_analyzed = sorted(set(traces) - analyzed)
         audit.record("llm_apis_scanned", calls=len(llm_calls), notAnalyzed=len(not_analyzed))
         review = None

@@ -22,7 +22,7 @@ _URL = re.compile(r"https?://[^\s'\"`<>)\\]+")
 _COMMENT = re.compile(r"^\s*(?://|#|\*|/\*|<!--).*$", re.M)
 _PYTHON = (r"openai|anthropic|google\.generativeai|google\.genai|vertexai|mistralai|cohere|groq|together|"
            r"litellm|ollama|maritalk|replicate|langchain\w*|langgraph|llama_index|crewai|smolagents|autogen\w*|"
-           r"dspy|haystack|pydantic_ai|instructor|semantic_kernel|agno|dashscope|zhipuai|voyageai|deepgram|elevenlabs|assemblyai|fireworks|agents")
+           r"dspy|haystack|pydantic_ai|instructor|semantic_kernel|agno|dashscope|zhipuai|voyageai|deepgram|elevenlabs|assemblyai|fireworks|agents|claude_agent_sdk|claude_code_sdk")
 _SIGNS = re.compile(
     rf"(?m)^\s*(?:from|import)\s+(?:{_PYTHON})\b|^\s*from\s+google\s+import\s+genai"
     r"|/chat/completions\b|/v1/messages\b|:(?:stream)?[gG]enerateContent\b|/api/(?:generate|chat)\b.{0,80}11434"

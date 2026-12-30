@@ -1,6 +1,6 @@
 """A call that was not seen must not turn into "there is no personal data"."""
 from aibom.compliance.verdict import evaluate
-from aibom.scanner.llm_apis import scan_llm_apis
+from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 
 LIST_AND_SEND = '''
 import json, urllib.request
@@ -45,6 +45,46 @@ def test_openai_library_with_an_address_from_a_setting(tmp_path):
 def test_documents_of_a_search_are_not_id_numbers(tmp_path):
     (tmp_path / "a.py").write_text('import openai\ndocumentos = load()\nopenai.OpenAI().chat.completions.create(model="m", messages=[{"content": documentos}])\n')
     assert scan_llm_apis(str(tmp_path), [])[0].fields == []
+
+
+def scan(tmp_path, **files):
+    for name, code in files.items():
+        (tmp_path / f"{name}.py").write_text(code)
+    uses = []
+    calls = scan_llm_apis(str(tmp_path), [], sdk_uses=uses)
+    name_likely_providers(calls, uses)
+    return calls
+
+
+SEND = "def send(client, text):\n    client.chat.completions.create(model='m', messages=[text])\n"
+
+
+def test_only_company_of_the_project_is_the_likely_one(tmp_path):
+    call = scan(tmp_path, a=SEND, b="from groq import Groq\nclient = Groq()\n")[0]
+    assert (call.provider, call.likely) == ("unknown provider", "Groq")
+    call = scan(tmp_path, c="from cohere import Client\nother = Client()\n")[0]
+    assert call.likely is None                       # two companies: no guess
+
+
+def test_address_of_somebody_else_is_not_the_likely_company(tmp_path):
+    code = "import requests\ndef ask(text):\n    requests.post('https://llm.example.org/v1/chat/completions', json={'messages': [text]})\n"
+    call = scan(tmp_path, a=code, b="from groq import Groq\nclient = Groq()\n")[0]
+    assert call.host == "llm.example.org" and call.likely is None
+
+
+def test_address_from_settings_and_functions(tmp_path):
+    settings = "import os\nURL = os.getenv('U', 'http://localhost:11434')\ndef base():\n    return os.getenv('B', 'https://openrouter.ai/api/v1').rstrip('/')\n"
+    local = "from settings import URL\ndef ask(text):\n    import ollama as o\n    o.Client(host=URL).chat(model='m', messages=[text])\n"
+    router = "import requests\nfrom settings import base\ndef ask(text):\n    requests.post(f'{base()}/chat/completions', json={'messages': [text]})\n"
+    assert {c.provider for c in scan(tmp_path, settings=settings, a=local, b=router)} == {"local model", "OpenRouter"}
+
+
+def test_agents(tmp_path):
+    sdk = "from claude_agent_sdk import ClaudeSDKClient\nasync def ask(text, options):\n    client = ClaudeSDKClient(options=options)\n    await client.query(text)\n"
+    crew = ("import streamlit as st\nfrom crewai import Agent, Crew, LLM, Task\ncode = st.file_uploader('Code')\nllm = LLM(model='gemini/gemini-2.0-flash')\n"
+            "reader = Agent(role='r', llm=llm)\nteam = Crew(agents=[reader], tasks=[Task(description=f'Read {code}', agent=reader)])\nteam.kickoff()\n")
+    calls = {c.provider: c.content for c in scan(tmp_path, a=sdk, b=crew)}
+    assert calls["Anthropic"] == "undetermined" and calls["Google"] != "fixed"
 
 
 def test_verdict_says_what_was_seen(minimal_bom):

@@ -106,6 +106,15 @@ def test_unknown_company_is_in_words(minimal_bom):
     assert describe(action, "pt").title.endswith("um fornecedor não identificado") and "unidentified" in describe(action, "en").title
 
 
+def test_the_only_company_of_the_project_is_named_as_likely(minimal_bom):
+    unknown = {"type": "ai_service", "provider": "unknown provider", "providerCountry": None, "detectedIn": ["app/chat.py:3"]}
+    bom = minimal_bom | {"llmApiCalls": [call(provider="unknown provider", providerCountry=None, likelyProvider="Groq")], "elements": [
+        unknown, unknown | {"provider": "Groq", "providerCountry": "US"}]}
+    assert "probably sends what people type to Groq, a US company." in headline(bom) and also(bom) == ""
+    local = minimal_bom | {"llmApiCalls": [call(provider="unknown provider", providerCountry=None, likelyProvider="local model")]}
+    assert "an AI that was not identified" in headline(local)          # not certain that the data stays
+
+
 def test_calls_in_tests_are_left_out(minimal_bom):
     assert build(minimal_bom | {"llmApiCalls": [call(file="tests/test_chat.py")]})["flows"] == []
 

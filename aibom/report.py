@@ -210,6 +210,9 @@ def ai_use(bom: dict, lang: str) -> list[str]:
             continue
         if provider == "unknown provider":
             name = "Fornecedor não identificado" if pt else "Unidentified provider"
+            likely = {c.get("likelyProvider") for c in bom.get("llmApiCalls", [])} - {None}
+            if likely:
+                name += f" ({'provavelmente' if pt else 'probably'} {provider_name(likely.pop(), lang)})"
         fields = _in_words(list(dict.fromkeys(f for e in services for f in e["personalFields"])), lang)
         origins = [o for e in services for o in e.get("userContent", [])]
         sent = [o["kind"] for o in origins if o["proven"]] or [o["kind"] for o in origins]

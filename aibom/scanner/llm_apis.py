@@ -105,6 +105,7 @@ _CLIENTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "AsyncInferenceClient": ("Hugging Face", ("huggingface_hub",)),
     "Router": (UNKNOWN, ("litellm",)),
     "MariTalk": ("Maritaca AI", ("maritalk",)),
+    "ClaudeSDKClient": ("Anthropic", ("claude_agent_sdk", "claude_code_sdk")),
 }
 _CLIENT_BY_PACKAGE = {"google": "Google", "genai": "Google", "cohere": "Cohere", "ollama": LOCAL}
 _LANGCHAIN = {
@@ -167,7 +168,7 @@ _MODULE_CALLS = {
     "openai.Completion.create": "OpenAI", "openai.Embedding.create": "OpenAI",
     "openai.chat.completions.create": "OpenAI", "openai.responses.create": "OpenAI",
     "openai.embeddings.create": "OpenAI", "ollama.chat": LOCAL, "ollama.generate": LOCAL,
-    "ollama.embeddings": LOCAL, "ollama.embed": LOCAL,
+    "claude_agent_sdk.query": "Anthropic", "claude_code_sdk.query": "Anthropic", "ollama.embeddings": LOCAL, "ollama.embed": LOCAL,
     "litellm.completion": "", "litellm.acompletion": "", "litellm.embedding": "",
     "litellm.aembedding": "", "litellm.responses": "",
 }
@@ -211,7 +212,7 @@ _NOT_TELLING = {
 _HTTP_METHODS = {"post", "request", "stream", "urlopen", "Request"}
 _PACKAGES = re.compile(
     r"\b(openai|anthropic|google\.generativeai|google\.genai|google import genai|vertexai|"
-    r"mistralai|cohere|groq|together|litellm|ollama|maritalk|langchain\w*|bedrock-runtime|"
+    r"mistralai|cohere|groq|together|litellm|ollama|maritalk|langchain\w*|bedrock-runtime|claude_agent_sdk|claude_code_sdk|"
     r"InferenceClient)\b|" + "|".join(re.escape(h) for h in _HOSTS)
 )
 _JS_SDK = re.compile(
@@ -220,7 +221,7 @@ _JS_SDK = re.compile(
 )
 _PYTHON_SDK = {
     "openai": "OpenAI", "anthropic": "Anthropic", "mistralai": "Mistral AI", "cohere": "Cohere",
-    "groq": "Groq", "maritalk": "Maritaca AI", "replicate": "Replicate", "voyageai": "Voyage AI", "deepgram": "Deepgram",
+    "groq": "Groq", "claude_agent_sdk": "Anthropic", "claude_code_sdk": "Anthropic", "maritalk": "Maritaca AI", "replicate": "Replicate", "voyageai": "Voyage AI", "deepgram": "Deepgram",
     "elevenlabs": "ElevenLabs", "assemblyai": "AssemblyAI", "ollama": LOCAL, "vertexai": "Google",
 }
 _JS_PACKAGES = {
@@ -339,6 +340,8 @@ class LLMCall:
     origins: list[Origin] = field(default_factory=list)
     masked: bool = False                   # goes through a function that says it masks data
     named: list[Origin] = field(default_factory=list, repr=False)
+    host: str = ""                         # an address written in the code that is of no known company
+    likely: Optional[str] = None           # the only company of the project, when the call does not say which it is
 
     def to_dict(self) -> dict:
         return {
@@ -351,7 +354,7 @@ class LLMCall:
                 for f in self.fields
             ],
             "userContent": [{"kind": o.kind, "where": o.where, "proven": o.proven, "linked": o.linked} for o in self.origins],
-            "maskingFunction": self.masked,
+            "maskingFunction": self.masked, "likelyProvider": self.likely,
         }
 
 
@@ -634,6 +637,7 @@ class _Client:
     provider: str
     region: Optional[str] = None
     model: Optional[str] = None
+    host: str = ""
 
 
 @dataclass
@@ -866,6 +870,9 @@ class _Module:
             values, owner = scope.lookup(node.id)
             if owner and len(values) == 1:
                 return self._text(values[0], owner, depth + 1)
+            if owner is None and (other := self._imported(node.id)):       # from settings import BASE_URL
+                there = other[0].top.values.get(other[1], [])
+                return other[0]._text(there[0], other[0].top, depth + 1) if len(there) == 1 else None
         if depth < 5 and isinstance(node, ast.Attribute) and _is_self(node):
             values = self.class_attrs.get(node.attr, [])
             if len(values) == 1:
@@ -874,6 +881,13 @@ class _Module:
             # os.getenv("MODEL", "gpt-4o"): the default is what the code says
             if self._dotted(node.func) in {"os.getenv", "os.environ.get"} and len(node.args) > 1:
                 return self._text(node.args[1], scope, depth + 1)
+        if isinstance(node, ast.Call) and depth < 5:
+            # get_base_url(), and settings.url.rstrip("/")
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {"rstrip", "strip", "lstrip"}:
+                return self._text(node.func.value, scope, depth + 1)
+            function = self._resolve(node, scope, self.functions)
+            if function and len(function[1].returns) == 1:
+                return function[0]._text(function[1].returns[0], function[1], depth + 1)
         return None
 
     def _possible_texts(self, node: ast.AST, scope: _Scope) -> list[str]:
@@ -937,7 +951,7 @@ class _Module:
                 client.provider = _litellm_provider(client.model)
         elif re.match(r"[A-Z]|from_|create_|initialize_|load_\w*chain", cls or name):
             given = [k.value for k in call.keywords if k.arg in {
-                "llm", "model", "chat_model", "agent", "llm_chain", "combine_docs_chain", "question_generator"}]
+                "llm", "model", "chat_model", "agent", "agents", "llm_chain", "combine_docs_chain", "question_generator"}]
             if cls.startswith(("from_", "create_", "initialize_", "load_")):
                 given += call.args[:2]
             return next((c for v in given if not isinstance(v, ast.Constant) and (c := self._client(v, scope))), None)
@@ -946,7 +960,8 @@ class _Module:
 
         for kw in call.keywords:
             if kw.arg in {"base_url", "openai_api_base", "api_base", "host", "endpoint_url"}:
-                client.provider = _provider_of_url(self._text(kw.value, scope))
+                address = self._text(kw.value, scope)
+                client.provider, client.host = _provider_of_url(address), other_host(address)
         return client
 
     def _imported(self, name: str) -> Optional[tuple[_Module, str]]:
@@ -1015,6 +1030,8 @@ class _Module:
         if isinstance(node, ast.Dict):
             found = (self._client(v, scope, seen) for v in node.values)
             return _outside(found)
+        if isinstance(node, (ast.List, ast.Tuple)):       # Crew(agents=[reader, writer])
+            return _outside(self._client(v, scope, seen) for v in node.elts)
         if isinstance(node, ast.BinOp):
             return self._client(node.right, scope, seen) or self._client(node.left, scope, seen)
         if isinstance(node, (ast.Await, ast.IfExp, ast.BoolOp)):
@@ -1069,9 +1086,11 @@ class _Module:
             if provider:
                 body = [a for a in call.args if not self._text(a, scope)]
                 body += [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
-                return (_Client(provider), body) if body else None      # asks for the list of models: nothing is sent
+                return (_Client(provider, host=next((h for u in urls if (h := other_host(u))), "") if provider == UNKNOWN else ""), body) if body else None      # asks for the list of models: nothing is sent
         if method == "prompt" and any(v.split(".")[0] == "llm" for v in self.imports.values()):
             return _Client(UNKNOWN), content          # the "llm" package: conversation.prompt(text)
+        if method in {"query", "kickoff", "kickoff_async"} and (client := self._client(call.func.value, scope)):
+            return client, content or [call.func.value]      # Crew(tasks=[...]).kickoff(): the tasks hold what is sent
         by_name = self.frameworks and method in _CHAIN_METHODS | {"acall", "arun", "kickoff", "query", "aquery", "chat", "achat",
                                                                  "stream_chat", "astream_chat"} and (_MODEL_LIKE.search(
             _last_name(call.func.value)) or _last_name(call.func.value) == "provider" and bool(call.args) and re.search(
@@ -1086,7 +1105,7 @@ class _Module:
             if method in _CHAIN_METHODS:
                 # {"context": retriever} | prompt | llm: the chain adds content of its own
                 content = content + self._chain_content(call.func.value, scope)
-            return _Client(client.provider, client.region, model or client.model), content
+            return _Client(client.provider, client.region, model or client.model, client.host), content
         roots = {v.split(".")[0] for v in self.imports.values()}
         if method in _VENDOR_METHODS:
             provider, packages = _VENDOR_METHODS[method]
@@ -1265,7 +1284,7 @@ class _Module:
                     file=self.path, line=call.lineno, provider=client.provider,
                     country=_COUNTRY.get(client.provider), region=client.region,
                     model=client.model, fields=list(flow.fields.values()), masked=flow.masked,
-                    origins=list(flow.origins.values()),
+                    origins=list(flow.origins.values()), host=client.host,
                 )
                 if client.model:
                     resolved = resolve_model_id(client.model)
@@ -1653,6 +1672,24 @@ def _js_providers(path: str, text: str) -> list[SdkUse]:
             if not found:
                 found[UNKNOWN] = SdkUse(path, UNKNOWN, "openai library with another address")
     return list(found.values())
+
+
+def other_host(url: Optional[str]) -> str:
+    """The host of an address that is written in the code and is of no known company."""
+    found = re.search(r"https?://([\w.-]+)", url or "")
+    return found[1] if found and _provider_of_url(url) == UNKNOWN else ""
+
+
+def name_likely_providers(calls: list[LLMCall], sdk_uses: list[SdkUse]) -> None:
+    """When a project shows a single AI company, a call that does not say its company is likely to go to it."""
+    known = {c.provider for c in calls if not TEST_FILE.search(c.file)}
+    known |= {u.provider for u in sdk_uses if u.evidence != "openai" and not TEST_FILE.search(u.file)}
+    known -= {UNKNOWN, _BY_NAME}
+    if len(known) == 1:
+        likely = known.pop()
+        for c in calls:
+            if c.provider == UNKNOWN and not c.host:
+                c.likely = likely
 
 
 def _known_host(url: str) -> Optional[str]:

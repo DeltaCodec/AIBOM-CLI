@@ -171,7 +171,7 @@ _CONVERSATION = {
         r"\bset(?:User)?(?:Message|Prompt|Question)\(\s*\w+\.target\.value|"
         r"\b(?:req|request|ctx\.req|event)\.(?:body|json\(\)|get_json\(\)|form|args|query)[^\n]{0,20}"
         r"\b(?:messages?|prompt|question|userInput|user_input|user_message|chat)\b|"
-        r"\{[^{}\n]{0,60}\b(?:messages?|prompt|question|query|userInput)\b[^{}\n]{0,60}\}\s*=\s*"
+        r"\bbody\.messages\b|\{[^{}\n]{0,60}\b(?:messages?|prompt|question|query|userInput)\b[^{}\n]{0,60}\}\s*=\s*"
         r"(?:await\s+)?\(?(?:await\s+)?(?:req|request|c\.req)\.(?:body|json)|"
         r"\binput\(\s*f?['\"][^'\"\n]*(?:You:|User:|question|Ask )"),
 }

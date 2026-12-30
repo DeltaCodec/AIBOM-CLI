@@ -113,3 +113,14 @@ def test_version_order():
 ])
 def test_test_versions_are_not_advised(fix, advice):
     assert cve._make_suggestion("0.1.0", [fix]) == f"Upgrade to {advice}"
+
+
+def test_flaws_used_in_real_attacks(monkeypatch):
+    kev = {"vulnerabilities": [{"cveID": "CVE-2024-1"}]}
+    monkeypatch.setattr(cve.requests, "get", lambda url, **k: response(kev if "kev" in url else DETAIL))
+    dep = Dependency("demo", "1.9", vulnerabilities=[{"id": "GHSA-1"}])
+    assert cve.enrich_cves([dep])["demo"][0].exploited
+    monkeypatch.setattr(cve.vuln_cache, "get", lambda key: None)
+    monkeypatch.setattr(cve.requests, "get", MagicMock(side_effect=cve.requests.ConnectionError))
+    assert cve.known_exploited() is None
+    assert cve._make_suggestion("5.0.0-beta.25", ["5.0.0-beta.30"]) == "Upgrade to 5.0.0-beta.30"

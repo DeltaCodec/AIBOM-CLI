@@ -93,7 +93,10 @@ def generate_spdx(
     def priority(cve, package: str) -> str:
         dep = by_version.get((package, cve.installed_version))
         return cve_priority(cve.severity, cve.suggestion, getattr(dep, "direct", True),
-                            getattr(dep, "dev", False))
+                            getattr(dep, "dev", False),
+                            getattr(dep, "imported", True), getattr(cve, "exploited", False),
+                            # The registry itself records that the finding is contested
+                            "disputed" in cve.description[:600].lower())
 
     # Dependencies
     for dep in dependencies:
@@ -114,6 +117,7 @@ def generate_spdx(
             "ecosystem": getattr(dep, "ecosystem", "PyPI"),
             "direct": getattr(dep, "direct", True),
             "developmentOnly": getattr(dep, "dev", False),
+            "imported": getattr(dep, "imported", True),
             "declaredIn": getattr(dep, "declared_in", []),
             "cveStatus": getattr(dep, "cve_status", "not_checked"),
         }
@@ -134,6 +138,8 @@ def generate_spdx(
                     "installedVersion": c.installed_version,
                     "fixVersions": c.fix_versions,
                     "suggestion": c.suggestion,
+                    "summary": c.summary,
+                    "exploited": c.exploited,
                     "priority": priority(c, dep.name),
                     "description": c.description,
                     "published": c.published,
@@ -312,6 +318,8 @@ def generate_spdx(
                     "installedVersion": c.installed_version,
                     "fixVersions": c.fix_versions,
                     "suggestion": c.suggestion,
+                    "summary": c.summary,
+                    "exploited": c.exploited,
                     "priority": priority(c, pkg),
                     "description": c.description,
                     "published": c.published,

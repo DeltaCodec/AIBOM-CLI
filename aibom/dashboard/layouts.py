@@ -4,6 +4,7 @@ from __future__ import annotations
 from dash import html
 
 from aibom.compliance.cve import has_no_fix
+from aibom.report import describe
 
 from .charts import (
     confidence_donut,
@@ -69,8 +70,8 @@ def _section_compliance_cve(bom: dict) -> html.Div:
 
     actions = bom.get("firstActions", [])
     first = _pad(bi_table(th("Start here", "Why", "How"), [
-        tr([td(a["title"]), td(a["detail"], muted=True), td(a["how"], mono=True)], idx=i)
-        for i, a in enumerate(actions)])) if actions else html.Div()
+        tr([td(a.title), td(a.why, muted=True), td(a.how, mono=True)], idx=i)
+        for i, a in enumerate(describe(a, "en") for a in actions)])) if actions else html.Div()
 
     return html.Div([
         section_anchor("compliance", "COMPLIANCE OVERVIEW"),

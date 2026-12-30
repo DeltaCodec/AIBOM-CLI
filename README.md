@@ -89,6 +89,8 @@ veribom dashboard bom.json
 | `--no-hub` | off | Skip HuggingFace Hub API enrichment |
 | `--no-cache` | off | Skip HuggingFace local cache scan |
 | `--no-cve` | off | Skip OSV CVE enrichment |
+| `--details` | off | Print every table instead of the one-screen report |
+| `--lang` | system | Language of the report: `pt` or `en` |
 | `--quiet / -q` | off | Suppress all terminal output |
 
 `--output` and `--output-dir` take precedence over `output.path` in the config file.
@@ -97,13 +99,15 @@ veribom dashboard bom.json
 
 | Verdict | Meaning |
 |---|---|
-| `ACTION REQUIRED` | Something serious that can be solved now: a high/critical CVE with a fix in a package the project chose and ships, a tampered model, an unsafe pickle, or an LGPD contradiction |
+| `ACTION REQUIRED` | Urgent: a flaw already used in real attacks (CISA's KEV list), a critical one with a fix in a package the project chose and its code imports, a tampered model, an unsafe pickle, or an LGPD contradiction |
 | `NEEDS ATTENTION` | Something a person has to look at: other CVEs, licenses outside the allowlist, privacy flags, or datasets to review |
 | `NOT VERIFIED` | Nothing wrong was found, but some check could not run: a lookup failed or was skipped, a dependency has no exact version, a license is unknown, or a pickle could not be cleared |
 | `COMPLIANT` | Every check ran and found nothing |
 
 Flaws of low severity, and anything only used to develop the project, are recorded without
-changing the verdict. The report opens with **START HERE**, up to five things to do first.
+changing the verdict. By default the report is one screen: up to five things to do first, what is in the project, and
+what could not be checked. It is in Portuguese or English, by the system's language, `language`
+in `aibom.yaml` or `--lang`. Use `--details` for every table.
 
 Set `license_policy: strict` in `aibom.yaml` to make a license outside the allowlist
 `ACTION REQUIRED`.

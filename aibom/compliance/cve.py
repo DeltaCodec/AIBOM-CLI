@@ -44,6 +44,8 @@ class CVEDetail:
     suggestion: str
     published: Optional[str]
     modified: Optional[str]
+    summary: str = ""            # the advisory's title
+    exploited: bool = False      # in CISA's list of flaws used in real attacks
 
 
 def scan_cves_direct(deps: list, batch_size: int = 500) -> None:
@@ -166,6 +168,24 @@ def _version_key(version: str) -> Optional[tuple]:
     return (v.epoch, major, minor, patch, (rest or [0])[0] * 1000 + (v.post or 0), pre)
 
 
+_KEV_URL = ("https://raw.githubusercontent.com/cisagov/kev-data/main/"
+            "known_exploited_vulnerabilities.json")
+
+
+def known_exploited() -> Optional[set[str]]:
+    """CVE ids that CISA knows to be used in real attacks, or None if the list is unreachable."""
+    cached = vuln_cache.get("kev")
+    if cached is None:
+        try:
+            resp = requests.get(_KEV_URL, timeout=20)
+            resp.raise_for_status()
+            cached = [v["cveID"] for v in resp.json()["vulnerabilities"]]
+        except Exception:
+            return None
+        vuln_cache.set("kev", cached)
+    return set(cached)
+
+
 def enrich_cves(dependencies: list, max_workers: int = 24) -> dict[str, list[CVEDetail]]:
     """Query OSV API for each vuln and return {package: [CVEDetail]}.
 
@@ -196,8 +216,11 @@ def enrich_cves(dependencies: list, max_workers: int = 24) -> dict[str, list[CVE
                 pkg, ver, v = futures[future]
                 results.setdefault(pkg, []).append(_fallback(v, ver))
 
+    exploited = known_exploited() or set()
     for pkg, found in results.items():
         results[pkg] = _merge_aliases(found)
+        for d in results[pkg]:
+            d.exploited = bool(exploited & {d.vuln_id, d.cve_id, *d.aliases})
 
     details = {(pkg, d.installed_version, i): d
                for pkg, lst in results.items() for d in lst for i in (d.vuln_id, *d.aliases)}
@@ -246,7 +269,7 @@ def _merge_aliases(found: list[CVEDetail]) -> list[CVEDetail]:
         worst = max(group, key=lambda d: _SEVERITY_ORDER.get(d.severity, 0))
         ids = {i for d in group for i in (d.vuln_id, *d.aliases)}
         merged.append(replace(
-            best, aliases=sorted(ids - {best.vuln_id}), severity=worst.severity,
+            best, summary=best.summary or next((d.summary for d in group if d.summary), ""), aliases=sorted(ids - {best.vuln_id}), severity=worst.severity,
             cvss_score=worst.cvss_score or best.cvss_score,
             cvss_vector=worst.cvss_vector or best.cvss_vector,
             cve_id=best.cve_id or next((i for i in sorted(ids) if i.startswith("CVE-")), None)))
@@ -270,7 +293,9 @@ def _make_suggestion(
         return f"Upgrade to {fix_versions[0]}"
     above = [v for v in fix_versions if _version_key(v) and _version_key(v) > inst]
     if above:
-        return f"Upgrade to {_release_of(min(above, key=_version_key))}"
+        fix = min(above, key=_version_key)
+        # A project already on test versions can take one; the final release may not exist yet
+        return f"Upgrade to {fix if _release_of(installed) != installed else _release_of(fix)}"
     return "Already at or above fix version"
 
 
@@ -360,7 +385,7 @@ def _fetch_nvd_severity(cve_id: str) -> tuple[str, Optional[float], Optional[str
 
 def _fetch_osv(v: dict, installed: str, package: str) -> CVEDetail:
     vid = v.get("id", "")
-    cache_key = f"osv4-{vid}-{canonicalize_name(package)}-{installed}"
+    cache_key = f"osv6-{vid}-{canonicalize_name(package)}-{installed}"
 
     cached = vuln_cache.get(cache_key)
     if cached is not None:
@@ -425,6 +450,7 @@ def _fetch_osv(v: dict, installed: str, package: str) -> CVEDetail:
             suggestion=_make_suggestion(installed, fix_versions, last_affected),
             published=published,
             modified=modified,
+            summary=(data.get("summary") or "").strip(),
         )
         vuln_cache.set(cache_key, asdict(detail))
         return detail

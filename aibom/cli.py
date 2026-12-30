@@ -11,6 +11,7 @@ import rich.box
 import yaml
 from rich.console import Console
 from rich.markup import escape
+from rich.padding import Padding
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.rule import Rule
@@ -24,13 +25,15 @@ from aibom.compliance import (
     evaluate,
     first_actions,
     flag_gdpr,
+    known_exploited,
     scan_cves_direct,
     summarize_vulnerabilities,
 )
 from aibom.compliance.cve import has_no_fix
 from aibom.compliance.lgpd import apply_declaration, draft_section
-from aibom.compliance.priorities import ACT, RECORD, REVIEW, priority_of
+from aibom.compliance.priorities import ACT, RECORD, REVIEW, SOON, priority_of
 from aibom.output import AuditTrail, add_ai_services, generate_spdx, to_spdx3
+from aibom.report import LANGUAGES, contents, default_language, describe, gaps, text
 from aibom.scanner import (
     classify_eu_ai_act,
     detect_frameworks,
@@ -50,6 +53,7 @@ from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
 from aibom.scanner.llm_apis import scan_llm_apis
 from aibom.scanner.personal_data import scan_personal_data
+from aibom.scanner.usage import mark_imported
 
 console = Console()
 
@@ -272,6 +276,9 @@ def main():
 @click.option("--inspect-values", is_flag=True,
               help="Also look for CPFs, emails and phones in a sample of data values "
                    "(values are never stored; default: column names only)")
+@click.option("--details", is_flag=True, help="Print every table instead of the one-screen report")
+@click.option("--lang", type=click.Choice(LANGUAGES), default=None,
+              help="Language of the report (default: `language` in the config, or the system's)")
 @click.option("--quiet", "-q", is_flag=True, help="Suppress progress output")
 def scan(
     project_path: str,
@@ -287,12 +294,14 @@ def scan(
     spdx_output: Optional[str],
     fail_on: Optional[str],
     use_environment: bool,
+    details: bool,
+    lang: Optional[str],
     inspect_values: bool,
     quiet: bool,
 ):
     """Scan a project directory and generate an AI-BOM."""
     _scan_start = time.perf_counter()
-    if not quiet:
+    if details and not quiet:
         print_banner(console)
     config_issues: list[str] = []
     cfg = _load_config(_find_config(config, project_path), config_issues)
@@ -342,6 +351,7 @@ def scan(
         else:
             deps = scan_dependencies(project_path, scan_issues, use_environment)
             progress.update(t, description=f"Found {len(deps)} packages")
+            mark_imported(project_path, deps)
         audit.record("deps_scanned", count=len(deps))
 
         progress.update(t, description="Scanning source code for model/dataset references...")
@@ -450,6 +460,8 @@ def scan(
         if any(d.vulnerabilities for d in deps):
             progress.update(t, description="Enriching CVE details from OSV...")
             cves_by_package = enrich_cves(deps)
+            if known_exploited() is None:
+                scan_issues.append("The list of flaws used in real attacks (CISA KEV) could not be read")
             audit.record("cves_enriched", count=sum(len(v) for v in cves_by_package.values()))
 
         # After enrichment, which fills in the fix versions
@@ -502,7 +514,11 @@ def scan(
         progress.update(t, description=f"[green]Done → {out.resolve()}[/]")
 
     verdict = evaluate(bom)
-    if not quiet:
+    if lang is None:
+        lang = cfg.get("language") if cfg.get("language") in LANGUAGES else default_language()
+    if not quiet and not details:
+        _print_report(bom, verdict.overall, project_name, lang, str(out), project_path)
+    if not quiet and details:
         _print_summary(bom, license_results, gdpr_flags, vuln_summary, provenance_gaps, missing_deps)
         _print_compliance_summary(verdict)
         console.print(
@@ -789,7 +805,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         if len(shown) > 60:
             # Real projects lock hundreds of packages: show the ones that need a look
             urgent = {p.partition("==")[0] for p, cves in cves_by_package.items()
-                      if any(priority_of(c) == ACT for c in cves)}
+                      if any(priority_of(c) in (ACT, SOON) for c in cves)}
             shown = [r for r in shown if r.package in urgent]
         for r in shown:
             if r.allowed:
@@ -844,8 +860,8 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
         # A real project can have hundreds: the table shows the ones to act on, or else to review
         rows = [(pinned, c) for pinned, cve_list in sorted(cves_by_package.items()) for c in cve_list]
-        count = {p: sum(priority_of(c) == p for _, c in rows) for p in (ACT, REVIEW, RECORD)}
-        level = ACT if count[ACT] else REVIEW if count[REVIEW] else RECORD
+        count = {p: sum(priority_of(c) == p for _, c in rows) for p in (ACT, SOON, REVIEW, RECORD)}
+        level = next((p for p in count if count[p]), RECORD)
         shown = [r for r in rows if priority_of(r[1]) == level][:40]
         for pinned, c in shown:
             pkg, _, ver = pinned.partition("==")
@@ -855,7 +871,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
                 c["vulnId"], c["cveId"] or "[dim]—[/]",
                 f"[{_SEVERITY_COLOR.get(sev, 'white')}]{sev}[/]",
             )
-        console.print(f"[#e06c6c]{count[ACT]} to fix now[/]  ·  [#f0c070]{count[REVIEW]} to review[/]  ·  "
+        console.print(f"[#e06c6c]{count[ACT]} to fix now[/]  ·  [#f0c070]{count[SOON]} soon[/]  ·  [#f0c070]{count[REVIEW]} to review[/]  ·  "
                       f"[dim]{count[RECORD]} minor or in development tools[/]")
         console.print(t)
         if len(shown) < len(rows):
@@ -1037,15 +1053,47 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
 
 def _print_first_actions(bom: dict) -> None:
+    if bom.get("firstActions"):
+        _section("START HERE")
+        _print_actions(bom["firstActions"], "en")
+
+
+_LEVEL_COLOR = {ACT: "#e06c6c", SOON: "#f0c070", REVIEW: "#78b4f0"}
+
+
+def _print_actions(actions: list[dict], lang: str) -> None:
+    for i, action in enumerate(actions, 1):
+        item = describe(action, lang)
+        color = _LEVEL_COLOR[item.level]
+        console.print(f"  [bold white]{i}. {escape(item.title)}[/]  [{color}]{text(item.level, lang)}[/]")
+        for line in [item.why, *item.how.splitlines()]:
+            style = "white" if line == item.why else "dim"
+            console.print(Padding(f"[{style}]{escape(line)}[/]", (0, 0, 0, 5)))
+
+
+def _print_report(bom: dict, verdict: str, name: str, lang: str, file: str, path: str) -> None:
+    """One screen: the verdict, what to do first, what is there and what was not checked."""
+    color = _STATUS_STYLE[_VERDICT_STATUS[verdict]][1]
+    console.print(f"\n[bold white]{escape(name)}[/]  [bold {color}]{text(verdict, lang)}[/]")
     actions = bom.get("firstActions", [])
-    if not actions:
-        return
-    _section("START HERE")
-    for i, a in enumerate(actions, 1):
-        color, label = ("#e06c6c", "fix now") if a["level"] == "act" else ("#f0c070", "review")
-        console.print(f"  [bold white]{i}. {escape(a['title'])}[/]  [{color}]{label}[/]")
-        console.print(f"     {escape(a['detail'])}")
-        console.print(f"     [dim]{escape(a['how'])}[/]")
+    _section(text("first", lang))
+    if actions:
+        _print_actions(actions, lang)
+    else:
+        console.print(f"  {text('nothing', lang)}")
+    _section(text("project", lang))
+    table = Table(show_header=False, box=None, padding=(0, 2))
+    table.add_column(style="dim", no_wrap=True)
+    table.add_column()
+    for label, value in contents(bom, lang):
+        table.add_row(label, escape(value))
+    console.print(table)
+    missing = gaps(bom, lang)
+    if missing:
+        _section(text("gaps", lang))
+        for line in missing:
+            console.print(f"  [#78b4f0]?[/] {escape(line)}")
+    console.print(f"\n[dim]{escape(text('details', lang).format(file=file, path=path))}[/]")
 
 
 def _print_personal_data(bom: dict) -> None:

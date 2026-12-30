@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- START HERE: up to five things to do first, with the version to upgrade to
+- One-screen report in Portuguese or English (`--lang`): up to five things to do first, what is in the project and what could not be checked. `--details` prints every table
+- Flaws already used in real attacks, from CISA's KEV list, come first
+- Whether the project's code imports each package
 - Whether each package was chosen by the project and whether it is only used for development
 - `license_policy: strict` in `aibom.yaml`
 - Dependencies from subfolders, from `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock` and `setup.py`, and from npm, pnpm and Yarn lock files and `package.json`
@@ -46,8 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `ACTION REQUIRED` now means something serious that can be solved now. A single license outside the allowlist, or a flaw without a fix, is `NEEDS ATTENTION`
-- The terminal report lists only the most urgent flaws; all of them are in the BOM file
+- `ACTION REQUIRED` now means something urgent: exploited in real attacks, or critical, fixable and in use. A single license outside the allowlist, or a flaw without a fix, is `NEEDS ATTENTION`
 - The package and the command are now `veribom` (were `ai-bom`, a PyPI name that belongs to another project). The `aibom.yaml` config file, the `aibom` Python module and the `aibom-*.json` output names are unchanged. If you installed from source, run `pip uninstall ai-bom` first
 - `nonCompliantLicenses` no longer counts unknown licenses, now in `unknownLicenses`
 - The CLI and the dashboard share the same verdict logic

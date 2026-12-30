@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -38,7 +39,8 @@ _SKIP_DIRS = {
 
 # "requirements-dev.txt", "tests/requirements.txt", "docs/package.json"
 _DEV_FILE = re.compile(
-    r"(?i)(?:^|/)(?:tests?|docs?|examples?|samples?|benchmarks?|\.github)/"
+    r"(?i)(?:^|/)(?:tests?|docs?|examples?|samples?|benchmarks?|demos?|evals?|scripts|notebooks|"
+    r"tutorials?|cookbooks?|playground|\.github)/"
     r"|(?:^|/)(?:requirements[-_.]?)?(?:dev|develop|development|tests?|testing|lint|docs?|ci)"
     r"[-_.]?(?:requirements)?\.txt$")
 
@@ -55,6 +57,7 @@ class Dependency:
     declared_in: list[str] = field(default_factory=list)     # manifests or lock files
     direct: bool = False      # the project itself asks for it, not only another package
     dev: bool = False         # only used to develop, test or document the project
+    imported: bool = True     # the project's code imports it, as far as could be seen
 
     @property
     def ecosystem(self) -> str:
@@ -151,7 +154,8 @@ def scan_dependencies(
                 version = inst_version
             else:
                 version = "unknown"
-            add(inst_name, version, origin, True, False, inst_version is not None)
+            add(inst_name, version, origin, name not in _brought_in(origin), False,
+                inst_version is not None)
 
         if "package.json" in names:
             any_manifest = True
@@ -169,6 +173,25 @@ def scan_dependencies(
     # The same package may be declared twice, once loosely and once pinned: keep the pin.
     resolved = {name for name, version in found if version != "unknown"}
     return [d for (name, version), d in found.items() if version != "unknown" or name not in resolved]
+
+
+@lru_cache(maxsize=256)
+def _brought_in(path: Path) -> frozenset[str]:
+    """Packages a compiled requirements file marks as needed only by other packages.
+
+    pip-compile and uv write "# via requests" for those, and "# via -r requirements.in" or
+    "# via myapp (pyproject.toml)" for the ones the project itself asked for.
+    """
+    if path.suffix != ".txt":
+        return frozenset()
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    out = set()
+    for name, notes in re.findall(
+            r"(?m)^([A-Za-z0-9][\w.-]*)[^\n#]*((?:#[^\n]*)?(?:\n[ \t]+[^\n]*)*)", text):
+        via = re.search(r"#\s*via\b(.*)", notes, re.S)
+        if via and not re.search(r"(?:^|\s)-[rc]\s|\((?:pyproject\.toml|setup\.(?:py|cfg))\)|\.in\b", via[1]):
+            out.add(canonicalize_name(name))
+    return frozenset(out)
 
 
 def _folders(root: Path) -> list[tuple[Path, set[str]]]:

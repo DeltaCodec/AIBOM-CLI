@@ -275,19 +275,19 @@ class TestCommand:
         assert CliRunner().invoke(main, ["lgpd", "init", "p"]).exit_code == 1
         assert self.config.read_text() == "a: ["
 
-    def scan(self):
-        result = CliRunner().invoke(main, ["scan", "p", "--no-hub", "--no-cve", "--no-cache", "-o", "b.json"])
+    def scan(self, *options):
+        result = CliRunner().invoke(main, ["scan", "p", "--no-hub", "--no-cve", "--no-cache", "-o", "b.json", *options])
         assert result.exit_code == 0, result.output
         return result.output
 
     def test_scan_uses_the_config_of_the_scanned_project(self):
         assert "veribom lgpd init" in self.scan()
         CliRunner().invoke(main, ["lgpd", "init", "p"])
-        assert "Falta a base legal" in self.scan()
+        assert "Falta a base legal" in self.scan("--details")
 
     def test_unreadable_declaration_is_not_ignored(self):
         self.config.write_text("lgpd: [")
-        assert "nothing declared in it was used" in self.scan().replace("\n", " ")
+        assert "nothing declared in it was used" in self.scan("--details").replace("\n", " ")
 
 
 def test_expired_data_that_is_not_in_the_project():

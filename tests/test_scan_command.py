@@ -34,7 +34,8 @@ def scan(*args):
 
 def test_unreachable_osv_is_not_compliant(offline):
     (offline / "requirements.txt").write_text("requests==2.25.0\n")
-    result = scan("-o", "bom.json")
+    assert "INCOMPLETE CHECK" in scan("-o", "bom.json", "--lang", "en").output
+    result = scan("-o", "bom.json", "--details")
     assert "NOT VERIFIED" in result.output and "lookup failed" in result.output
     assert json.loads((offline / "bom.json").read_text())["summary"]["totalDependencies"] == 1
 
@@ -74,3 +75,12 @@ def test_spdx_export_is_readable_by_the_official_model(offline):
     assert not objects.link()    # every reference points to an element in the file
     names = {o.name for o in objects.foreach_type("software_Package") if o.name}
     assert {"project", "requests", "PyYAML", "org/bert", "customer emails"} <= names
+
+
+def test_report_language(offline, monkeypatch):
+    (offline / "requirements.txt").write_text("requests==2.25.0\n")
+    monkeypatch.setenv("LC_ALL", "pt_BR.UTF-8")
+    assert "VERIFICAÇÃO INCOMPLETA" in scan("-o", "b.json").output
+    (offline / "aibom.yaml").write_text("language: en\n")
+    assert "INCOMPLETE CHECK" in scan("-o", "b.json").output
+    assert "VERIFICAÇÃO INCOMPLETA" in scan("-o", "b.json", "--lang", "pt").output

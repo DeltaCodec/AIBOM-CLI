@@ -1,9 +1,12 @@
 """Decides what comes first: how urgent each vulnerability is, and a short list of actions."""
 from __future__ import annotations
 
+import re
+
 from .cve import _version_key
 
-ACT = "act"            # serious, fixable now, in a package the project chose and ships
+ACT = "act"            # exploited in real attacks, or critical, fixable and in code that ships
+SOON = "soon"          # serious and fixable, in a package the project chose
 REVIEW = "review"      # a person has to look: no fix, brought in by another package, moderate
 RECORD = "record"      # development tools and low severity
 
@@ -11,11 +14,17 @@ _SERIOUS = ("CRITICAL", "HIGH")
 MAX_ACTIONS = 5
 
 
-def cve_priority(severity: str, suggestion: str, direct: bool, dev: bool) -> str:
-    if dev or severity == "LOW":
+def cve_priority(
+    severity: str, suggestion: str, direct: bool, dev: bool,
+    imported: bool = True, exploited: bool = False, disputed: bool = False,
+) -> str:
+    if dev or severity == "LOW" and not exploited:
         return RECORD
-    if severity in _SERIOUS and direct and suggestion.startswith("Upgrade to"):
+    if exploited:
         return ACT
+    if severity in _SERIOUS and direct and suggestion.startswith("Upgrade to"):
+        # "HIGH" covers from remote code execution to a slow regular expression
+        return ACT if severity == "CRITICAL" and imported and not disputed else SOON
     return REVIEW
 
 
@@ -27,14 +36,11 @@ def priority_of(cve: dict) -> str:
 
 
 def first_actions(bom: dict) -> list[dict]:
-    """The few things to do first, most urgent first: {level, title, detail, how}."""
+    """The few things to do first, most urgent first: {level, kind, ...what the report needs}."""
     actions = _models(bom) + _lgpd(bom) + _upgrades(bom) + _personal_data(bom) + _unpatched(bom)
-    actions.sort(key=lambda a: a["level"] != ACT)      # stable: keeps the order above
+    order = {ACT: 0, SOON: 1, REVIEW: 2}
+    actions.sort(key=lambda a: order[a["level"]])      # stable: keeps the order above
     return actions[:MAX_ACTIONS]
-
-
-def _action(level: str, title: str, detail: str, how: str) -> dict:
-    return {"level": level, "title": title, "detail": detail, "how": how}
 
 
 def _models(bom: dict) -> list[dict]:
@@ -43,65 +49,66 @@ def _models(bom: dict) -> list[dict]:
         if e.get("type") != "ai_model":
             continue
         inspection = e.get("inspection") or {}
+        what = {"name": e["name"], "path": e.get("filePath") or e["name"]}
         if inspection.get("pickleSafe") == "unsafe":
-            out.append(_action(
-                ACT, f"Do not load {e['name']}",
-                "the file can run code when opened: " + ", ".join(inspection["pickleThreats"][:3]),
-                f"remove {e.get('filePath') or e['name']}, or get it in safetensors format"))
+            out.append({"level": ACT, "kind": "unsafe_model", **what, "threats": inspection["pickleThreats"][:3]})
         if e.get("tamperDetected"):
-            out.append(_action(ACT, f"Do not use {e['name']}", "its content does not match the expected hash",
-                               "download it again from the source and compare"))
+            out.append({"level": ACT, "kind": "tampered_model", **what})
     return out
 
 
 def _lgpd(bom: dict) -> list[dict]:
-    return [_action(ACT, f"LGPD: {f['treatment'] or 'declaração'}", f"{f['message']} ({f['article']})",
-                    "fix the project or the lgpd section of aibom.yaml")
+    return [{"level": ACT, "kind": "lgpd", "treatment": f["treatment"], "message": f["message"],
+             "article": f["article"]}
             for f in (bom.get("lgpd") or {}).get("findings", []) if f["status"] == "contradiction"]
 
 
 def _upgrades(bom: dict) -> list[dict]:
-    """One action per package, to the version that fixes everything urgent in it."""
+    """One action per package, to the version that fixes everything pressing in it."""
+    chosen = {e["name"] for e in bom.get("elements", []) if e.get("direct", True)}
     where = {(e["name"], e.get("versionInfo")): e.get("declaredIn") or []
              for e in bom.get("elements", []) if e.get("SPDXID", "").startswith("SPDXRef-Dep-")}
-    found = []
+    found: dict[str, dict] = {}
     for pinned, cves in bom.get("cvesByPackage", {}).items():
-        urgent = [c for c in cves if priority_of(c) == ACT]
-        if not urgent:
+        pressing = [c for c in cves if priority_of(c) in (ACT, SOON)]
+        if not pressing:
             continue
         name, _, version = pinned.rpartition("==")
-        targets = [c["suggestion"].removeprefix("Upgrade to ") for c in urgent]
-        target = max(targets, key=lambda v: _version_key(v) or ())
-        critical = sum(c["severity"] == "CRITICAL" for c in urgent)
-        package = name.removeprefix("npm:")
-        flaws = f"{len(urgent)} serious known flaw{'s' if len(urgent) > 1 else ''}"
-        files = ", ".join(where.get((name, version), [])[:2])
-        found.append((critical, len(urgent), _action(
-            ACT, f"Upgrade {package} from {version} to {target}",
-            flaws + (f", {critical} critical" if critical else "")
-            + (". A big version jump: the code may need changes" if _big_jump(version, target) else ""),
-            _command(name, target, where.get((name, version), [""])[0]) + (f"  in {files}" if files else ""))))
-    found.sort(key=lambda f: (-f[0], -f[1], f[2]["title"]))
-    return [action for *_, action in found]
+        targets = [c["suggestion"].removeprefix("Upgrade to ") for c in pressing
+                   if c["suggestion"].startswith("Upgrade to")]
+        target = max(targets, key=lambda v: _version_key(v) or ()) if targets else None
+        files = where.get((name, version), [])
+        # The same package in several versions is one thing to do
+        a = found.setdefault(name, {
+            "level": SOON, "kind": "upgrade", "package": name.removeprefix("npm:"), "versions": [],
+            "direct": name in chosen or not chosen, "to": target, "flaws": 0, "critical": 0, "exploited": 0, "files": [], "summary": "",
+            "command": _command(name, target, files[0] if files else "") if target else None})
+        a["versions"].append(version)
+        a["files"] += [f for f in files if f not in a["files"]]
+        a["flaws"] += len(pressing)
+        a["critical"] += sum(c["severity"] == "CRITICAL" for c in pressing)
+        a["exploited"] += sum(bool(c.get("exploited")) for c in pressing)
+        if any(priority_of(c) == ACT for c in pressing):
+            a["level"] = ACT
+        if target and (_version_key(target) or ()) > (_version_key(a["to"] or "") or ()):
+            a["to"], a["command"] = target, _command(name, target, files[0] if files else "")
+        worst = max(pressing, key=lambda c: (bool(c.get("exploited")), c["severity"] == "CRITICAL",
+                                             c.get("cvssScore") or 0))
+        a["summary"] = a["summary"] or worst.get("summary") or _first_sentence(worst.get("description", ""))
+    for a in found.values():
+        a["bigJump"] = bool(a["to"]) and any(_big_jump(v, a["to"]) for v in a["versions"])
+    return sorted(found.values(), key=lambda a: (-a["exploited"], -a["critical"], -a["flaws"], a["package"]))
 
 
-def _command(name: str, target: str, declared_in: str) -> str:
-    """How to upgrade with the tool that wrote the file; lock files are not edited by hand."""
-    file = declared_in.rpartition("/")[2]
-    if name.startswith("npm:"):
-        package = f"{name.removeprefix('npm:')}@{target}"
-        return {"yarn.lock": "yarn add ", "pnpm-lock.yaml": "pnpm add "}.get(file, "npm install ") + package
-    tool = {"uv.lock": "uv add", "poetry.lock": "poetry add", "pdm.lock": "pdm add",
-            "Pipfile.lock": "pipenv install"}.get(file)
-    return f'{tool} "{name}>={target}"' if tool else f"{name}>={target}"
-
-
-def _big_jump(old: str, new: str) -> bool:
-    """Whether the major version changes, or the minor one before 1.0."""
-    a, b = _version_key(old), _version_key(new)
-    if not a or not b:
-        return False
-    return a[1] != b[1] or (a[1] == 0 and a[2] != b[2])
+def _first_sentence(text: str) -> str:
+    """What the flaw is, without the headings and markup advisories start with."""
+    for line in text.splitlines():
+        line = re.sub(r"[`*]|\[([^\]]*)\]\([^)]*\)", r"\1", line).strip()
+        if len(line) < 40 or line.startswith(("#", "=", "-", ">", "|")):
+            continue
+        sentence = re.split(r"(?<=[a-z)])\.\s", line)[0].rstrip(".")
+        return sentence if len(sentence) <= 160 else sentence[:157].rsplit(" ", 1)[0] + "..."
+    return ""
 
 
 def _personal_data(bom: dict) -> list[dict]:
@@ -113,23 +120,35 @@ def _personal_data(bom: dict) -> list[dict]:
             entry["fields"].update({f["field"]: f["sensitive"] for f in c["personalFields"]})
     for provider, entry in sorted(sent.items(), key=lambda s: -sum(s[1]["fields"].values())):
         fields = sorted(entry["fields"], key=lambda f: not entry["fields"][f])
-        out.append(_action(REVIEW, f"Check the personal data sent to {provider}", ", ".join(fields[:4]),
-                           f"see {entry['where']}; remove what is not needed, or declare it"))
+        out.append({"level": REVIEW, "kind": "personal_sent", "provider": provider, "fields": fields[:4],
+                    "where": entry["where"], "sensitive": any(entry["fields"].values())})
     in_git = [f["path"] for f in bom.get("personalData", []) if f["personalColumns"]
               and f.get("trackedByGit") and not f.get("declaredBy")]
     if in_git:
-        out.append(_action(REVIEW, "Check personal data committed to git",
-                           ", ".join(in_git[:2]) + (f" and {len(in_git) - 2} more" if len(in_git) > 2 else ""),
-                           "if it is about real people, remove it from the repository and its history"))
+        out.append({"level": REVIEW, "kind": "personal_in_git", "files": in_git[:2], "count": len(in_git)})
     return out
 
 
 def _unpatched(bom: dict) -> list[dict]:
     names = sorted({pinned for pinned, cves in bom.get("cvesByPackage", {}).items() for c in cves
                     if priority_of(c) == REVIEW and c.get("severity") in _SERIOUS})
-    if not names:
-        return []
-    return [_action(REVIEW, f"Review {len(names)} package{'s' if len(names) > 1 else ''} with serious flaws "
-                            "that are not a direct upgrade",
-                    ", ".join(names[:3]) + (", ..." if len(names) > 3 else ""),
-                    "they have no confirmed fix, or another package brings them in: upgrade that one")]
+    return [{"level": REVIEW, "kind": "indirect", "count": len(names), "packages": names[:3]}] if names else []
+
+
+def _big_jump(old: str, new: str) -> bool:
+    """Whether the major version changes, or the minor one before 1.0."""
+    a, b = _version_key(old), _version_key(new)
+    if not a or not b:
+        return False
+    return a[1] != b[1] or (a[1] == 0 and a[2] != b[2])
+
+
+def _command(name: str, target: str, declared_in: str) -> str:
+    """How to upgrade with the tool that wrote the file; lock files are not edited by hand."""
+    file = declared_in.rpartition("/")[2]
+    if name.startswith("npm:"):
+        package = f"{name.removeprefix('npm:')}@{target}"
+        return {"yarn.lock": "yarn add ", "pnpm-lock.yaml": "pnpm add "}.get(file, "npm install ") + package
+    tool = {"uv.lock": "uv add", "poetry.lock": "poetry add", "pdm.lock": "pdm add",
+            "Pipfile.lock": "pipenv install"}.get(file)
+    return f'{tool} "{name}>={target}"' if tool else f"{name}>={target}"

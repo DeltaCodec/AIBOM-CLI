@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .priorities import ACT, RECORD, REVIEW, priority_of
+from .priorities import ACT, RECORD, REVIEW, SOON, priority_of
 
 COMPLIANT = "COMPLIANT"
 NOT_VERIFIED = "NOT VERIFIED"
@@ -80,7 +80,7 @@ def _licenses(bom: dict) -> Row:
 
 def _vulnerabilities(bom: dict) -> Row:
     s = bom.get("summary", {})
-    count = {ACT: 0, REVIEW: 0, RECORD: 0}
+    count = {ACT: 0, SOON: 0, REVIEW: 0, RECORD: 0}
     for cves in bom.get("cvesByPackage", {}).values():
         for c in cves:
             count[priority_of(c)] += 1
@@ -89,10 +89,11 @@ def _vulnerabilities(bom: dict) -> Row:
     reasons = ", ".join(_UNCHECKED_REASONS.get(k, k) for k in not_checked)
 
     parts = [f"{count[ACT]} to fix now"] if count[ACT] else []
+    parts += [f"{count[SOON]} to fix soon"] if count[SOON] else []
     parts += [f"{count[REVIEW]} to review"] if count[REVIEW] else []
     parts += [f"{count[RECORD]} minor or in development tools"] if count[RECORD] else []
     parts += [f"{_n(unchecked, 'package')} not checked ({reasons})"] if unchecked else []
-    status = ("red" if count[ACT] else "amber" if count[REVIEW] else
+    status = ("red" if count[ACT] else "amber" if count[SOON] or count[REVIEW] else
               "unverified" if unchecked else "green")
     return Row("Vulnerabilities", status, "; ".join(parts) or "None found")
 

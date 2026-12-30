@@ -25,9 +25,11 @@ class TestVerdict:
     def test_serious_flaw_without_a_fix_is_to_review(self, bom_with_cve):
         assert _verdict(bom_with_cve) == "NEEDS ATTENTION"
 
-    def test_serious_flaw_with_a_fix_is_action_required(self, bom_with_cve):
+    def test_critical_flaw_with_a_fix_is_action_required(self, bom_with_cve):
         cve, = bom_with_cve["cvesByPackage"]["transformers==4.30.0"]
         cve["suggestion"] = "Upgrade to 4.36.0"
+        assert _verdict(bom_with_cve) == "NEEDS ATTENTION"
+        cve["severity"] = "CRITICAL"
         assert _verdict(bom_with_cve) == "ACTION REQUIRED"
         cve["priority"] = "record"
         assert _verdict(bom_with_cve) == "COMPLIANT"

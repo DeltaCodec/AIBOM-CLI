@@ -163,10 +163,15 @@ def ai_use(bom: dict, lang: str) -> list[str]:
     for e in bom.get("elements", []):
         if e.get("type") == "ai_service" and not e.get("testOnly"):
             by_provider.setdefault(e["provider"], []).append(e)
+    proven: dict[str, set[str]] = {}
     doubtful: dict[str, dict] = {}
     for f in (bom.get("aiReview") or {}).get("flows", []):
-        if not f["supported"]:
-            doubtful.setdefault(f["provider"], f)
+        if f["supported"]:
+            proven.setdefault(f["provider"], set()).update(f["categories"])
+        else:
+            kept = doubtful.setdefault(f["provider"], {"categories": [], "sensitive": []})
+            kept["categories"] += f["categories"]
+            kept["sensitive"] += f["categories"] if f["sensitive"] else []
     lines = []
     for provider, services in sorted(by_provider.items(), key=lambda s: (
             not any(e["personalData"] == "found" for e in s[1]), s[0])):
@@ -184,6 +189,10 @@ def ai_use(bom: dict, lang: str) -> list[str]:
             sensitive = any(e["sensitiveData"] for e in services)
             lines.append(f"{name}: {', '.join(fields[:6])}"
                          + ((" [DADO SENSÍVEL]" if pt else " [SENSITIVE]") if sensitive else ""))
+            # Sensitive data is worth a look even without evidence
+            more = set(doubtful.get(provider, {}).get("sensitive", [])) - proven.get(provider, set())
+            if more and not sensitive:
+                lines[-1] += ("; a confirmar: " if pt else "; to confirm: ") + ", ".join(_in_words(list(more), lang))
         elif provider in doubtful:
             lines.append(f"{name}: {', '.join(_in_words(doubtful[provider]['categories'], lang))} "
                          + ("(a confirmar: sem prova no código)" if pt else "(to confirm: no evidence in the code)"))

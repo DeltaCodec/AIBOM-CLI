@@ -138,6 +138,10 @@ def test_provider_seen_only_by_the_model_is_listed(minimal_bom):
     b = bom(minimal_bom, aiReview={"flows": [f | {"supported": False}]}, aiNotAnalyzed=["a.js"])
     assert ai_use(b, "pt") == ["DeepSeek: saúde, nome (a confirmar)"]
 
+    plain = f | {"categories": ["conversation"], "sensitive": False}
+    b = bom(minimal_bom, aiReview={"flows": [plain, f | {"supported": False}]}, aiNotAnalyzed=["a.js"])
+    assert ai_use(b, "pt") == ["DeepSeek (China): conversas; a confirmar: saúde, nome"]
+
 
 def test_model_that_finds_nothing_does_not_approve(minimal_bom):
     b = bom(minimal_bom, aiReview={"flows": []}, aiNotAnalyzed=["a.js"])

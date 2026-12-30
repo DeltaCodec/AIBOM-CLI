@@ -227,6 +227,7 @@ def test_text_files_in_any_encoding(tmp_path, encoding):
     ("CREATE TABLE `users` (`id` int(11) NOT NULL, `email` varchar(9), price decimal(5,2), PRIMARY KEY (`id`));\nINSERT INTO `users` VALUES (1,'a@b.c', 2);",
      {"users.email"}),
     ("COPY public.patients (id, diagnosis) FROM stdin;\n1\tflu\n\\.\n", {"patients.diagnosis"}),
+    ("INSERT INTO Doctors (Name, Specialty) VALUES -- the first\n('Ali', 'Heart');", {"Doctors.Name"}),
     ("SET IDENTITY_INSERT x ON\nINSERT [dbo].[Employee] ([Id], [Salary]) VALUES (1, N'10')", {"Employee.Salary"}),
 ])
 def test_sql_that_fills_tables(tmp_path, sql, columns):
@@ -260,7 +261,8 @@ def _columns(tmp_path, header, row):
     ("bedrooms,parking,age,price", set()), ("STATION,LATITUDE,LONGITUDE", set()), ("PhoneService,mobile_banking_logins,account_age", set()),
     ("NationalITy", {"NationalITy"}), ("contact_number,roll_no,name", {"contact_number", "roll_no", "name"}),
     ("patient_id,reason_for_visit", {"patient_id", "reason_for_visit"}), ("reason_for_visit,treatment_type", set()), ("member_id,book_id", {"member_id"}),
-    ("country,1990,1991", set()),
+    ("country,1990,1991", set()), ("name,hours_worked", {"name"}), ("name,price", set()), ("name.given,name.family", {"name.given", "name.family"}),
+    ("name,email,position", {"name", "email", "position"}), ("passanger_name,seat", {"passanger_name"}), ("HbA1c_level,street", {"HbA1c_level", "street"}),
 ])
 def test_columns_read_together(tmp_path, header, expected):
     assert _columns(tmp_path, header, ",".join("x" * len(header.split(",")))) == expected
@@ -269,3 +271,15 @@ def test_columns_read_together(tmp_path, header, expected):
 def test_survey_with_questions_for_header(tmp_path):
     header = "1.Age group,2.Gender,Do you believe that the people of the company where you work would talk about their own health at work?"
     assert _columns(tmp_path, header, "18-25,F,Yes") == {"1.Age group", "2.Gender"}
+
+
+def test_settings_of_a_tool_are_not_a_data_file(tmp_path):
+    (tmp_path / ".vscode").mkdir()
+    (tmp_path / ".vscode" / "settings.json").write_text("{ // comment\n}")
+    assert scan_personal_data(str(tmp_path)) == []
+
+
+def test_the_name_of_the_file_tells_whose_name_it_is(tmp_path):
+    for name in ("Passenger.csv", "products.csv"):
+        (tmp_path / name).write_text("Name,Country\nx,y\n")
+    assert {r.path: [c.column for c in r.columns] for r in scan_personal_data(str(tmp_path))} == {"Passenger.csv": ["Name"], "products.csv": []}

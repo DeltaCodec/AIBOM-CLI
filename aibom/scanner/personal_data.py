@@ -93,7 +93,7 @@ CATEGORIES: tuple[Category, ...] = (
         "nome completo", "nm completo", "nome cliente", "nome paciente", "nome usuario", "nome aluno",
         "nome mae", "nome pai", "nome social", "nome titular", "nome funcionario", "sobrenome",
         "full name", "first name", "last name", "surname", "firstname", "lastname", "fullname",
-        "customer name", "patient name", "user name", "username", "employee name", "apelido",
+        "given name", "family name", "display name", "agent name", "poc name", "contact name", "name given", "name family", "customer name", "patient name", "user name", "username", "employee name", "apelido",
         "assinatura", "signature",
     )),
     Category("contact", "contact data", False, (
@@ -102,7 +102,7 @@ CATEGORIES: tuple[Category, ...] = (
         "linkedin",
     )),
     Category("address", "address or location", False, (
-        "endereco", "address", "logradouro", "cep", "zip", "zipcode", "zip code", "postal code",
+        "endereco", "address", "street", "street address", "logradouro", "cep", "zip", "zipcode", "zip code", "postal code",
         "bairro", "latitude", "longitude", "lat", "lon", "lng", "geolocalizacao", "geolocation",
         "gps", "municipio residencia", "cidade residencia", "residencia", "residencial",
     )),
@@ -152,7 +152,7 @@ _ID_WORDS = {"id", "cod", "codigo", "uuid", "login"}
 _PEOPLE = {
     "cliente", "customer", "client", "paciente", "patient", "candidato", "candidate", "aluno",
     "aluna", "student", "professor", "teacher", "funcionario", "employee", "colaborador",
-    "motorista", "driver", "passageiro", "passenger", "titular", "beneficiario", "beneficiary",
+    "motorista", "driver", "passageiro", "passenger", "passanger", "doctor", "titular", "beneficiario", "beneficiary",
     "segurado", "insured", "doador", "donor", "destinatario", "recipient", "remetente", "sender",
     "responsavel", "guardian", "mae", "mother", "pai", "father", "conjuge", "spouse", "usuario",
     "user", "medico", "dentista", "socio", "morador", "requerente", "devedor", "fiador",
@@ -245,7 +245,7 @@ def _scan_file(path: Path, root: Path, inspect_values: bool) -> Optional[DataFil
         if path.suffix.lower() == ".sql":
             for table in _read_sql(path):              # each table on its own: the name of a product is not the name of a person
                 report.total_columns += len(table)
-                _by_name(report, table)
+                _by_name(report, table, table[0].rsplit(".", 1)[0])
             return report if report.columns else None
         columns, rows = _read(path, _SAMPLE_ROWS if inspect_values else 0)
         if columns is None:
@@ -254,6 +254,8 @@ def _scan_file(path: Path, root: Path, inspect_values: bool) -> Optional[DataFil
         report.status, report.reason = "not_analyzed", str(exc)
         return report
     except Exception as exc:
+        if path.suffix.lower() == ".json" and any(p.startswith(".") for p in path.relative_to(root).parts[:-1]):
+            return None                    # .vscode/settings.json: the settings of a tool, often with comments
         # Parser errors may quote the data: keep only the error type
         report.status = "not_analyzed"
         report.reason = f"could not be read ({type(exc).__name__})"
@@ -261,7 +263,7 @@ def _scan_file(path: Path, root: Path, inspect_values: bool) -> Optional[DataFil
 
     report.total_columns = len(columns)
     report.values_inspected = inspect_values
-    _by_name(report, columns)
+    _by_name(report, columns, path.stem)
     if inspect_values:
         named = {c.column for c in report.columns}
         for column in columns:
@@ -273,13 +275,16 @@ def _scan_file(path: Path, root: Path, inspect_values: bool) -> Optional[DataFil
     return report
 
 
-def _by_name(report: DataFileReport, columns: list[str]) -> None:
-    """Add to *report* what the names of the columns of one table tell."""
+def _by_name(report: DataFileReport, columns: list[str], title: str) -> None:
+    """Add to *report* what the names of the columns of one table tell. *title* is the name of the table, or of its file."""
     found = classify_table(columns)
     report.columns += [PersonalColumn(c, k.id, k.label, k.sensitive) for c in columns if (k := found.get(c))]
     report.free_text_columns += [c for c in columns if c not in found and _is_plausible_name(c) and set(_words(c)[-1:]) & _FREE_TEXT]
-    if found:
-        # "nome" alone could name anything; next to a CPF or an e-mail it names a person
+    # "nome" alone could name anything; next to a CPF or an e-mail it names a person, and so it does in "doctors.csv"
+    # or next to the hours that somebody worked
+    table = _words(title)[-1:]
+    of_people = bool(table) and (table[0] in _PEOPLE or table[0].removesuffix("s") in _PEOPLE or table[0].removesuffix("es") in _PEOPLE)
+    if found or of_people or any(_words(c) in (["hours", "worked"], ["horas", "trabalhadas"], ["crm"]) for c in columns):
         report.columns += [PersonalColumn(c, "name", _BY_ID["name"].label, False)
                            for c in columns if c not in found and _words(c) in (["nome"], ["name"])]
 
@@ -290,7 +295,7 @@ def _words(column: str) -> list[str]:
     """"dataNascimento", "DATA_NASCIMENTO" and "Data de Nascimento" → data, nascimento."""
     text = unicodedata.normalize("NFKD", column.rsplit(".", 1)[-1])
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text.replace("HbA1c", "hba1c"))
     words = re.split(r"[^a-z0-9]+", text.lower())
     return [w for w in words if w and w not in {"de", "da", "do", "of", "the"}]
 
@@ -300,6 +305,8 @@ def classify_column(column: str) -> Optional[Category]:
     if not _is_plausible_name(column):
         return None
     words = _words(column)
+    if re.search(r"(?i)\bname\.(?:given|family|first|last|middle)(?:name)?$", column):      # nested, as in a directory of users
+        return _BY_ID["name"]
     if "cpf" in words:       # "cpf_cnpj" holds people's numbers too
         return _BY_ID["document"]
     if set(words) & _NOT_PERSONAL or set(zip(words, words[1:])) & _NOT_A_PERSON:
@@ -354,7 +361,7 @@ _WITH_PEOPLE = {"orientation": "sex_life", "orientacao": "sex_life", "smokes": "
                 "drinks": "health", "drogas": "health"}
 # Only next to a person's age, sex, name or document: alone, "job" is a task and "education" a category of products
 _BESIDE_A_PERSON = {
-    ("job",): "employment", ("education",): "employment", ("work", "type"): "employment", ("self", "employed"): "employment", ("position",): "employment",
+    ("designation",): "employment", ("job",): "employment", ("education",): "employment", ("work", "type"): "employment", ("self", "employed"): "employment", ("position",): "employment",
     ("marital",): "demographic", ("married",): "demographic", ("ever", "married"): "demographic", ("casado",): "demographic",
     ("credit", "default"): "financial", ("credit", "history"): "financial", ("loan", "history"): "financial",
     ("chest", "pain", "type"): "health", ("exercise", "angina"): "health", ("fasting", "bs"): "health", ("policy", "number"): "document",
@@ -383,6 +390,7 @@ def classify_table(columns: Iterable[str]) -> dict[str, Category]:
         found |= {c: _BY_ID["health"] for c in codes}
     health = sum(k.id == "health" for k in found.values())
     people = {k.id for k in found.values()} & _PEOPLE_TABLE
+    named = any(w in (["name"], ["nome"]) for w in words.values()) and any(k.id in {"contact", "financial"} for k in found.values())
     for c in columns:
         if c in found or set(words[c]) & _NOT_PERSONAL:
             continue
@@ -390,7 +398,7 @@ def classify_table(columns: Iterable[str]) -> dict[str, Category]:
             found[c] = _BY_ID["health"]
         elif len(people) >= 2 and len(words[c]) == 1 and words[c][0] in _WITH_PEOPLE:
             found[c] = _BY_ID[_WITH_PEOPLE[words[c][0]]]
-        elif people and (kind := _BESIDE_A_PERSON.get(tuple(words[c]))):
+        elif (people or named) and (kind := _BESIDE_A_PERSON.get(tuple(words[c]))):
             found[c] = _BY_ID[kind]
     if any({"patient", "paciente", "pac"} & set(w) for w in words.values()):
         found |= {c: _BY_ID["health"] for c in columns if c not in found and (
@@ -518,6 +526,7 @@ _SQL_INSERT = re.compile(rf"(?i)\bINSERT\s+(?:(?:LOW_PRIORITY|DELAYED|HIGH_PRIOR
 _SQL_COPY = re.compile(rf"(?im)^\s*COPY\s+{_SQL_NAME}\s*(?:\(([^()]*)\)\s*)?FROM\s+stdin\b[^\n]*\n(?!\\\.)")
 _SQL_CREATE = re.compile(rf"(?i)\bCREATE\s+(?:\w+\s+)*?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_SQL_NAME}\s*\(")
 _SQL_STRING = re.compile(r"'(?:[^'\\]|\\.|'')*'")
+_SQL_COMMENT = re.compile(r"'(?:[^'\\]|\\.|'')*'|--[^\n]*|/\*.*?\*/", re.S)
 _SQL_NOT_A_COLUMN = {"primary", "key", "constraint", "unique", "foreign", "index", "check", "fulltext", "spatial", "exclude", "like"}
 
 
@@ -526,6 +535,7 @@ def _read_sql(path: Path) -> Iterable[list[str]]:
     if path.stat().st_size > _MAX_SQL_BYTES:
         raise _NotAnalyzed("SQL file is larger than 50 MB")
     text = path.read_text(encoding=_decode(path), errors="replace")
+    text = _SQL_COMMENT.sub(lambda m: m[0] if m[0][0] == "'" else " ", text)
     tables: dict[str, dict[str, None]] = {}
     unnamed = set()
     for found, is_insert in [(m, True) for m in _SQL_INSERT.finditer(text)] + [(m, False) for m in _SQL_COPY.finditer(text)]:

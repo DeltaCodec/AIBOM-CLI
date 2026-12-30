@@ -266,10 +266,10 @@ Cada informação leva a fonte e um nível de evidência:
 | Herdado | cartão do modelo-base, até 3 níveis acima | implementado |
 | Documentado | resumo público exigido pela UE, artigo ou texto do cartão, com link e trecho | proposto |
 | Informado pelo usuário | `aibom.yaml`, com link do documento | proposto |
-| Não declarado | nenhuma das anteriores | implementado |
+| Não listado | nenhuma das anteriores; o texto do cartão ainda não é lido | implementado |
 
 Regras:
-- "Não declarado" é um resultado, não uma falha do projeto, e não muda o veredito.
+- "Não listado" não quer dizer que o autor esconde: ele pode descrever no texto. É um resultado, não uma falha do projeto, e não muda o veredito.
 - Palpite pela família do modelo fica no BOM como `INFERRED`, sem gerar alerta.
 - Dado declarado de treino é informação (`origin: model_training`), sem mudar o veredito.
 - Um modelo ajustado pelo próprio projeto é outro caso: os arquivos de treino são do usuário

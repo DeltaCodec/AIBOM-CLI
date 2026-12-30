@@ -435,9 +435,10 @@ def infer_from_model_lineage(
 
 
 def get_provenance_gaps(models: list, hub_cards: dict) -> list[str]:
-    """Return models whose authors declare no training data, as far as we could read.
+    """Return models with no datasets in their card metadata or in that of a base model.
 
-    A guess based on the model's family does not close the gap.
+    The author may still describe the data in prose, which is not read. A guess based on
+    the model's family does not close the gap.
     """
     gaps: list[str] = []
     for model in models:

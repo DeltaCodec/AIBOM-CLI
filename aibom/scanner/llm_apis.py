@@ -816,7 +816,10 @@ class _Module:
             if self._dotted(node.value) == "os.environ":
                 flow.undetermined = True
                 return
-            keys = [k.value for k in ast.walk(node.slice)
+            # row["cpf"] and df[["nome", "cpf"]], but not the filter in df[df["idade"] > 30]
+            index = node.slice
+            keys = [k.value for k in (index.elts if isinstance(index, (ast.List, ast.Tuple))
+                                      else [index])
                     if isinstance(k, ast.Constant) and isinstance(k.value, str)]
             if keys:
                 if not any([self._add(flow, node, k, is_key=True) for k in keys]):

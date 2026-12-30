@@ -133,7 +133,7 @@ _AMBIGUOUS_IN_CODE = {
 
 _SEND_METHODS = {
     "completion", "acompletion", "aresponses", "embedding", "aembedding",
-    "create", "acreate", "stream", "parse", "generate_content", "generate_content_async",
+    "create", "create_with_completion", "create_partial", "create_iterable", "acreate", "stream", "parse", "generate_content", "generate_content_async",
     "generate_content_stream", "embed_content", "send_message", "send_message_async",
     "complete", "complete_async", "chat", "chat_stream", "embed", "generate", "agenerate",
     "converse", "converse_stream", "invoke_model", "invoke_model_with_response_stream",
@@ -418,8 +418,12 @@ def scan_llm_apis(
         if "." in key[1]:
             methods.setdefault(key[1].rpartition(".")[2], []).append(key)
     by_path = {m.path: m for m in modules}
+    defined_in: dict[str, list[str]] = {}
+    for path, key in functions:
+        defined_in.setdefault(key, []).append(path)
     for module in modules:
         module.functions, module.methods, module.modules = functions, methods, by_path
+        module.defined_in = defined_in
     uses_framework = any(v.split(".")[0] in _FRAMEWORKS for m in modules for v in m.imports.values())
     about_videos = any(m.about_videos for m in modules)
     state: dict[str, Origin] = {}
@@ -677,8 +681,11 @@ class _Module:
         self.functions: dict[tuple[str, str], tuple[_Module, _Scope]] = {}
         self.modules: dict[str, _Module] = {path: self}
         self.methods: dict[str, list[tuple[str, str]]] = {}       # method name → its definitions
+        self.defined_in: dict[str, list[str]] = {}                # function → files that define it
         self.state_origins: dict[str, Origin] = {}
         self.top: Optional[_Scope] = None
+        self._homes: dict[str, Optional[tuple[_Module, str]]] = {}
+        self._clients: dict[tuple[int, int], Optional[_Client]] = {}
         self.registered: list[tuple[str, str]] = []       # (what receives it, function)
         self.looped: set[int] = set()         # calls inside "while": a conversation in the terminal
         self.from_github = any(isinstance(n, ast.Constant) and isinstance(n.value, str)
@@ -895,6 +902,13 @@ class _Module:
 
     def _imported(self, name: str) -> Optional[tuple[_Module, str]]:
         """(module, name) of something imported from another file of the project."""
+        if name not in self.imports:
+            return None
+        if name not in self._homes:
+            self._homes[name] = self._find_import(name)
+        return self._homes[name]
+
+    def _find_import(self, name: str) -> Optional[tuple[_Module, str]]:
         package, _, original = self.imports.get(name, "").rpartition(".")
         tail = package.lstrip(".").replace(".", "/")
         if not tail:
@@ -905,9 +919,16 @@ class _Module:
 
     def _client(self, node: ast.AST, scope: _Scope, seen: frozenset = frozenset()) -> Optional[_Client]:
         """The LLM client an expression refers to, following assignments and "a | b" chains."""
-        if id(node) in seen or len(seen) > 60:
+        mark = (id(node), id(scope))
+        if mark in self._clients:
+            return self._clients[mark]
+        if len(seen) > 60:
             return None
-        seen = seen | {id(node)}
+        self._clients[mark] = None          # while it is being looked for: a = a.with_options()
+        self._clients[mark] = found = self._find_client(node, scope, seen | {id(node)})
+        return found
+
+    def _find_client(self, node: ast.AST, scope: _Scope, seen: frozenset) -> Optional[_Client]:
         if isinstance(node, ast.Call):
             built = self._constructor(node, scope)
             if built:
@@ -1068,8 +1089,8 @@ class _Module:
         tail = module.lstrip(".").replace(".", "/")
         if not tail:
             return None
-        found = [v for (path, key), v in table.items() if key == name + suffix and (
-            path == f"{tail}.py" or path.endswith(f"/{tail}.py"))]
+        found = [table[(path, name + suffix)] for path in self.defined_in.get(name + suffix, ())
+                 if (path, name + suffix) in table and (path == f"{tail}.py" or path.endswith(f"/{tail}.py"))]
         return found[0] if len(found) == 1 else None
 
     def _instance_of(self, node: ast.AST, scope: _Scope, depth: int = 0) -> Optional[tuple[str, str]]:

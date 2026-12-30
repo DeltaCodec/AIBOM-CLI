@@ -75,7 +75,7 @@ _CHAT_LIBRARY = re.compile(r"(?i)discord|telegr|whatsapp|baileys|slack|grammy|we
 _CHAT_CALLS = {"simpleParser", "downloadMedia", "downloadMediaMessage", "getSelection", "getUserMedia"}
 _PAGE = {"innerText", "textContent", "innerHTML", "outerHTML"}
 _UPLOADS = re.compile(r"(?i)^(?:pdf-?parse|pdfParse|extractText\w*|readAs(?:Text|DataURL|ArrayBuffer)|parsePdf|getDocument)$")
-_VOICE = re.compile(r"(?i)^(?:get_?|start_?)?transcri(?:be|pt)\w*$|^MediaRecorder$|^(?:webkit)?SpeechRecognition$")
+_VOICE = re.compile(r"(?i)^transcribe\w*$|^(?:get|fetch|start)_?transcri(?:pt|bing)\w*$|^MediaRecorder$|^(?:webkit)?SpeechRecognition$")
 _ROUTE_FILE = re.compile(r"(?:^|/)(?:app/.*/route|pages/api/.*|api/.*|server/api/.*|routes?/.*|controllers?/.*)\.\w+$")
 
 
@@ -187,6 +187,7 @@ class _File:
         self.from_github = bool(re.search(r"(?i)x-github-event|probot|@actions/(?:core|github)", text))
         # request.body is what someone sent only where requests are received
         self.serves = bool(_SERVER.search(text)) or bool(_ROUTE_FILE.search(path))
+        self.about_authors = bool(re.search(r"--line-porcelain|git\", \[?\"blame|author-mail|--pretty=|--format=%|git log|git config user", text))
         self.about_videos = bool(re.search(r"(?i)youtube", text))
         self.chat_library = bool(_CHAT_LIBRARY.search(" ".join(_IMPORT.findall(text))))
         self.setters: dict[str, str] = {}                    # setInput → input
@@ -495,6 +496,8 @@ class _Project:
             return _Client("Replicate", model), given[1:]
         if method == "run" and re.search(r"(?i)(?:^|\.)ai$", root) and len(given) > 1:       # env.AI.run("@cf/...", {...})
             return _Client("Cloudflare (Workers AI)", model or self.written(given[0], fn) or None), given[1:]
+        if method == "send" and given and given[0].type == "new_expression":
+            return None                        # client.send(new ConverseCommand()): the command is the call
         if _SINKS.search(chain):
             if method == "create" and chain.endswith("messages.create") and re.search(r"(?i)twilio|sms", chain + " ".join(
                     m for m, _ in file.imports.values())) and "Anthropic" not in file.providers:
@@ -512,8 +515,16 @@ class _Project:
             if provider and not re.search(r"/models/?$|/key$|\.html|/docs", url):
                 return _Client(provider, model), given if given[0].type == "object" else given[1:]
             sent = given if given[0].type == "object" else given[1:]
+            hosts = [p for p in fn.file.providers if p not in (LOCAL, UNKNOWN)]
+            if not url.strip() and sent and method in _HTTP and hosts and re.search(r"\bbody\b", _text(sent[0])):
+                # An address chosen elsewhere, in a file that holds the addresses of AI services
+                return _Client(hosts[0] if len(hosts) == 1 else UNKNOWN, model), sent
             if _ENDPOINT.search(url) or not url.strip().startswith("/") and self._looks_like_chat(sent, fn):
                 return _Client(UNKNOWN, model), sent
+        if len(given) > 1 and _ENDPOINT.search(file.text):         # providerFetch(name, `${base}/chat/completions`, {...})
+            for i, a in enumerate(given[:3]):
+                if a.type in ("string", "template_string") and _ENDPOINT.search(self.written(a, fn)):
+                    return _Client(UNKNOWN, model), given[i + 1:]
         if method in _CHAIN and root and given:
             last = root.rpartition(".")[2]
             package = self._made_by(root, fn)
@@ -656,7 +667,8 @@ class _Project:
             return self._trace_call(node, fn, key)
         if kind == "object":
             for p in node.named_children:
-                name = _text(p.child_by_field_name("key")).strip("'\"") if p.type == "pair" else ""
+                name = _text(p.child_by_field_name("key")).strip("'\"") if p.type == "pair" else (
+                    _text(p) if p.type == "shorthand_property_identifier" else "")
                 if name in _NOT_CONTENT:
                     continue
                 value = p.child_by_field_name("value") if p.type == "pair" else p
@@ -701,6 +713,9 @@ class _Project:
             out.origins.setdefault(kind, Origin(kind, f"{fn.file.path}:{node.start_point[0] + 1}"))
 
     def _field(self, out: _Value, node: Node, name: str, fn: _Function, is_key: bool = False) -> bool:
+        if fn.file.about_authors and re.match(r"(?i)^(?:author|committer|user)?_?-?(?:e?mail|name)$", name):
+            out.undetermined = True          # who wrote a commit, not the users of the system
+            return False
         category = personal_name(name, is_key)
         if category is None:
             return False

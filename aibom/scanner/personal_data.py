@@ -14,6 +14,7 @@ import re
 import subprocess
 import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -281,6 +282,7 @@ def _words(column: str) -> list[str]:
     return [w for w in words if w and w not in {"de", "da", "do", "of", "the"}]
 
 
+@lru_cache(maxsize=65536)
 def classify_column(column: str) -> Optional[Category]:
     if not _is_plausible_name(column):
         return None

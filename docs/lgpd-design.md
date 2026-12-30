@@ -268,18 +268,22 @@ local não conta como envio.
 
 Validação em repositórios públicos que o detector nunca tinha visto:
 
-| Rodada | Chamadas achadas | Alertas que procedem | O que mudou depois |
+| Lote inédito | Projetos | Alertas que procedem | O que mudou depois |
 |---|---|---|---|
-| 1 (5 repositórios) | 398 de 453 | 21 de 27 | clientes do Bedrock, nomes ambíguos |
-| 2 (7 repositórios) | 340 de 343 | 24 de 29 | dado lido em execução aparecia como "fixo" |
-| 3 (8 repositórios, versão atual) | 72 de 76 | 4 de 9 | nada |
+| 1 a 3 | 20, na maioria tutoriais | 49 de 65 | dado lido em execução aparecia como "fixo" |
+| 4 | 57 aplicativos | 29 de 37 campos | `_client` lido como pessoa |
+| 5 | 97 aplicativos | 49 de 73 campos | buscas, comparações e estatísticas |
+| 6 | 98 aplicativos | 26 de 55 | endereço de hotel, repetido em 23 chamadas |
+| 7 | 104 aplicativos | 24 de 61 | SMS pelo Twilio confundido com LLM |
+| **8 (versão atual)** | **131 aplicativos** | **39 de 48 (81%)** | **nada** |
 
-- Na rodada 3, as 4 chamadas perdidas estavam em arquivos listados como não analisados, e as 30
-  respostas "fixo" sorteadas estavam corretas.
-- Alertas falsos vêm de nomes como `normalize_phone`, `CLIENT_ID` e `linkedin-prompt`.
-- A referência é uma busca textual pelas formas mais comuns de chamada. A conferência dos
-  alertas foi feita pelo Claude, sem revisão humana, lendo nomes e trechos do código.
-- Não foi medido quantos envios de dado pessoal ficam em "não determinado".
+- No lote 8, todas as 145 chamadas que a busca textual de referência encontrou foram achadas.
+- Um LLM avaliou 60 casos "não determinado" do lote 8: nenhum tinha dado pessoal evidente. Quase
+  todos são texto livre do usuário.
+- O resultado varia muito de um lote para outro, porque um único projeto pode concentrar os
+  erros. Espere algo perto de 4 em cada 5 alertas corretos, não uma garantia.
+- Erros que restam vêm de nomes como `email_playbooks`, uma tabela de modelos de mensagem.
+- Os alertas foram conferidos pelo Claude, sem revisão humana, lendo nomes e trechos do código.
 
 ### Origem dos dados de treino de um modelo
 

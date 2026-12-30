@@ -186,6 +186,20 @@ _PURE_FUNCTIONS = {
 _CHAIN_METHODS = {"invoke", "ainvoke", "stream", "astream", "batch", "abatch", "run", "predict",
                   "apredict"}
 _SQL_COLUMNS = re.compile(r"(?is)\bselect\s+(.*?)\s+from\b")
+_SQL_METHODS = {"execute", "executemany", "read_sql", "read_sql_query", "query", "sql", "fetch",
+                "fetch_all", "fetch_one", "fetchrow", "run_query", "execute_query", "text"}
+# Keys of a JSON schema: what they hold describes fields, not anyone's data
+_SCHEMA_KEYS = {"properties", "input_schema", "inputSchema", "json_schema", "parameters",
+                "$defs", "definitions"}
+# "normalize_phone" and "send_email" are actions, not data
+_VERBS = {
+    "send", "get", "set", "normalize", "validate", "parse", "extract", "check", "create", "update",
+    "delete", "fetch", "format", "find", "search", "lookup", "generate", "classify", "handle",
+    "process", "build", "make", "load", "save", "convert", "enviar", "validar", "buscar",
+    "obter", "extrair", "formatar", "gerar", "criar", "salvar",
+}
+_NOT_DATA_ENDINGS = {"prompt", "prompts", "template", "templates", "schema", "instructions", "tool",
+                     "tools", "agent", "parser", "model", "config", "url", "path", "file", "type"}
 _READERS = {
     "read_csv", "read_json", "read_parquet", "read_table", "read_excel", "open", "load_dataset",
     "read_text", "Path", "scan_csv", "read_ndjson",
@@ -199,6 +213,7 @@ class SentField:
     label: str
     sensitive: bool
     source: str = ""       # data file it comes from, when known
+    seen_at: str = ""      # file:line where the name appears
 
 
 @dataclass
@@ -221,7 +236,7 @@ class LLMCall:
             "floatingAlias": self.floating_alias, "content": self.content,
             "personalFields": [
                 {"field": f.name, "category": f.category, "label": f.label,
-                 "sensitive": f.sensitive, "source": f.source}
+                 "sensitive": f.sensitive, "source": f.source, "seenAt": f.seen_at}
                 for f in self.fields
             ],
             "maskingFunction": self.masked,
@@ -384,6 +399,7 @@ class _Module:
         self.path, self.tree = path, tree
         self.data_files = data_files
         self.imports: dict[str, str] = {}
+        self.classes: set[str] = set()
         self.class_attrs: dict[str, list[tuple[ast.AST, _Scope]]] = {}
         self.scopes: list[tuple[_Scope, list[ast.Call]]] = []
         # Every function in the project, by (file, name); shared by scan_llm_apis()
@@ -430,7 +446,9 @@ class _Module:
                 if (isinstance(f, ast.Attribute) and f.attr in {"append", "extend", "insert"}
                         and child.args):
                     self._bind(f.value, child.args[-1], scope)
-            cls = child.name if isinstance(child, ast.ClassDef) else cls
+            if isinstance(child, ast.ClassDef):
+                cls = child.name
+                self.classes.add(cls)
             stack.extend((c, cls) for c in ast.iter_child_nodes(child))
 
     def _bind(self, target: ast.AST, value: ast.AST, scope: _Scope) -> None:
@@ -719,13 +737,14 @@ class _Module:
             self._trace(node, scope, flow, seen)
         return flow
 
-    def _add(self, flow: _Flow, name: str, source: str = "", is_key: bool = False) -> bool:
+    def _add(self, flow: _Flow, node: ast.AST, name: str, source: str = "",
+             is_key: bool = False) -> bool:
         """Record *name* if it names personal data. is_key: a string key, as in row["cpf"],
         which is read like a column; variable and attribute names need more care."""
-        words = re.split(r"_|(?<=[a-z])(?=[A-Z])", name)
-        words = [w.lower() for w in words]
-        if not is_key and (name.isupper() or set(words) & _AMBIGUOUS_IN_CODE
-                           or words[-1] in {"prompt", "template", "schema", "instructions"}):
+        words = [w.lower() for w in re.split(r"[_\-\s.]+|(?<=[a-z])(?=[A-Z])", name) if w]
+        if not words or words[-1] in _NOT_DATA_ENDINGS or words[0] in _VERBS:
+            return False
+        if not is_key and (name.isupper() or set(words) & _AMBIGUOUS_IN_CODE):
             return False
         category = classify_column(name)
         # "user" or "cliente" alone names a record, not a piece of data
@@ -734,7 +753,8 @@ class _Module:
             return False
         key = (name, source)
         flow.fields.setdefault(key, SentField(
-            name, category.id, category.label, category.sensitive, source))
+            name, category.id, category.label, category.sensitive, source,
+            f"{self.path}:{node.lineno}"))
         return True
 
     def _trace(self, node: ast.AST, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
@@ -748,7 +768,9 @@ class _Module:
         if isinstance(node, ast.Constant):
             return
         if isinstance(node, ast.Name):
-            if self._add(flow, node.id):
+            if self._names_code(node.id, scope):
+                return
+            if self._add(flow, node, node.id):
                 return
             values, owner = scope.lookup(node.id)
             if owner is None:
@@ -763,7 +785,7 @@ class _Module:
                 self._trace(value, owner, flow, seen)
             return
         if isinstance(node, ast.Attribute):
-            if self._add(flow, node.attr):
+            if self._add(flow, node, node.attr):
                 return
             if _is_self(node):
                 values = self.class_attrs.get(node.attr, [])
@@ -775,10 +797,13 @@ class _Module:
             self._trace(node.value, scope, flow, seen)
             return
         if isinstance(node, ast.Subscript):
+            if self._dotted(node.value) == "os.environ":
+                flow.undetermined = True
+                return
             keys = [k.value for k in ast.walk(node.slice)
                     if isinstance(k, ast.Constant) and isinstance(k.value, str)]
             if keys:
-                if not any([self._add(flow, k, is_key=True) for k in keys]):
+                if not any([self._add(flow, node, k, is_key=True) for k in keys]):
                     # state["raw_resumes"][-1]["content"]: the outer keys may still tell
                     flow.undetermined = True
                     if isinstance(node.value, (ast.Subscript, ast.Attribute)):
@@ -788,8 +813,10 @@ class _Module:
             return
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value in _SCHEMA_KEYS:
+                    continue
                 if isinstance(key, ast.Constant) and isinstance(key.value, str) and not isinstance(
-                        value, ast.Constant) and self._add(flow, key.value, is_key=True):
+                        value, ast.Constant) and self._add(flow, node, key.value, is_key=True):
                     continue
                 self._trace(value, scope, flow, seen)
             return
@@ -809,13 +836,16 @@ class _Module:
     def _trace_call(self, node: ast.Call, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
         name = self._dotted(node.func) or getattr(node.func, "attr", "")
         method = name.rpartition(".")[2]
+        if name in {"os.getenv", "os.environ.get"}:
+            flow.undetermined = True       # a setting such as CLIENT_ID, not a person's data
+            return
         if _MASKING.search(method):
             flow.masked = flow.undetermined = True
             return
         if method in {"get", "getattr", "pop"} and node.args:
             key = next((a.value for a in node.args
                         if isinstance(a, ast.Constant) and isinstance(a.value, str)), None)
-            if key and self._add(flow, key, is_key=True):
+            if key and self._add(flow, node, key, is_key=True):
                 return
         if method in _READERS:
             path = self._text(node.args[0], scope) if node.args else None
@@ -823,15 +853,16 @@ class _Module:
             if report and report.columns:
                 for c in report.columns:
                     flow.fields.setdefault((c.column, report.path), SentField(
-                        c.column, c.category, c.label, c.sensitive, report.path))
-            elif not (path and self._add(flow, PurePosixPath(path.replace("\\", "/")).stem, path)):
+                        c.column, c.category, c.label, c.sensitive, report.path,
+                        f"{self.path}:{node.lineno}"))
+            elif not (path and self._add(flow, node, PurePosixPath(path.replace("\\", "/")).stem, path)):
                 flow.undetermined = True
             return
         parts = [*node.args, *(k.value for k in node.keywords)]
-        for text in (self._text(p, scope) for p in parts):
+        for text in (self._text(p, scope) for p in parts if method in _SQL_METHODS):
             for columns in _SQL_COLUMNS.findall(text or ""):
                 for column in re.split(r"[,\s]+", columns):
-                    self._add(flow, column.rpartition(".")[2], is_key=True)
+                    self._add(flow, node, column.rpartition(".")[2], is_key=True)
 
         target = self._resolve(node, scope, self.functions)
         if target:
@@ -861,6 +892,13 @@ class _Module:
             if isinstance(part, ast.Name) and part.id in self.imports:
                 continue                              # json.dumps(x): "json" is not data
             self._trace(part, scope, flow, seen)
+
+    def _names_code(self, name: str, scope: _Scope) -> bool:
+        """Whether a name is a class or function rather than a value."""
+        if scope.lookup(name)[1] is not None:
+            return False
+        return name in self.classes or (self.path, name) in self.functions or bool(
+            name in self.imports and re.match(r"[A-Z][a-z]", name))
 
     def _data_file(self, path: Optional[str]) -> Optional[DataFileReport]:
         if not path:

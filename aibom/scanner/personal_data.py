@@ -290,9 +290,15 @@ def classify_column(column: str) -> Optional[Category]:
         n = len(term)
         if any(_same_term(words[i:i + n], term) for i in range(len(words) - n + 1)):
             return _BY_ID[category_id]
-    people = set(words) & _PEOPLE
-    if people and (set(words) & (_NAME_WORDS | _ID_WORDS) or len(words) == 1):
-        return _BY_ID["name" if set(words) & _NAME_WORDS or len(words) == 1 else "online_id"]
+    if words and len(words) == 1 and words[0] in _PEOPLE:
+        return _BY_ID["name"]
+    # The two words must be together: "user_msg_3_id" identifies a message
+    for pair in zip(words, words[1:]):
+        if set(pair) & _PEOPLE:
+            if set(pair) & _NAME_WORDS:
+                return _BY_ID["name"]
+            if set(pair) & _ID_WORDS:
+                return _BY_ID["online_id"]
     return None
 
 

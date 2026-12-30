@@ -1007,7 +1007,9 @@ def _print_llm_calls(bom: dict) -> None:
             for f in c["personalFields"]:
                 color, kind = ("#e06c6c", "SENSITIVE") if f["sensitive"] else ("#f0c070", "personal")
                 source = f" from {escape(f['source'])}" if f["source"] else ""
-                console.print(f"      [{color}]{kind}[/]  {escape(f['field'])}{source} — {f['label']}")
+                seen = f["seenAt"]
+                seen = f"  [dim]seen at {escape(seen)}[/]" if seen != f"{c['file']}:{c['line']}" else ""
+                console.print(f"      [{color}]{kind}[/]  {escape(f['field'])}{source} — {f['label']}{seen}")
             if c["content"] == "undetermined":
                 console.print("      [#78b4f0]?[/] content not determined"
                               + (" (goes through a masking function, not checked)"

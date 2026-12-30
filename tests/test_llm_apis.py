@@ -190,3 +190,21 @@ def test_chain_with_retriever_is_never_fixed(tmp_path):
 def test_same_method_name_in_two_classes(tmp_path):
     calls = scan(tmp_path, app=BOT + "class Log:\n    def ask(self, p):\n        print(p)\nLog().ask(c.cpf)\n")
     assert [c.content for c in calls] == ["undetermined"]
+
+
+@pytest.mark.parametrize("before,expression", [
+    ("", "json.dumps({'type': 'object', 'properties': {'email': {'type': 'string'}}})"),
+    ("def normalize_phone(x):\n    return x\n", "run(normalize_phone)"),
+    ("class EmailRecommendation:\n    pass\n", "parser(EmailRecommendation)"),
+    ("import os\nx = os.environ.get('CLIENT_ID')\n", "x"),
+    ("import os\n", "os.environ['USER_ID']"),
+    ("", "tools['send_email']"), ("", "m.user_msg_3_id"), ("", "open('email-prompt.txt').read()"),
+    ("", "build('Example: SELECT cpf FROM t')"),
+])
+def test_names_that_are_not_data(tmp_path, before, expression):
+    assert scan(tmp_path, app=OPENAI + before + SEND % expression)[-1].fields == []
+
+
+def test_finding_says_where_the_field_appears(tmp_path):
+    call, = scan(tmp_path, app=OPENAI + "texto = f'{c.cpf}'\n" + SEND % "texto")
+    assert (call.line, call.fields[0].seen_at) == (4, "app.py:3")

@@ -97,10 +97,16 @@ veribom dashboard bom.json
 
 | Verdict | Meaning |
 |---|---|
-| `ACTION REQUIRED` | Disallowed license, high/critical CVE with no confirmed fix, tampered model or unsafe pickle |
-| `NEEDS ATTENTION` | Other CVEs, privacy flags, or datasets to review |
+| `ACTION REQUIRED` | Something serious that can be solved now: a high/critical CVE with a fix in a package the project chose and ships, a tampered model, an unsafe pickle, or an LGPD contradiction |
+| `NEEDS ATTENTION` | Something a person has to look at: other CVEs, licenses outside the allowlist, privacy flags, or datasets to review |
 | `NOT VERIFIED` | Nothing wrong was found, but some check could not run: a lookup failed or was skipped, a dependency has no exact version, a license is unknown, or a pickle could not be cleared |
 | `COMPLIANT` | Every check ran and found nothing |
+
+Flaws of low severity, and anything only used to develop the project, are recorded without
+changing the verdict. The report opens with **START HERE**, up to five things to do first.
+
+Set `license_policy: strict` in `aibom.yaml` to make a license outside the allowlist
+`ACTION REQUIRED`.
 
 To block a CI pipeline:
 
@@ -219,6 +225,9 @@ datasets:
     gdpr_relevant: false
     lgpd_relevant: false
     confidential: false
+
+# "review" (default) or "strict": what a license outside the allowlist means
+license_policy: review
 
 # Extra SPDX license IDs to allow beyond the default permissive list
 license_allowlist:

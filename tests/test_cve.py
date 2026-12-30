@@ -106,3 +106,10 @@ def test_version_order():
     ordered = ["1.0.0-beta.9", "1.0.0-beta.10", "1.0.0", "1.2", "1.10", "2.0.0rc1", "2.0.0", "2.0.0.post1"]
     assert sorted(reversed(ordered), key=cve._version_key) == ordered
     assert cve._version_key("74ea7cf") is None
+
+
+@pytest.mark.parametrize("fix,advice", [
+    ("0.24.dev0", "0.24"), ("2.0.0-rc.1", "2.0.0"), ("2.0rc1", "2.0"), ("2.0.post1", "2.0.post1"), ("2.0.1", "2.0.1"),
+])
+def test_test_versions_are_not_advised(fix, advice):
+    assert cve._make_suggestion("0.1.0", [fix]) == f"Upgrade to {advice}"

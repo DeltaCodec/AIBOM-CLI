@@ -12,13 +12,25 @@ class TestVerdict:
     def test_all_green_is_compliant(self, minimal_bom):
         assert _verdict(minimal_bom) == "COMPLIANT"
 
-    def test_non_compliant_license_is_action_required(self, minimal_bom):
-        bom = dict(minimal_bom)
-        bom["summary"] = dict(minimal_bom["summary"], nonCompliantLicenses=1)
-        assert _verdict(bom) == "ACTION REQUIRED"
+    def test_license_outside_the_list_is_to_review(self, minimal_bom):
+        minimal_bom["summary"]["nonCompliantLicenses"] = 1
+        assert _verdict(minimal_bom) == "NEEDS ATTENTION"
+        minimal_bom["summary"]["licensePolicy"] = "strict"
+        assert _verdict(minimal_bom) == "ACTION REQUIRED"
 
-    def test_no_fix_cve_is_action_required(self, bom_with_cve):
+    def test_license_of_a_development_tool_is_not_a_finding(self, minimal_bom):
+        minimal_bom["summary"].update(nonCompliantLicenses=2, nonCompliantLicensesDev=2)
+        assert _verdict(minimal_bom) == "COMPLIANT"
+
+    def test_serious_flaw_without_a_fix_is_to_review(self, bom_with_cve):
+        assert _verdict(bom_with_cve) == "NEEDS ATTENTION"
+
+    def test_serious_flaw_with_a_fix_is_action_required(self, bom_with_cve):
+        cve, = bom_with_cve["cvesByPackage"]["transformers==4.30.0"]
+        cve["suggestion"] = "Upgrade to 4.36.0"
         assert _verdict(bom_with_cve) == "ACTION REQUIRED"
+        cve["priority"] = "record"
+        assert _verdict(bom_with_cve) == "COMPLIANT"
 
     def test_moderate_cve_is_needs_attention(self, minimal_bom):
         bom = dict(minimal_bom)
@@ -96,5 +108,5 @@ class TestNotVerified:
     def test_findings_still_mention_unchecked_packages(self, bom_with_cve):
         bom_with_cve["summary"]["cveNotChecked"] = {"failed": 1}
         verdict = evaluate(bom_with_cve)
-        assert verdict.overall == "ACTION REQUIRED"
+        assert verdict.overall == "NEEDS ATTENTION"
         assert any("1 package not checked" in r.text for r in verdict.rows)

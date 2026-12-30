@@ -67,8 +67,14 @@ def _section_compliance_cve(bom: dict) -> html.Div:
 
     history = bom.get("scanHistory", bom.get("history", []))
 
+    actions = bom.get("firstActions", [])
+    first = _pad(bi_table(th("Start here", "Why", "How"), [
+        tr([td(a["title"]), td(a["detail"], muted=True), td(a["how"], mono=True)], idx=i)
+        for i, a in enumerate(actions)])) if actions else html.Div()
+
     return html.Div([
         section_anchor("compliance", "COMPLIANCE OVERVIEW"),
+        first,
         _row(
             html.Div(compliance_table(bom)),
             html.Div(chart_box(cve_donut(bom), height=220)),

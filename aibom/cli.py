@@ -22,12 +22,14 @@ from aibom.compliance import (
     check_licenses,
     enrich_cves,
     evaluate,
+    first_actions,
     flag_gdpr,
     scan_cves_direct,
     summarize_vulnerabilities,
 )
 from aibom.compliance.cve import has_no_fix
 from aibom.compliance.lgpd import apply_declaration, draft_section
+from aibom.compliance.priorities import ACT, RECORD, REVIEW, priority_of
 from aibom.output import AuditTrail, add_ai_services, generate_spdx, to_spdx3
 from aibom.scanner import (
     classify_eu_ai_act,
@@ -238,7 +240,7 @@ def _infer_snapshot_deps(snapshot: Path) -> list[Dependency]:
         if not version:
             version = _pypi_latest_version(pkg)
         # 5. unknown
-        deps.append(Dependency(name=pkg, version=version or "unknown"))
+        deps.append(Dependency(name=pkg, version=version or "unknown", direct=True))
 
     return deps
 
@@ -301,6 +303,10 @@ def scan(
     output_path = output or config_output or _auto_output_name(project_name, output_dir)
 
     scan_issues: list[str] = config_issues
+    license_policy = cfg.get("license_policy", "review")
+    if license_policy not in ("review", "strict"):
+        scan_issues.append("aibom.yaml: license_policy must be review or strict; strict was used")
+        license_policy = "strict"
     audit = AuditTrail()
     audit.record("scan_started", project=project_name, path=project_path)
 
@@ -476,6 +482,8 @@ def scan(
         if cfg.get("lgpd") is not None:
             apply_declaration(bom, cfg["lgpd"], sdk_uses=sdk_uses)
         add_ai_services(bom, sdk_uses)
+        bom["summary"]["licensePolicy"] = license_policy
+        bom["firstActions"] = first_actions(bom)
 
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -759,6 +767,8 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         padding=(0, 2),
     ))
 
+    _print_first_actions(bom)
+
     # ── Dependencies table ────────────────────────────────────────────────────
     if license_results:
         _section("DEPENDENCIES")
@@ -778,7 +788,9 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         shown = sorted(license_results, key=lambda x: x.package.lower())
         if len(shown) > 60:
             # Real projects lock hundreds of packages: show the ones that need a look
-            shown = [r for r in shown if cve_count.get(r.package.lower()) or (r.spdx_id and not r.allowed)]
+            urgent = {p.partition("==")[0] for p, cves in cves_by_package.items()
+                      if any(priority_of(c) == ACT for c in cves)}
+            shown = [r for r in shown if r.package in urgent]
         for r in shown:
             if r.allowed:
                 comp = "[#7dd3b0]compliant[/]"
@@ -799,8 +811,8 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
         console.print(dt)
         if len(shown) < len(license_results):
-            console.print(f"[dim]{len(license_results) - len(shown)} packages with nothing to report "
-                          "are only in the BOM file[/]")
+            console.print(f"[dim]{len(license_results) - len(shown)} other packages "
+                          "are listed in the BOM file[/]")
 
     # ── Scan issues ───────────────────────────────────────────────────────────
     if bom.get("scanIssues"):
@@ -830,28 +842,24 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         t.add_column("CVE ID",     no_wrap=True)
         t.add_column("Severity",   no_wrap=True)
 
-        no_fix_packages: list[str] = []
-        for pinned, cve_list in sorted(cves_by_package.items()):
+        # A real project can have hundreds: the table shows the ones to act on, or else to review
+        rows = [(pinned, c) for pinned, cve_list in sorted(cves_by_package.items()) for c in cve_list]
+        count = {p: sum(priority_of(c) == p for _, c in rows) for p in (ACT, REVIEW, RECORD)}
+        level = ACT if count[ACT] else REVIEW if count[REVIEW] else RECORD
+        shown = [r for r in rows if priority_of(r[1]) == level][:40]
+        for pinned, c in shown:
             pkg, _, ver = pinned.partition("==")
-            for c in cve_list:
-                sev = c["severity"]
-                color = _SEVERITY_COLOR.get(sev, "white")
-                fix = _target_version(c["suggestion"])
-                if "No fix" in c.get("suggestion", ""):
-                    no_fix_packages.append(f"{pkg} ({c['cveId'] or c['vulnId']})")
-                t.add_row(
-                    pkg,
-                    ver or c["installedVersion"],
-                    fix,
-                    c["vulnId"],
-                    c["cveId"] or "[dim]—[/]",
-                    f"[{color}]{sev}[/]",
-                )
+            sev = c["severity"]
+            t.add_row(
+                pkg, ver or c["installedVersion"], _target_version(c["suggestion"]),
+                c["vulnId"], c["cveId"] or "[dim]—[/]",
+                f"[{_SEVERITY_COLOR.get(sev, 'white')}]{sev}[/]",
+            )
+        console.print(f"[#e06c6c]{count[ACT]} to fix now[/]  ·  [#f0c070]{count[REVIEW]} to review[/]  ·  "
+                      f"[dim]{count[RECORD]} minor or in development tools[/]")
         console.print(t)
-        if no_fix_packages:
-            console.print()
-            for entry in no_fix_packages:
-                console.print(f"  [#e06c6c bold]⚠ No fix available:[/] {entry} — no upstream patch exists, consider removing or isolating this dependency")
+        if len(shown) < len(rows):
+            console.print(f"[dim]Showing {len(shown)} of {len(rows)}. All are in the BOM file[/]")
 
     # ── Model inspection ──────────────────────────────────────────────────────
     _print_model_inspections(bom)
@@ -925,7 +933,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
         _section("TRAINING DATA NOT LISTED")
-        for gap_model in provenance_gaps:
+        for gap_model in provenance_gaps[:10]:
             console.print(
                 f"  [#e06c6c]•[/] [bold white]{gap_model}[/]  "
                 f"[dim]no datasets listed in its Hugging Face metadata; check the model page[/]"
@@ -1028,13 +1036,29 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         ))
 
 
+def _print_first_actions(bom: dict) -> None:
+    actions = bom.get("firstActions", [])
+    if not actions:
+        return
+    _section("START HERE")
+    for i, a in enumerate(actions, 1):
+        color, label = ("#e06c6c", "fix now") if a["level"] == "act" else ("#f0c070", "review")
+        console.print(f"  [bold white]{i}. {escape(a['title'])}[/]  [{color}]{label}[/]")
+        console.print(f"     {escape(a['detail'])}")
+        console.print(f"     [dim]{escape(a['how'])}[/]")
+
+
 def _print_personal_data(bom: dict) -> None:
     files = [f for f in bom.get("personalData", [])
              if f["personalColumns"] or f["freeTextColumns"] or f["status"] == "not_analyzed"]
     if not files:
         return
     _section("PERSONAL DATA IN FILES")
-    for f in files:
+    # Files with a finding come first; the rest may be hundreds of test samples
+    files.sort(key=lambda f: not f["personalColumns"])
+    findings = sum(bool(f["personalColumns"]) for f in files)
+    limit = max(5, min(findings, 15))
+    for f in files[:limit]:
         in_git = "  [#e06c6c]committed to git[/]" if f["trackedByGit"] and f["personalColumns"] else ""
         console.print(f"  [bold white]{escape(f['path'])}[/]{in_git}")
         if f["status"] == "not_analyzed":
@@ -1047,6 +1071,8 @@ def _print_personal_data(bom: dict) -> None:
             hint = "" if f["valuesInspected"] else "; try --inspect-values"
             console.print(f"    [#78b4f0]?[/] free text, may hold personal data{hint}: "
                           f"{escape(', '.join(f['freeTextColumns'][:5]))}")
+    if len(files) > limit:
+        console.print(f"  [dim]... and {len(files) - limit} more in the BOM file[/]")
 
 
 _LGPD_STATUS = {
@@ -1215,7 +1241,8 @@ def _print_model_inspections(bom: dict) -> None:
     t.add_column("EU AI Act",    no_wrap=True, min_width=9)
     t.add_column("Integrity",    no_wrap=True, min_width=19)
 
-    for elem in inspected:
+    inspected.sort(key=lambda e: (e["inspection"].get("pickleSafe") != "unsafe", not e.get("tamperDetected")))
+    for elem in inspected[:15]:
         insp = elem["inspection"]
         arch = insp.get("architecture") or insp.get("modelType") or "[dim]—[/]"
         params = _fmt_params(insp.get("paramCountEstimate"))
@@ -1262,7 +1289,9 @@ def _print_model_inspections(bom: dict) -> None:
         if elem.get("tamperDetected") is True:
             console.print(f"[#e06c6c bold]TAMPER ALERT:[/] {elem['name']} — SHA256 mismatch vs expected hash")
 
-    for elem in inspected:
+    if len(inspected) > 15:
+        console.print(f"[dim]... and {len(inspected) - 15} more in the BOM file[/]")
+    for elem in inspected[:15]:
         threats = elem["inspection"].get("pickleThreats", [])
         if threats:
             unsafe = elem["inspection"].get("pickleSafe") == "unsafe"

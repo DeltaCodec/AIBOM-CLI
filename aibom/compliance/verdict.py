@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .cve import has_no_fix
+from .priorities import ACT, RECORD, REVIEW, priority_of
 
 COMPLIANT = "COMPLIANT"
 NOT_VERIFIED = "NOT VERIFIED"
@@ -65,11 +65,14 @@ def _n(count: int, noun: str) -> str:
 
 
 def _licenses(bom: dict) -> Row:
+    """A license outside the list needs a decision, which is rarely "stop everything"."""
     s = bom.get("summary", {})
-    bad = s.get("nonCompliantLicenses", 0)
+    bad = s.get("nonCompliantLicenses", 0) - s.get("nonCompliantLicensesDev", 0)
     unknown = s.get("unknownLicenses", 0)
     if bad:
-        return Row("Licenses", "red", _n(bad, "non-compliant package"))
+        strict = s.get("licensePolicy") == "strict"
+        return Row("Licenses", "red" if strict else "amber",
+                   f"{_n(bad, 'package')} with a license {'not allowed' if strict else 'to review'}")
     if unknown:
         return Row("Licenses", "unverified", f"{_n(unknown, 'package')} with unknown license")
     return Row("Licenses", "green", "All compliant")
@@ -77,29 +80,21 @@ def _licenses(bom: dict) -> Row:
 
 def _vulnerabilities(bom: dict) -> Row:
     s = bom.get("summary", {})
-    total = s.get("totalCVEs", 0)
-    severities = s.get("cveSeverityCounts", {})
-    serious = severities.get("CRITICAL", 0) + severities.get("HIGH", 0)
-    no_fix = sum(
-        1 for cves in bom.get("cvesByPackage", {}).values() for c in cves
-        if has_no_fix(c.get("suggestion", "")) and c.get("severity") in ("CRITICAL", "HIGH")
-    )
+    count = {ACT: 0, REVIEW: 0, RECORD: 0}
+    for cves in bom.get("cvesByPackage", {}).values():
+        for c in cves:
+            count[priority_of(c)] += 1
     not_checked = {k: n for k, n in s.get("cveNotChecked", {}).items() if n}
     unchecked = sum(not_checked.values())
     reasons = ", ".join(_UNCHECKED_REASONS.get(k, k) for k in not_checked)
-    suffix = f"; {_n(unchecked, 'package')} not checked ({reasons})" if unchecked else ""
 
-    if no_fix:
-        status, text = "red", f"{no_fix} high/critical with no confirmed fix"
-    elif serious:
-        status, text = "amber", f"{serious} high/critical — fix available"
-    elif total:
-        status, text = "amber", f"{total} found, none rated high/critical"
-    elif unchecked:
-        return Row("Vulnerabilities", "unverified", suffix.lstrip("; "))
-    else:
-        status, text = "green", "None found"
-    return Row("Vulnerabilities", status, text + suffix)
+    parts = [f"{count[ACT]} to fix now"] if count[ACT] else []
+    parts += [f"{count[REVIEW]} to review"] if count[REVIEW] else []
+    parts += [f"{count[RECORD]} minor or in development tools"] if count[RECORD] else []
+    parts += [f"{_n(unchecked, 'package')} not checked ({reasons})"] if unchecked else []
+    status = ("red" if count[ACT] else "amber" if count[REVIEW] else
+              "unverified" if unchecked else "green")
+    return Row("Vulnerabilities", status, "; ".join(parts) or "None found")
 
 
 def _privacy(bom: dict) -> Row:

@@ -315,8 +315,11 @@ def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unr
         return [*start, [" usa " if pt else " uses ", False], *companies(outside),
                 [". Nas chamadas que encontrei, só há texto fixo." if pt else ". The calls that were found hold only fixed text.", False]]
     if flows:
-        return [*start, [" usa um " if pt else " uses a ", False], ["modelo local" if pt else "local model", True],
-                [". Os dados não saem para um fornecedor." if pt else ". The data does not go to a provider.", False]]
+        local = [*start, [" usa um " if pt else " uses a ", False], ["modelo local" if pt else "local model", True]]
+        if unread:
+            return [*local, [", e tem sinais de outra IA em " if pt else ", and shows signs of another AI in ", False], [unread[0], True],
+                    [". Não sei para quem vão esses dados." if pt else ". Who receives that data is unknown.", False]]
+        return [*local, [". Não encontrei envio a um fornecedor de IA." if pt else ". Nothing was found that goes to an AI provider.", False]]
     if unread:
         return [*start, [" tem sinais de uso de IA em " if pt else " shows signs of AI use in ", False], [unread[0], True],
                 [". Não sei para quem vão os dados, nem quais são." if pt else ". Who receives the data, and which data, is unknown.", False]]

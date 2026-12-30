@@ -227,7 +227,7 @@ _PYTHON_SDK = {
 _JS_PACKAGES = {
     "openai": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
     "@ai-sdk/azure": "Microsoft (Azure OpenAI)", "@azure/openai": "Microsoft (Azure OpenAI)",
-    "chatgpt": "OpenAI", "@anthropic-ai/sdk": "Anthropic", "@ai-sdk/anthropic": "Anthropic",
+    "chatgpt": "OpenAI", "@anthropic-ai/sdk": "Anthropic", "@anthropic-ai/claude-agent-sdk": "Anthropic", "@ai-sdk/anthropic": "Anthropic",
     "@langchain/anthropic": "Anthropic", "@anthropic-ai/bedrock-sdk": "AWS (Bedrock)",
     "@anthropic-ai/vertex-sdk": "Google", "@google/genai": "Google",
     "@google/generative-ai": "Google", "@google-cloud/vertexai": "Google",
@@ -958,6 +958,8 @@ class _Module:
         else:
             return None
 
+        if cls in {"OpenAI", "AsyncOpenAI"} and any(kw.arg is None for kw in call.keywords):
+            client.provider = UNKNOWN              # OpenAI(**options): the address may be among them
         for kw in call.keywords:
             if kw.arg in {"base_url", "openai_api_base", "api_base", "host", "endpoint_url"}:
                 address = self._text(kw.value, scope)

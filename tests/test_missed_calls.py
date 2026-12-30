@@ -66,6 +66,11 @@ def test_only_company_of_the_project_is_the_likely_one(tmp_path):
     assert call.likely is None                       # two companies: no guess
 
 
+def test_openai_library_with_hidden_options(tmp_path):
+    call = scan(tmp_path, a="from openai import OpenAI\ndef ask(text, **options):\n    OpenAI(**options).chat.completions.create(model='m', messages=[text])\n")[0]
+    assert call.provider == "unknown provider"
+
+
 def test_address_of_somebody_else_is_not_the_likely_company(tmp_path):
     code = "import requests\ndef ask(text):\n    requests.post('https://llm.example.org/v1/chat/completions', json={'messages': [text]})\n"
     call = scan(tmp_path, a=code, b="from groq import Groq\nclient = Groq()\n")[0]

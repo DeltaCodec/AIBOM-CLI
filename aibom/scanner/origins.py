@@ -167,7 +167,7 @@ _CONVERSATION = {
         r"['\"](?:whatsapp-web\.js|@whiskeysockets/baileys|telegraf|grammy|@line/bot-sdk|botbuilder)['\"]"),
     "voice": re.compile(r"\bsr\.Microphone|\blivekit\.agents|\bMediaRecorder\(|\b(?:webkit)?SpeechRecognition\b"),
     "typed": re.compile(
-        r"\bchat_input\(|\bclass (?:Chat|Question|Query|Message|Ask|Prompt)\w*Request\b|"
+        r"\bchat_input\(|\btext_(?:input|area)\(\s*f?['\"][^'\"\n]*(?i:question|pergunta|\bask\b|message|mensagem)|\bclass (?:Chat|Question|Query|Message|Ask|Prompt)\w*Request\b|"
         r"\bset(?:User)?(?:Message|Prompt|Question)\(\s*\w+\.target\.value|"
         r"\b(?:req|request|ctx\.req|event)\.(?:body|json\(\)|get_json\(\)|form|args|query)[^\n]{0,20}"
         r"\b(?:messages?|prompt|question|userInput|user_input|user_message|chat)\b|"

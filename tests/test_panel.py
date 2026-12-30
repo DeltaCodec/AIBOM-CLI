@@ -115,6 +115,12 @@ def test_the_only_company_of_the_project_is_named_as_likely(minimal_bom):
     assert "an AI that was not identified" in headline(local)          # not certain that the data stays
 
 
+def test_local_model_is_no_reassurance_when_there_are_signs_of_another(minimal_bom):
+    bom = minimal_bom | {"llmApiCalls": [call(provider="local model", providerCountry=None, content="fixed", userContent=[])]}
+    assert headline(bom).endswith("uses a local model. Nothing was found that goes to an AI provider.")
+    assert headline(bom | {"aiNotAnalyzed": ["agent.ts"]}).endswith("signs of another AI in agent.ts. Who receives that data is unknown.")
+
+
 def test_calls_in_tests_are_left_out(minimal_bom):
     assert build(minimal_bom | {"llmApiCalls": [call(file="tests/test_chat.py")]})["flows"] == []
 

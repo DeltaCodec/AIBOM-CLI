@@ -122,6 +122,14 @@ columns more often than others. Free text, such as chat logs used for fine-tunin
 for review: `--inspect-values` finds numbers and emails in it, but not a name or an illness
 written in prose.
 
+#### AI services
+
+Hosted models are part of the supply chain too. `scan` lists each provider and model a project
+uses as a component of the BOM and of the SPDX export: who supplies it, where that company is
+based, who trained the model, whether the version is pinned, and whether personal data was found
+going to it. Python calls are analyzed in full. In JavaScript and TypeScript only the provider is
+identified, from the library or address used.
+
 #### Data sent to LLM APIs
 
 `scan` finds calls to LLM APIs in Python files and notebooks (OpenAI, Anthropic, Google,
@@ -236,7 +244,7 @@ reasons and the audit trail.
 
 The main output contains:
 
-- `elements` — one entry per dependency, dataset, and model
+- `elements` — one entry per dependency, dataset, model, and AI service
 - `cvesByPackage` — full CVE detail with CVSS scores and fix suggestions
 - `gdprFlags` — per-dataset privacy flags with risk level and regulation
 - `provenanceGaps` — models with no traceable dataset origin

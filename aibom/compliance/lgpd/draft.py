@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 
+from aibom.scanner.llm_apis import country_of
+
 from .catalog import BASES_ART_7, BASES_ART_11, CATEGORIES, MECHANISMS
 
 
-def draft_section(bom: dict) -> str:
+def draft_section(bom: dict, sdk_uses: list | None = None) -> str:
     q = json.dumps       # a JSON string is a valid YAML string
     lines = [
         "lgpd:",
@@ -26,6 +28,10 @@ def draft_section(bom: dict) -> str:
     for c in bom.get("llmApiCalls", []):
         if c["provider"] not in ("local model", "unknown provider") and c["content"] != "fixed":
             providers[c["provider"]] = c["providerCountry"] or ""
+
+    for use in sdk_uses or []:
+        if use.provider not in ("local model", "unknown provider"):
+            providers.setdefault(use.provider, country_of(use.provider) or "")
 
     files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
     for f in files or [None]:

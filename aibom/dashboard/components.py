@@ -124,6 +124,7 @@ def metrics_strip(bom: dict) -> html.Div:
         ("PACKAGES",   s.get("totalDependencies", 0), WHITE),
         ("DATASETS",   s.get("totalDatasets", 0),     WHITE),
         ("MODELS",     s.get("totalModels", 0),        WHITE),
+        ("AI SERVICES", s.get("totalAiServices", 0),   WHITE),
         ("FRAMEWORKS", s.get("totalFrameworks", 0),    WHITE),
         ("LIBRARIES",  s.get("totalLibraries", 0),     WHITE),
         ("CVEs",       s.get("totalCVEs", 0),          RED if s.get("totalCVEs", 0) else TEAL),

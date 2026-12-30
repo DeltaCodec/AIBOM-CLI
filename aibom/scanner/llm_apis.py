@@ -157,6 +157,33 @@ _JS_SDK = re.compile(
     r"""(?:from|require\()\s*['"](openai|@anthropic-ai/[\w-]+|@google/gen[\w-]*|@ai-sdk/[\w-]+|"""
     r"""ai|@langchain/[\w-]+|groq-sdk|cohere-ai|@mistralai/[\w-]+|@aws-sdk/client-bedrock-runtime)['"]"""
 )
+_PYTHON_SDK = {
+    "openai": "OpenAI", "anthropic": "Anthropic", "mistralai": "Mistral AI", "cohere": "Cohere",
+    "groq": "Groq", "maritalk": "Maritaca AI", "ollama": LOCAL, "vertexai": "Google",
+}
+_JS_PACKAGES = {
+    "openai": "OpenAI", "@ai-sdk/openai": "OpenAI", "@langchain/openai": "OpenAI",
+    "@ai-sdk/azure": "Microsoft (Azure OpenAI)", "@azure/openai": "Microsoft (Azure OpenAI)",
+    "@anthropic-ai/sdk": "Anthropic", "@ai-sdk/anthropic": "Anthropic",
+    "@langchain/anthropic": "Anthropic", "@anthropic-ai/bedrock-sdk": "AWS (Bedrock)",
+    "@anthropic-ai/vertex-sdk": "Google", "@google/genai": "Google",
+    "@google/generative-ai": "Google", "@google-cloud/vertexai": "Google",
+    "@ai-sdk/google": "Google", "@ai-sdk/google-vertex": "Google",
+    "@langchain/google-genai": "Google", "@langchain/google-vertexai": "Google",
+    "@aws-sdk/client-bedrock-runtime": "AWS (Bedrock)", "@ai-sdk/amazon-bedrock": "AWS (Bedrock)",
+    "@langchain/aws": "AWS (Bedrock)", "groq-sdk": "Groq", "@ai-sdk/groq": "Groq",
+    "@langchain/groq": "Groq", "cohere-ai": "Cohere", "@ai-sdk/cohere": "Cohere",
+    "@langchain/cohere": "Cohere", "@mistralai/mistralai": "Mistral AI",
+    "@ai-sdk/mistral": "Mistral AI", "@langchain/mistralai": "Mistral AI",
+    "@ai-sdk/xai": "xAI", "@ai-sdk/deepseek": "DeepSeek", "@ai-sdk/perplexity": "Perplexity",
+    "@ai-sdk/fireworks": "Fireworks AI", "@ai-sdk/togetherai": "Together AI",
+    "@openrouter/ai-sdk-provider": "OpenRouter", "together-ai": "Together AI",
+    "@huggingface/inference": "Hugging Face", "ollama": LOCAL, "@langchain/ollama": LOCAL,
+}
+_JS_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"]([^'"\s]+)['"]""")
+_JS_URL = re.compile(r"""['"`]https?://([^/'"`\s:$]+)""")
+_JS_BASE_URL = re.compile(r"\bbaseU(?:RL|rl)\b\s*:")
+_JS_COMMENT = re.compile(r"^\s*(?://|\*|/\*).*$", re.M)
 _JS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
 
 # Arguments that configure the call instead of carrying data
@@ -251,14 +278,24 @@ class LLMCall:
         }
 
 
+@dataclass(frozen=True)
+class SdkUse:
+    """A file that uses a provider's library or address, seen without following its calls."""
+    file: str
+    provider: str
+    evidence: str      # package or address found
+
+
 # ── project scan ──────────────────────────────────────────────────────────────
 
 def scan_llm_apis(
     project_path: str, data_files: list[DataFileReport] | None = None,
-    issues: list[str] | None = None,
+    issues: list[str] | None = None, sdk_uses: list[SdkUse] | None = None,
 ) -> list[LLMCall]:
     """Return the LLM API calls in a project. *data_files* links calls to files whose
-    columns are already known; files that could not be analyzed go to *issues*."""
+    columns are already known; files that could not be analyzed go to *issues*, and
+    providers seen in files without a recognised call go to *sdk_uses*."""
+    sdk_uses = sdk_uses if sdk_uses is not None else []
     root = Path(project_path).resolve()
     issues = issues if issues is not None else []
     modules: list[_Module] = []
@@ -274,7 +311,9 @@ def scan_llm_apis(
             issues.append(f"{rel}: could not be read ({type(exc).__name__})")
             continue
         if path.suffix in _JS_SUFFIXES:
-            if _JS_SDK.search(text):
+            uses = _js_providers(rel, text)
+            sdk_uses += uses
+            if uses or _JS_SDK.search(text):
                 js_files.append(rel)
             continue
         try:
@@ -286,8 +325,8 @@ def scan_llm_apis(
     if js_files:
         shown = ", ".join(js_files[:3]) + (", ..." if len(js_files) > 3 else "")
         issues.append(
-            f"{len(js_files)} JavaScript/TypeScript file(s) use an LLM SDK and were not "
-            f"analyzed ({shown})")
+            f"{len(js_files)} JavaScript/TypeScript file(s) use an LLM API; what they "
+            f"send was not analyzed ({shown})")
 
     # A function that forwards its argument to an LLM is itself a place where data leaves.
     # Repeat until no new wrapper is found: ask() → send() → client.messages.create()
@@ -310,6 +349,7 @@ def scan_llm_apis(
         calls += found
         if not found and module.sdk() and not any(path == module.path for path, _ in wrappers):
             unseen.append(module.path)
+            sdk_uses += module.sdk_providers()
     if unseen:
         shown = ", ".join(unseen[:3]) + (", ..." if len(unseen) > 3 else "")
         issues.append(f"{len(unseen)} Python file(s) import an LLM client, but no call to it was "
@@ -484,6 +524,20 @@ class _Module:
             if root.startswith("langchain") and cls in _LANGCHAIN or full == "google.genai":
                 return True
         return False
+
+    def sdk_providers(self) -> list[SdkUse]:
+        """Providers whose own library this module imports."""
+        found = {}
+        for full in self.imports.values():
+            root, _, name = full.partition(".")
+            cls = name.rpartition(".")[2]
+            provider = (_LANGCHAIN.get(cls) if root.startswith("langchain")
+                        else "Google" if full.startswith(("google.genai", "google.generativeai"))
+                        else "Microsoft (Azure OpenAI)" if "AzureOpenAI" in cls
+                        else _PYTHON_SDK.get(root))
+            if provider:
+                found[provider] = SdkUse(self.path, provider, root if root != "google" else full)
+        return list(found.values())
 
     def _dotted(self, node: ast.AST) -> str:
         """"client.messages.create" with import aliases expanded, or "" if not a plain chain."""
@@ -968,6 +1022,32 @@ def _attribute_chain(node: ast.AST) -> str:
         parts.append(node.attr)
         node = node.value
     return "." + ".".join(reversed(parts))
+
+
+def country_of(provider: str) -> Optional[str]:
+    return _COUNTRY.get(provider)
+
+
+def _js_providers(path: str, text: str) -> list[SdkUse]:
+    text = _JS_COMMENT.sub("", text)
+    found: dict[str, SdkUse] = {}
+    for package in _JS_IMPORT.findall(text):
+        provider = next((p for name, p in _JS_PACKAGES.items()
+                         if package == name or package.startswith(name + "/")), None)
+        if provider:
+            found.setdefault(provider, SdkUse(path, provider, package))
+    hosts = {p: h for h in _JS_URL.findall(text) if (p := _known_host(h))}
+    if found or re.search(r"\bfetch\(|\baxios\b|\bgot\b|\.post\(", text):
+        for provider, host in hosts.items():
+            found.setdefault(provider, SdkUse(path, provider, host))
+    # The OpenAI library is also the usual client for other companies' APIs
+    openai = found.get("OpenAI")
+    if openai and openai.evidence == "openai" and _JS_BASE_URL.search(text):
+        if "OpenAI" not in hosts:
+            del found["OpenAI"]
+            if not found:
+                found[UNKNOWN] = SdkUse(path, UNKNOWN, "openai library with another address")
+    return list(found.values())
 
 
 def _known_host(url: str) -> Optional[str]:

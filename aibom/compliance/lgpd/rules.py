@@ -52,6 +52,7 @@ class Facts:
     missing: dict[str, list[str]]             # treatment name → declared paths not found
     calls: list[dict]                         # calls to external LLM providers
     today: date
+    seen_only: dict[str, list[str]] = field(default_factory=dict)   # provider → files using it
 
 
 def evaluate_rules(d: Declaration, facts: Facts) -> list[Finding]:
@@ -278,6 +279,11 @@ def _providers(d: Declaration, facts: Facts) -> Iterator[Finding]:
                           + (f", empresa sediada em {calls[0]['providerCountry']}" if abroad else "")
                           + ", e isso não foi declarado. Inclua em compartilhado_com ou em "
                             "apis_sem_dados_pessoais.", evidence=evidence)
+    for provider, files in sorted(facts.seen_only.items()):
+        if not any(same_party(s.who, provider) for t in d.treatments for s in t.sharing) and not any(
+                same_party(who, provider) for who in d.no_personal_data):
+            yield Finding("DIR-7", CONFIRM, f"O projeto usa {provider}, e isso não foi declarado. O "
+                                            "que é enviado não pôde ser analisado.", evidence=files[:5])
 
 
 def _small_agent(d: Declaration, facts: Facts) -> Iterator[Finding]:

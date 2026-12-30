@@ -28,7 +28,7 @@ from aibom.compliance import (
 )
 from aibom.compliance.cve import has_no_fix
 from aibom.compliance.lgpd import apply_declaration, draft_section
-from aibom.output import AuditTrail, generate_spdx, to_spdx3
+from aibom.output import AuditTrail, add_ai_services, generate_spdx, to_spdx3
 from aibom.scanner import (
     classify_eu_ai_act,
     detect_frameworks,
@@ -428,7 +428,8 @@ def scan(
         audit.record("personal_data_scanned", files=len(personal_data), values=inspect_values)
 
         progress.update(t, description="Looking for LLM API calls...")
-        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues)
+        sdk_uses: list = []
+        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues, sdk_uses)
         audit.record("llm_apis_scanned", calls=len(llm_calls))
 
         if not no_cve and deps:
@@ -469,7 +470,8 @@ def scan(
         )
 
         if cfg.get("lgpd") is not None:
-            apply_declaration(bom, cfg["lgpd"])
+            apply_declaration(bom, cfg["lgpd"], sdk_uses=sdk_uses)
+        add_ai_services(bom, sdk_uses)
 
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -625,11 +627,12 @@ def lgpd_init(project_path: str, stdout: bool):
         raise click.ClickException(f"{target} {reason}; nothing was changed")
 
     files = scan_personal_data(project_path)
+    sdk_uses: list = []
     bom = {
         "personalData": [f.to_dict() for f in files],
-        "llmApiCalls": [c.to_dict() for c in scan_llm_apis(project_path, files)],
+        "llmApiCalls": [c.to_dict() for c in scan_llm_apis(project_path, files, sdk_uses=sdk_uses)],
     }
-    draft = draft_section(bom)
+    draft = draft_section(bom, sdk_uses)
     if stdout:
         click.echo(draft, nl=False)
         return
@@ -740,6 +743,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         f"Packages [bold white]{s['totalDependencies']}[/]  [dim]·[/]  "
         f"Datasets [bold white]{s['totalDatasets']}[/]  [dim]·[/]  "
         f"Models [bold white]{s['totalModels']}[/]  [dim]·[/]  "
+        f"AI services [bold white]{s.get('totalAiServices', 0)}[/]  [dim]·[/]  "
         f"{fw_part}"
         f"{cve_part}"
     )
@@ -903,6 +907,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         console.print(dst)
 
     _print_personal_data(bom)
+    _print_ai_services(bom)
     _print_llm_calls(bom)
     _print_lgpd(bom)
 
@@ -1063,6 +1068,33 @@ def _print_lgpd(bom: dict) -> None:
     for d in lgpd["dismissed"]:
         console.print(f"  [dim]Marcado como não pessoal: {escape(d['field'])} "
                       f"({d['occurrences']}x) — {escape(d['reason'])}[/]")
+
+
+def _print_ai_services(bom: dict) -> None:
+    services = [e for e in bom.get("elements", []) if e.get("type") == "ai_service"]
+    if not services:
+        return
+    _section("AI SERVICES")
+    t = Table(show_header=True, header_style="bold white", box=rich.box.SIMPLE)
+    for name in ("Provider", "Based in", "Model", "Version", "Personal data", "Seen in"):
+        t.add_column(name, overflow="fold")
+    version = {True: "[#7dd3b0]pinned[/]", False: "[#f0c070]unpinned[/]", None: "[dim]unknown[/]"}
+    for s in services:
+        model = escape(s["model"]) if s["model"] else "[dim]not determined[/]"
+        if s["modelProvider"] and s["modelProvider"] != s["provider"]:
+            model += f" [dim](by {escape(s['modelProvider'])})[/]"
+        data = {"found": "[#f0c070]yes[/]", "none found": "none found"}.get(
+            s["personalData"], "[#78b4f0]not determined[/]")
+        if s["sensitiveData"]:
+            data = "[#e06c6c]yes, sensitive[/]"
+        seen = escape(s["detectedIn"][0])
+        if len(s["detectedIn"]) > 1:
+            seen += f" [dim]+{len(s['detectedIn']) - 1}[/]"
+        if s["testOnly"]:
+            seen += " [dim](tests only)[/]"
+        t.add_row(escape(s["provider"]), s["providerCountry"] or "[dim]—[/]", model,
+                  version[s["versionPinned"]], data, seen)
+    console.print(t)
 
 
 def _print_llm_calls(bom: dict) -> None:

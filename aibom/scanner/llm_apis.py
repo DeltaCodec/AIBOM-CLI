@@ -718,6 +718,10 @@ class _Module:
                     continue
                 client, content = sink
                 flow = self._flow(content, scope)
+                if all(f.category == "address" for f in flow.fields.values()) and flow.fields:
+                    # On its own, an address may well be a shop's or a hotel's
+                    flow.fields.clear()
+                    flow.undetermined = True
                 is_wrapper_call = self._resolve(call, scope, wrappers) is not None
                 if is_wrapper_call and not flow.fields:
                     continue     # the call inside the wrapper is already listed
@@ -834,8 +838,9 @@ class _Module:
             for key, value in zip(node.keys, node.values):
                 if isinstance(key, ast.Constant) and key.value in _SCHEMA_KEYS:
                     continue
-                if isinstance(key, ast.Constant) and isinstance(key.value, str) and not isinstance(
-                        value, ast.Constant) and self._add(flow, node, key.value, is_key=True):
+                if _is_literal(value):
+                    continue          # {"ssn": ["social security"]} is a table of field names
+                if isinstance(key, ast.Constant) and isinstance(key.value, str) and self._add(flow, node, key.value, is_key=True):
                     continue
                 self._trace(value, scope, flow, seen)
             return
@@ -941,6 +946,15 @@ class _Module:
 
 def _is_self(node: ast.Attribute) -> bool:
     return isinstance(node.value, ast.Name) and node.value.id in {"self", "cls"}
+
+
+def _is_literal(node: ast.AST) -> bool:
+    """Whether a value is written out in the code, with nothing computed."""
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all(_is_literal(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(_is_literal(v) for v in node.values)
+    return isinstance(node, ast.Constant)
 
 
 def _attribute_chain(node: ast.AST) -> str:

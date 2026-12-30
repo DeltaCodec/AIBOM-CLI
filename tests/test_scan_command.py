@@ -92,3 +92,12 @@ def test_unreadable_list_is_not_an_empty_one(offline):
     assert "NÃO CONSEGUI LER: requirements.txt" in output
     assert json.loads((offline / "b.json").read_text())["scanIssues"] == [
         "requirements.txt: a requirement could not be parsed (3 times)"]
+
+
+def test_one_version_everywhere():
+    import re
+    from pathlib import Path
+
+    from aibom import __version__
+    project = (Path(__file__).parent.parent / "pyproject.toml").read_text()
+    assert re.search(r'^version = "(.+)"', project, re.M)[1] == __version__

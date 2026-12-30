@@ -209,5 +209,38 @@ def test_scan_with_review(tmp_path, monkeypatch, model):
     write(tmp_path, {"p/a.js": CHAT})
     scan(tmp_path / "p")
     assert not sent                                        # nothing leaves unless asked
-    output = scan(tmp_path / "p", "--ai-review", "--ai-url", "http://llm/v1", "--ai-model", "m").output
+    output = scan(tmp_path / "p", "--ai-review", "--ai-url", "http://llm/v1", "--ai-model", "m", "--yes").output
     assert "DeepSeek (China): resumeText, currículo ou emprego" in output
+
+
+@pytest.mark.parametrize("answer,url,asks,sends", [
+    ("n\n", "http://llm/v1", True, False), ("", "http://llm/v1", True, False),       # "": nobody to answer, as in CI
+    ("s\n", "http://llm/v1", True, True), ("y\n", "http://llm/v1", True, True),
+    ("", "http://localhost:11434/v1", False, True), ("", "http://localhost.evil.com/v1", True, False),
+])
+def test_asks_before_sending_code_to_a_paid_service(tmp_path, monkeypatch, model, answer, url, asks, sends):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    sent = model([flow()])
+    write(tmp_path, {"p/a.js": CHAT})
+    args = ["scan", str(tmp_path / "p"), "--no-hub", "--no-cache", "--no-cve", "--no-pypi", "--lang", "pt", "--ai-review",
+            "--ai-url", url, "--ai-model", "m", "-o", str(tmp_path / "b.json")]
+    result = CliRunner().invoke(main, args, input=answer)
+    assert result.exit_code == 0
+    assert ("no máximo 100" in result.output) == asks
+    assert bool(sent) == sends
+    assert ("aiReview" in json.loads((tmp_path / "b.json").read_text())) == sends
+
+
+@pytest.mark.parametrize("limit", [1, 3, 5])
+def test_never_makes_more_requests_than_the_limit(tmp_path, monkeypatch, limit):
+    tries = []
+
+    def post(*args, **kwargs):
+        tries.append(1)
+        raise ai_review.requests.ConnectionError
+
+    monkeypatch.setattr(ai_review.requests, "post", post)
+    monkeypatch.setattr(ai_review.time, "sleep", lambda s: None)
+    write(tmp_path, {f"{n}.js": CHAT for n in "abcdef"})
+    result = review_ai_use(tmp_path, find_ai_traces(tmp_path)[0], set(), "http://llm/v1", "m", limit=limit)
+    assert len(tries) == limit and result.limit_reached

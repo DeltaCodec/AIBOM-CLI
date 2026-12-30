@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
 - What people type, say or upload is followed to the AI call in Python, JavaScript and TypeScript, by fixed rules, and shown with where it comes in and goes out (`userContent` in `llmApiCalls`)
@@ -14,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sensitive columns are recognised with the help of the other columns of the table, including the abbreviations of public health data
 - Files saved as UTF-16 are read; a list of packages that cannot be read is no longer shown as empty
 - The report opens with each AI provider and the personal data it receives, or says that this is unknown
-- `scan --ai-review`: a language model reads the code that uses AI, and its answers are checked against the code (BOM section `aiReview`)
+- `scan --ai-review`: a language model reads the code that uses AI, and its answers are checked against the code (BOM section `aiReview`). It shows how much will be sent and asks first, unless the model is on the same machine, and never goes over `--ai-max-requests`
 - Signs of AI use in more languages and in calls without an SDK. Files whose data could not be followed are in `aiNotAnalyzed`, and the verdict is then never `COMPLIANT`
 - One-screen report in Portuguese or English (`--lang`): up to five things to do first, what is in the project and what could not be checked. `--details` prints every table
 - Flaws already used in real attacks, from CISA's KEV list, come first
@@ -89,5 +91,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/AIBOM-CLI/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/DeltaCodec/AIBOM-CLI/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.2.0
 [0.1.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.1.0

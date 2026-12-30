@@ -11,9 +11,11 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlparse
 
 import requests
@@ -27,6 +29,7 @@ _MAX_FILES = 30         # one question for each file that uses AI
 _MAX_CONTEXT_FILES = 8
 _WORKERS = 12
 _TIMEOUT = 90
+MAX_REQUESTS = 100
 
 # What the model may answer, and whether the LGPD (art. 5, II) and the GDPR (art. 9)
 # protect it more. Decided here and not by the model, which calls any résumé sensitive.
@@ -119,6 +122,39 @@ Possible categories: %s"""
 
 
 @dataclass
+class Plan:
+    """What is about to be sent, for the user to accept or not."""
+    host: str
+    model: str
+    files: int             # that leave for the model, once or more
+    requests: int          # at least: each finding is checked with one more
+    limit: int             # never more than this, retries included
+    tokens: int            # of the first readings, by the size of the text
+
+    @property
+    def local(self) -> bool:
+        name = urlparse(f"//{self.host}").hostname or ""
+        return name == "localhost" or name == "::1" or name.startswith("127.")
+
+
+class _Budget:
+    """Counts every request, retries included, and stops at the limit."""
+    def __init__(self, limit: int):
+        self.left, self.reached, self._lock = limit, False, Lock()
+
+    def spend(self) -> None:
+        with self._lock:
+            if self.left <= 0:
+                self.reached = True
+                raise LimitReached
+            self.left -= 1
+
+
+class LimitReached(ValueError):
+    pass
+
+
+@dataclass
 class Review:
     model: str
     host: str
@@ -126,18 +162,22 @@ class Review:
     files_left_out: int = 0
     flows: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    limit_reached: bool = False
 
     def to_dict(self) -> dict:
         return {"model": self.model, "host": self.host, "filesRead": self.files_read,
-                "filesLeftOut": self.files_left_out, "flows": self.flows, "errors": self.errors}
+                "filesLeftOut": self.files_left_out, "flows": self.flows, "errors": self.errors,
+                "limitReached": self.limit_reached}
 
 
 def review_ai_use(
     project_path: str, traces: dict[str, str], providers: set[str],
     url: str, model: str, key: str | None = None,
-) -> Review:
+    limit: int = MAX_REQUESTS, approve: Callable[[Plan], bool] | None = None,
+) -> Review | None:
     """Ask about each file in *traces*, together with the files that use it or that it uses.
-    *providers* are the ones found without the model."""
+    *providers* are the ones found without the model. Nothing is sent, and None is returned,
+    if *approve* refuses the plan."""
     review = Review(model, urlparse(url).netloc)
     root = Path(project_path).resolve()
     sources = {rel: redact(text) for rel, text in traces.items()}
@@ -149,6 +189,12 @@ def review_ai_use(
     context = {rel: _context(rel, sources) for rel in focus}
     review.files_read = len({*focus, *(c for files in context.values() for c in files)})
     prompt = _PROMPT % {"categories": ", ".join(CATEGORIES)}
+    size = sum(len(prompt) + min(sum(min(len(sources[f]), _FILE_CHARS) for f in [rel, *context[rel]]), _REQUEST_CHARS)
+               for rel in focus)
+    plan = Plan(review.host, model, review.files_read, min(2 * len(focus), limit), limit, 2 * size // 4)
+    if approve and not approve(plan):
+        return None
+    budget = _Budget(limit)
 
     def ask(question: tuple[str, bool]) -> list[dict] | str:
         rel, again = question
@@ -159,7 +205,7 @@ def review_ai_use(
         body = about + hint + "\n\n".join(
             f"=== {'FOCUS ' if name == rel else ''}FILE {name}\n{_numbered(text)}" for name, text in shown.items())
         try:
-            flows = _ask(url, model, key, prompt, body)["flows"]
+            flows = _ask(url, model, key, prompt, body, budget)["flows"]
             if not isinstance(flows, list):
                 return "ValueError"
             health = bool(_HEALTH.search(about + body))
@@ -179,13 +225,14 @@ def review_ai_use(
             if all(isinstance(a, str) for a in same_file):
                 review.errors.append(same_file[0])
         review.flows = _merge(review.flows)
-        confirmed = pool.map(lambda f: _confirm(f, about, sources, url, model, key), review.flows)
+        confirmed = pool.map(lambda f: _confirm(f, about, sources, url, model, key, budget), review.flows)
         review.flows = _merge([f for f in confirmed if f])
+    review.limit_reached = budget.reached
     return review
 
 
 def _confirm(
-    flow: dict, about: str, sources: dict[str, str], url: str, model: str, key: str | None,
+    flow: dict, about: str, sources: dict[str, str], url: str, model: str, key: str | None, budget: _Budget,
 ) -> dict | None:
     """Ask again about one flow, showing only its code. None if the answer is that it is not about people."""
     if not flow["supported"]:
@@ -197,7 +244,7 @@ def _confirm(
         excerpts.append(f"=== {rel}, around line {number}\n" + _numbered(sources[rel], start, int(number) + 20)[:9000])
     claim = f"Claim: {flow['data']} ({', '.join(flow['categories'])}) sent to {flow['provider']}\n\n"
     try:
-        answer = _ask(url, model, key, _CONFIRM % ", ".join(CATEGORIES), about + claim + "\n\n".join(excerpts))
+        answer = _ask(url, model, key, _CONFIRM % ", ".join(CATEGORIES), about + claim + "\n\n".join(excerpts), budget)
         seen = [c for c in answer.get("categories") or [] if c in CATEGORIES]
         if "health" in seen and "health" not in flow["categories"] and not _HEALTH.search(about + "".join(excerpts)):
             seen.remove("health")
@@ -271,9 +318,10 @@ def _context(focus: str, sources: dict[str, str]) -> list[str]:
     return chosen
 
 
-def _ask(url: str, model: str, key: str | None, prompt: str, body: str) -> dict:
+def _ask(url: str, model: str, key: str | None, prompt: str, body: str, budget: _Budget) -> dict:
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     for attempt in range(3):
+        budget.spend()
         try:
             resp = requests.post(
                 url.rstrip("/") + "/chat/completions", headers=headers, timeout=_TIMEOUT, allow_redirects=False,

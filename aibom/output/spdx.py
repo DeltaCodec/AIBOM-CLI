@@ -7,6 +7,7 @@ spdx3.py converts it to one.
 import uuid
 from datetime import datetime, timezone
 
+from aibom import __version__
 from aibom.compliance.priorities import cve_priority
 
 
@@ -40,7 +41,7 @@ def generate_spdx(
         "spdxVersion": "SPDX-3.0",
         "creationInfo": {
             "created": now,
-            "creators": ["Tool: veribom-0.1.0"],
+            "creators": [f"Tool: veribom-{__version__}"],
             "licenseListVersion": "3.23",
         },
         "name": f"AI-BOM for {project_name}",

@@ -90,6 +90,8 @@ veribom dashboard bom.json
 | `--no-cache` | off | Skip HuggingFace local cache scan |
 | `--no-cve` | off | Skip OSV CVE enrichment |
 | `--ai-review` | off | Send the code that uses AI to a language model, which says what personal data it sends |
+| `--ai-max-requests` | 100 | `--ai-review` never makes more requests than this, retries included |
+| `--yes`, `-y` | off | Send without asking first. Needed in CI |
 | `--ai-url`, `--ai-model` | - | Where `--ai-review` sends the code (OpenAI-compatible) and the model to use |
 | `--details` | off | Print every table instead of the one-screen report |
 | `--lang` | system | Language of the report: `pt` or `en` |

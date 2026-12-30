@@ -2,6 +2,8 @@ from rich import box
 from rich.console import Console
 from rich.panel import Panel
 
+from aibom import __version__
+
 
 def _resolve_version() -> str:
     try:
@@ -18,7 +20,7 @@ def _resolve_version() -> str:
             return m.group(1)
     except Exception:
         pass
-    return "0.1.0"
+    return __version__
 
 
 def print_banner(console: Console) -> None:

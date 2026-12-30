@@ -9,6 +9,8 @@ from typing import Optional
 
 import requests
 
+from aibom import __version__
+
 HF_API_BASE = "https://huggingface.co/api/models"
 _REQUEST_TIMEOUT = 10
 _RATE_LIMIT_DELAY = 0.5  # seconds between requests
@@ -88,7 +90,7 @@ def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
         resp = requests.get(
             f"{HF_API_BASE}/{model_id}",
             timeout=_REQUEST_TIMEOUT,
-            headers={"User-Agent": "veribom/0.1.0"},
+            headers={"User-Agent": f"veribom/{__version__}"},
         )
         if resp.status_code == 404:
             return None

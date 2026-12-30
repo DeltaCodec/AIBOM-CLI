@@ -19,6 +19,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.rule import Rule
 from rich.table import Table
 
+from aibom import __version__
 from aibom.banner import print_banner
 from aibom.compliance import (
     FAIL_ON,
@@ -56,7 +57,7 @@ from aibom.scanner import (
     scan_hf_cache,
     scan_models,
 )
-from aibom.scanner.ai_review import review_ai_use
+from aibom.scanner.ai_review import MAX_REQUESTS, Plan, review_ai_use
 from aibom.scanner.ai_traces import find_ai_traces
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
@@ -266,9 +267,34 @@ def _grouped(issues: list[str]) -> list[str]:
 
 
 @click.group()
-@click.version_option("0.1.0", prog_name="veribom")
+@click.version_option(__version__, prog_name="veribom")
 def main():
     """AI Bill of Materials generator for ML projects."""
+
+
+def _accepts(plan: Plan, lang: str) -> bool:
+    """Ask before sending code to a service that may charge for it."""
+    count = f"{plan.tokens:,}"
+    if lang == "pt":
+        count = count.replace(",", ".")
+        text = (f"\nO --ai-review vai enviar código deste projeto para {plan.host} (modelo {plan.model}):\n"
+                f"  {plan.files} arquivo(s), em pelo menos {plan.requests} pedidos e no máximo {plan.limit}\n"
+                f"  cerca de {count} tokens só na primeira leitura; as respostas e as conferências somam mais\n"
+                "O veribom não sabe o preço. Se o serviço for pago, a cobrança vai para a sua conta.")
+        question = "Enviar? [s/N]"
+    else:
+        text = (f"\n--ai-review will send code of this project to {plan.host} (model {plan.model}):\n"
+                f"  {plan.files} file(s), in at least {plan.requests} requests and at most {plan.limit}\n"
+                f"  about {count} tokens in the first reading alone; answers and checks add more\n"
+                "veribom does not know the price. If the service is paid, it is charged to your account.")
+        question = "Send? [y/N]"
+    click.echo(text, err=True)
+    try:
+        answer = click.prompt(question, default="", show_default=False, err=True)
+        return answer.strip().lower() in {"s", "sim", "y", "yes"}
+    except click.Abort:            # nobody to answer, as in CI: --yes is needed
+        click.echo("", err=True)
+        return False
 
 
 @main.command()
@@ -298,6 +324,9 @@ def main():
 @click.option("--ai-url", envvar="VERIBOM_AI_URL", default=None,
               help="OpenAI-compatible address, e.g. http://localhost:11434/v1 for a local model")
 @click.option("--ai-model", envvar="VERIBOM_AI_MODEL", default=None, help="Model used by --ai-review")
+@click.option("--ai-max-requests", type=click.IntRange(min=1), default=MAX_REQUESTS, show_default=True,
+              help="--ai-review never makes more requests than this, retries included")
+@click.option("--yes", "-y", is_flag=True, help="Send the code to the --ai-url service without asking first")
 @click.option("--details", is_flag=True, help="Print every table instead of the one-screen report")
 @click.option("--lang", type=click.Choice(LANGUAGES), default=None,
               help="Language of the report (default: `language` in the config, or the system's)")
@@ -319,6 +348,8 @@ def scan(
     ai_review: bool,
     ai_url: Optional[str],
     ai_model: Optional[str],
+    ai_max_requests: int,
+    yes: bool,
     details: bool,
     lang: Optional[str],
     inspect_values: bool,
@@ -492,10 +523,25 @@ def scan(
         audit.record("llm_apis_scanned", calls=len(llm_calls), notAnalyzed=len(not_analyzed))
         review = None
         if ai_review and traces:
-            progress.update(t, description=f"Sending code that uses AI to {ai_url}...")
+            def approve(plan: Plan) -> bool:
+                if not (yes or plan.local):
+                    progress.stop()
+                    accepted = _accepts(plan, lang)
+                    progress.start()
+                    if not accepted:
+                        return False
+                progress.update(t, description=f"Sending code that uses AI to {plan.host}...")
+                return True
+
             review = review_ai_use(
                 effective_scan_path, traces, {u.provider for u in sdk_uses} | {c.provider for c in llm_calls},
-                ai_url, ai_model, os.environ.get("VERIBOM_AI_KEY"))
+                ai_url, ai_model, os.environ.get("VERIBOM_AI_KEY"), ai_max_requests, approve)
+            if review is None:
+                scan_issues.append("--ai-review was not run: the code was not sent")
+        if review:
+            if review.limit_reached:
+                scan_issues.append(f"The language model review stopped at the limit of {ai_max_requests} request(s) "
+                                   "(--ai-max-requests): it is incomplete")
             if review.errors:
                 scan_issues.append(f"The language model did not answer {len(review.errors)} request(s) "
                                    f"({', '.join(sorted(set(review.errors)))})")

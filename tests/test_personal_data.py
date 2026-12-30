@@ -38,7 +38,8 @@ def found(report):
     ("cliente.email", "contact"), ("raça_cor", "race"), ("orientacao_sexual", "sex_life"),
     ("sexo", "demographic"), ("CID10", "health"), ("paciente_diagnostico", "health"),
     ("NM_CANDIDATO", "name"), ("paciente", "name"), ("cpf_cnpj", "document"),
-    ("CS_GESTANT", "health"), ("id_benef", "online_id"), ("cargo", "employment"),
+    ("CS_GESTANT", "health"), ("id_benef", "online_id"), ("cargo", "employment"), ("prontuarios", "health"),
+    ("curriculo", "person_document"),
     ("partido", "politics"), ("credit_score", "financial"),
 ])
 def test_personal_columns(column, category):
@@ -47,7 +48,7 @@ def test_personal_columns(column, category):
 
 @pytest.mark.parametrize("column", [
     "cnpj", "cnpj_empresa", "id_produto", "nome_fornecedor", "email_empresa", "descricao", "preco", "nome_produto", "average",
-    "page", "description", "shipment", "trace", "target", "label", "", "id",
+    "page", "description", "shipment", "trace", "target", "max_gen_len", "net_income_growth", "label", "", "id",
 ])
 def test_other_columns(column):
     assert classify_column(column) is None

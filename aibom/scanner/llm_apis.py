@@ -1,0 +1,816 @@
+"""
+Finds calls to LLM APIs in Python code, and what the code puts in them.
+
+Static analysis only: nothing is imported or run. Every finding points to a file and
+line. When the content of a call cannot be followed, it is reported as undetermined.
+See docs/lgpd-design.md (TRA-1, DIR-7).
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import warnings
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Iterator, Optional
+from urllib.parse import urlparse
+
+from .personal_data import _SKIP_DIRS, DataFileReport, classify_column
+from .vendor_resolver import resolve_model_id
+
+_MAX_FILE_BYTES = 50 * 1024 * 1024     # notebooks with embedded images get large
+_MAX_ROUNDS = 4      # how many wrapper functions deep a prompt is followed
+
+
+# ── providers ─────────────────────────────────────────────────────────────────
+
+# Country where the company is based. It says who receives the data, not where the
+# servers are: that depends on the contract.
+_COUNTRY = {
+    "OpenAI": "US", "Anthropic": "US", "Google": "US", "AWS (Bedrock)": "US",
+    "Microsoft (Azure OpenAI)": "US", "Groq": "US", "Together AI": "US", "DeepInfra": "US",
+    "OpenRouter": "US", "Fireworks AI": "US", "xAI": "US", "Perplexity": "US",
+    "Hugging Face": "US", "Cohere": "CA", "Mistral AI": "FR", "DeepSeek": "CN",
+    "Alibaba (Qwen)": "CN", "Moonshot AI": "CN", "Maritaca AI": "BR",
+}
+LOCAL = "local model"
+UNKNOWN = "unknown provider"
+
+_HOSTS = {
+    "api.openai.com": "OpenAI", "api.anthropic.com": "Anthropic",
+    "generativelanguage.googleapis.com": "Google", "aiplatform.googleapis.com": "Google",
+    "api.groq.com": "Groq", "api.together.xyz": "Together AI", "api.together.ai": "Together AI",
+    "api.deepinfra.com": "DeepInfra", "openrouter.ai": "OpenRouter",
+    "api.fireworks.ai": "Fireworks AI", "api.x.ai": "xAI", "api.perplexity.ai": "Perplexity",
+    "api-inference.huggingface.co": "Hugging Face", "router.huggingface.co": "Hugging Face",
+    "api.cohere.ai": "Cohere", "api.cohere.com": "Cohere", "api.mistral.ai": "Mistral AI",
+    "api.deepseek.com": "DeepSeek", "dashscope.aliyuncs.com": "Alibaba (Qwen)",
+    "dashscope-intl.aliyuncs.com": "Alibaba (Qwen)", "api.moonshot.ai": "Moonshot AI",
+    "api.moonshot.cn": "Moonshot AI", "chat.maritaca.ai": "Maritaca AI",
+    "openai.azure.com": "Microsoft (Azure OpenAI)",
+    "services.ai.azure.com": "Microsoft (Azure OpenAI)",
+    "cognitiveservices.azure.com": "Microsoft (Azure OpenAI)",
+}
+
+# Constructors, by class name, with the packages they may come from
+_CLIENTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "OpenAI": ("OpenAI", ("openai", "langfuse")),
+    "AsyncOpenAI": ("OpenAI", ("openai", "langfuse")),
+    "AzureOpenAI": ("Microsoft (Azure OpenAI)", ("openai", "langchain_openai", "langfuse")),
+    "AsyncAzureOpenAI": ("Microsoft (Azure OpenAI)", ("openai", "langfuse")),
+    "Anthropic": ("Anthropic", ("anthropic",)),
+    "AsyncAnthropic": ("Anthropic", ("anthropic",)),
+    "AnthropicBedrock": ("AWS (Bedrock)", ("anthropic",)),
+    "AnthropicVertex": ("Google", ("anthropic",)),
+    "GenerativeModel": ("Google", ("google", "vertexai")),
+    "Client": ("", ("google", "cohere", "ollama", "genai")),
+    "ClientV2": ("Cohere", ("cohere",)),
+    "AsyncClient": ("", ("cohere", "ollama")),
+    "Mistral": ("Mistral AI", ("mistralai",)),
+    "MistralClient": ("Mistral AI", ("mistralai",)),
+    "Groq": ("Groq", ("groq",)),
+    "AsyncGroq": ("Groq", ("groq",)),
+    "Together": ("Together AI", ("together",)),
+    "InferenceClient": ("Hugging Face", ("huggingface_hub",)),
+    "AsyncInferenceClient": ("Hugging Face", ("huggingface_hub",)),
+    "Router": (UNKNOWN, ("litellm",)),
+    "MariTalk": ("Maritaca AI", ("maritalk",)),
+}
+_CLIENT_BY_PACKAGE = {"google": "Google", "genai": "Google", "cohere": "Cohere", "ollama": LOCAL}
+_LANGCHAIN = {
+    "ChatOpenAI": "OpenAI", "OpenAI": "OpenAI", "OpenAIEmbeddings": "OpenAI",
+    "AzureChatOpenAI": "Microsoft (Azure OpenAI)", "AzureOpenAIEmbeddings": "Microsoft (Azure OpenAI)",
+    "ChatAnthropic": "Anthropic", "ChatGoogleGenerativeAI": "Google", "ChatVertexAI": "Google",
+    "GoogleGenerativeAIEmbeddings": "Google", "ChatBedrock": "AWS (Bedrock)",
+    "ChatBedrockConverse": "AWS (Bedrock)", "ChatMistralAI": "Mistral AI", "ChatGroq": "Groq",
+    "ChatCohere": "Cohere", "ChatDeepSeek": "DeepSeek", "ChatMaritalk": "Maritaca AI",
+    "ChatTogether": "Together AI", "ChatOllama": LOCAL, "OllamaEmbeddings": LOCAL,
+    "Ollama": LOCAL, "OllamaLLM": LOCAL, "init_chat_model": UNKNOWN,
+}
+
+# "create" also makes agents, vector stores or API keys; only these carry a prompt
+_CREATE_PARENTS = {
+    "messages", "completions", "responses", "embeddings", "transcriptions", "translations",
+    "moderations", "threads", "runs", "Completion", "ChatCompletion", "Embedding",
+}
+# In code, unlike in a table header, these usually mean something else: a loop's "cid",
+# a RACE condition, a zip file, an HTTP address, a mobile layout
+_AMBIGUOUS_IN_CODE = {
+    "cid", "race", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
+    "mobile", "signature", "assinatura", "iris", "cns", "imc", "spc", "nis", "nit", "pix",
+    "contato", "inscricao", "matricula", "documento", "digital", "facial", "cookie",
+    "occupation", "retina", "igreja", "partido", "exame", "laudo",
+}
+
+_SEND_METHODS = {
+    "completion", "acompletion", "aresponses", "embedding", "aembedding",
+    "create", "acreate", "stream", "parse", "generate_content", "generate_content_async",
+    "generate_content_stream", "embed_content", "send_message", "send_message_async",
+    "complete", "complete_async", "chat", "chat_stream", "embed", "generate", "agenerate",
+    "converse", "converse_stream", "invoke_model", "invoke_model_with_response_stream",
+    "invoke", "ainvoke", "astream", "batch", "abatch", "predict", "apredict", "run",
+    "embed_query", "embed_documents", "aembed_query", "aembed_documents", "chat_completion",
+    "text_generation", "feature_extraction",
+}
+# Recognisable even when the client comes from somewhere we cannot follow
+_KNOWN_CHAINS = {
+    "messages.create": "Anthropic", "messages.stream": "Anthropic", "messages.parse": "Anthropic",
+    "chat.completions.create": "OpenAI", "chat.completions.parse": "OpenAI",
+    "chat.completions.stream": "OpenAI", "responses.create": "OpenAI", "responses.parse": "OpenAI",
+    "responses.stream": "OpenAI", "embeddings.create": "OpenAI", "completions.create": "OpenAI",
+}
+# Method names that only one vendor's SDK uses, with the package that confirms it
+_VENDOR_METHODS = {
+    **dict.fromkeys(("converse", "converse_stream", "invoke_model",
+                     "invoke_model_with_response_stream"), ("AWS (Bedrock)", {"boto3", "botocore"})),
+    **dict.fromkeys(("generate_content", "generate_content_async", "generate_content_stream"),
+                    ("Google", {"google", "vertexai"})),
+}
+_CHAIN_PACKAGE = {"Anthropic": "anthropic", "OpenAI": "openai"}
+# Functions called on the module itself
+_MODULE_CALLS = {
+    "openai.ChatCompletion.create": "OpenAI", "openai.ChatCompletion.acreate": "OpenAI",
+    "openai.Completion.create": "OpenAI", "openai.Embedding.create": "OpenAI",
+    "openai.chat.completions.create": "OpenAI", "openai.responses.create": "OpenAI",
+    "openai.embeddings.create": "OpenAI", "ollama.chat": LOCAL, "ollama.generate": LOCAL,
+    "ollama.embeddings": LOCAL, "ollama.embed": LOCAL,
+    "litellm.completion": "", "litellm.acompletion": "", "litellm.embedding": "",
+    "litellm.aembedding": "", "litellm.responses": "",
+}
+_LITELLM_PREFIXES = {
+    "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google", "vertex_ai": "Google",
+    "bedrock": "AWS (Bedrock)", "azure": "Microsoft (Azure OpenAI)", "groq": "Groq",
+    "together_ai": "Together AI", "deepinfra": "DeepInfra", "openrouter": "OpenRouter",
+    "mistral": "Mistral AI", "cohere": "Cohere", "deepseek": "DeepSeek", "xai": "xAI",
+    "perplexity": "Perplexity", "huggingface": "Hugging Face", "ollama": LOCAL,
+    "ollama_chat": LOCAL, "hosted_vllm": LOCAL,
+}
+_HTTP_METHODS = {"post", "request", "stream", "urlopen", "Request"}
+_PACKAGES = re.compile(
+    r"\b(openai|anthropic|google\.generativeai|google\.genai|google import genai|vertexai|"
+    r"mistralai|cohere|groq|together|litellm|ollama|maritalk|langchain\w*|bedrock-runtime|"
+    r"InferenceClient)\b|" + "|".join(re.escape(h) for h in _HOSTS)
+)
+_JS_SDK = re.compile(
+    r"""(?:from|require\()\s*['"](openai|@anthropic-ai/[\w-]+|@google/gen[\w-]*|@ai-sdk/[\w-]+|"""
+    r"""ai|@langchain/[\w-]+|groq-sdk|cohere-ai|@mistralai/[\w-]+|@aws-sdk/client-bedrock-runtime)['"]"""
+)
+_JS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
+
+# Arguments that configure the call instead of carrying data
+_NOT_CONTENT = {
+    "model", "modelId", "model_id", "model_name", "tools", "tool_choice", "functions",
+    "function_call", "temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens",
+    "max_output_tokens", "stream", "timeout", "stop", "stop_sequences", "n", "seed", "headers",
+    "extra_headers", "response_format", "text_format", "output_format", "api_key", "api_base",
+    "base_url", "generation_config", "safety_settings", "inferenceConfig", "contentType",
+    "accept", "url", "method", "verify", "auth", "callbacks", "thinking", "reasoning",
+    "reasoning_effort", "betas", "logprobs", "num_retries", "encoding_format", "dimensions",
+}
+_MASKING = re.compile(r"(?i)anonimi|anonymi|pseudon|mask|mascar|redact|scrub|ofusc|obfusc|sanitiz")
+_READERS = {
+    "read_csv", "read_json", "read_parquet", "read_table", "read_excel", "open", "load_dataset",
+    "read_text", "Path", "scan_csv", "read_ndjson",
+}
+
+
+@dataclass(frozen=True)
+class SentField:
+    name: str
+    category: str
+    label: str
+    sensitive: bool
+    source: str = ""       # data file it comes from, when known
+
+
+@dataclass
+class LLMCall:
+    file: str
+    line: int
+    provider: str
+    country: Optional[str] = None
+    region: Optional[str] = None           # cloud region written in the code
+    model: Optional[str] = None
+    floating_alias: Optional[bool] = None
+    content: str = "undetermined"          # "personal" | "undetermined" | "fixed"
+    fields: list[SentField] = field(default_factory=list)
+    masked: bool = False                   # goes through a function that says it masks data
+
+    def to_dict(self) -> dict:
+        return {
+            "file": self.file, "line": self.line, "provider": self.provider,
+            "providerCountry": self.country, "region": self.region, "model": self.model,
+            "floatingAlias": self.floating_alias, "content": self.content,
+            "personalFields": [
+                {"field": f.name, "category": f.category, "label": f.label,
+                 "sensitive": f.sensitive, "source": f.source}
+                for f in self.fields
+            ],
+            "maskingFunction": self.masked,
+        }
+
+
+# ── project scan ──────────────────────────────────────────────────────────────
+
+def scan_llm_apis(
+    project_path: str, data_files: list[DataFileReport] | None = None,
+    issues: list[str] | None = None,
+) -> list[LLMCall]:
+    """Return the LLM API calls in a project. *data_files* links calls to files whose
+    columns are already known; files that could not be analyzed go to *issues*."""
+    root = Path(project_path).resolve()
+    issues = issues if issues is not None else []
+    modules: list[_Module] = []
+    js_files: list[str] = []
+    for path in _source_files(root):
+        rel = path.relative_to(root).as_posix()
+        try:
+            if path.stat().st_size > _MAX_FILE_BYTES:
+                issues.append(f"{rel}: too large to look for LLM API calls")
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            issues.append(f"{rel}: could not be read ({type(exc).__name__})")
+            continue
+        if path.suffix in _JS_SUFFIXES:
+            if _JS_SDK.search(text):
+                js_files.append(rel)
+            continue
+        try:
+            module = _Module(rel, _parse(text, path.suffix), data_files or [])
+            modules.append(module)
+        except (SyntaxError, ValueError, RecursionError):
+            if _PACKAGES.search(text):
+                issues.append(f"{rel}: uses an LLM API but could not be parsed")
+    if js_files:
+        shown = ", ".join(js_files[:3]) + (", ..." if len(js_files) > 3 else "")
+        issues.append(
+            f"{len(js_files)} JavaScript/TypeScript file(s) use an LLM SDK and were not "
+            f"analyzed ({shown})")
+
+    # A function that forwards its argument to an LLM is itself a place where data leaves.
+    # Repeat until no new wrapper is found: ask() → send() → client.messages.create()
+    wrappers: dict[tuple[str, str], _Wrapper] = {}
+    for _ in range(_MAX_ROUNDS):
+        before = len(wrappers)
+        for module in modules:
+            wrappers.update(module.find_wrappers(wrappers))
+        if len(wrappers) == before:
+            break
+
+    calls = []
+    unseen = []
+    for module in modules:
+        found = module.find_calls(wrappers)
+        calls += found
+        if not found and module.sdk() and not any(path == module.path for path, _ in wrappers):
+            unseen.append(module.path)
+    if unseen:
+        shown = ", ".join(unseen[:3]) + (", ..." if len(unseen) > 3 else "")
+        issues.append(f"{len(unseen)} Python file(s) import an LLM client, but no call to it was "
+                      f"recognised ({shown})")
+    return sorted(calls, key=lambda c: (c.file, c.line))
+
+
+def _source_files(root: Path) -> Iterator[Path]:
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d not in {"dist", "build"})
+        for name in sorted(files):
+            path = Path(folder) / name
+            if path.suffix in {".py", ".ipynb"} | _JS_SUFFIXES and not path.is_symlink():
+                yield path
+
+
+def _parse(text: str, suffix: str) -> ast.Module:
+    if suffix == ".ipynb":
+        cells = json.loads(text).get("cells", [])
+        lines = []
+        for cell in cells:
+            if cell.get("cell_type") == "code":
+                source = cell.get("source", [])
+                source = source if isinstance(source, str) else "".join(source)
+                magic = re.match(r"\s*%%(\w+)", source)
+                if magic and magic.group(1) not in {"time", "timeit", "capture"}:
+                    continue      # a %%bash, %%html or %%writefile cell
+                # "%pip install" and "!ls" are not Python
+                lines += [re.sub(r"^(\s*)[%!].*", r"\1pass", ln) for ln in source.splitlines()]
+        text = "\n".join(lines)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")      # the scanned code's own SyntaxWarnings
+        return ast.parse(text)
+
+
+# ── one module ────────────────────────────────────────────────────────────────
+
+@dataclass
+class _Client:
+    provider: str
+    region: Optional[str] = None
+    model: Optional[str] = None
+
+
+@dataclass
+class _Wrapper:
+    client: _Client
+    params: tuple[str, ...]       # every parameter, in order
+    sent: frozenset[str]          # those whose value reaches the LLM
+
+
+@dataclass
+class _Flow:
+    """What a value may contain."""
+    fields: dict[tuple[str, str], SentField] = field(default_factory=dict)
+    params: set[str] = field(default_factory=set)
+    undetermined: bool = False
+    masked: bool = False
+
+
+class _Scope:
+    """Names assigned in a function (or at module level), whatever the order."""
+
+    def __init__(self, node: ast.AST, parent: Optional[_Scope], class_attrs: dict):
+        self.node, self.parent, self.class_attrs = node, parent, class_attrs
+        self.values: dict[str, list[ast.AST]] = {}
+        self.params: tuple[str, ...] = ()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            self.params = tuple(p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs))
+
+    def lookup(self, name: str) -> tuple[list[ast.AST], Optional[_Scope]]:
+        scope: Optional[_Scope] = self
+        while scope:
+            if name in scope.values or name in scope.params:
+                return scope.values.get(name, []), scope
+            scope = scope.parent
+        return [], None
+
+
+class _Module:
+    def __init__(self, path: str, tree: ast.Module, data_files: list[DataFileReport]):
+        self.path, self.tree = path, tree
+        self.data_files = data_files
+        self.imports: dict[str, str] = {}
+        self.class_attrs: dict[str, list[tuple[ast.AST, _Scope]]] = {}
+        self.scopes: list[tuple[_Scope, list[ast.Call]]] = []
+        self._collect(tree, _Scope(tree, None, self.class_attrs))
+
+    # ── collection ────────────────────────────────────────────────────────────
+
+    def _collect(self, node: ast.AST, scope: _Scope) -> None:
+        calls: list[ast.Call] = []
+        self.scopes.append((scope, calls))
+        stack = list(ast.iter_child_nodes(node))
+        while stack:
+            child = stack.pop()
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._collect(child, _Scope(child, scope, self.class_attrs))
+                continue
+            if isinstance(child, ast.Import):
+                for a in child.names:
+                    self.imports[a.asname or a.name.split(".")[0]] = (
+                        a.name if a.asname else a.name.split(".")[0])
+            elif isinstance(child, ast.ImportFrom):
+                for a in child.names:
+                    self.imports[a.asname or a.name] = f"{child.module or ''}.{a.name}"
+            elif isinstance(child, ast.Assign):
+                for target in child.targets:
+                    self._bind(target, child.value, scope)
+            elif isinstance(child, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and child.value:
+                self._bind(child.target, child.value, scope)
+            elif isinstance(child, (ast.For, ast.AsyncFor, ast.comprehension)):
+                self._bind(child.target, child.iter, scope)
+            elif isinstance(child, (ast.With, ast.AsyncWith)):
+                for item in child.items:
+                    if item.optional_vars:
+                        self._bind(item.optional_vars, item.context_expr, scope)
+            elif isinstance(child, ast.Call):
+                calls.append(child)
+                f = child.func
+                # messages.append({...}) adds to what "messages" holds
+                if (isinstance(f, ast.Attribute) and f.attr in {"append", "extend", "insert"}
+                        and child.args):
+                    self._bind(f.value, child.args[-1], scope)
+            stack.extend(ast.iter_child_nodes(child))
+
+    def _bind(self, target: ast.AST, value: ast.AST, scope: _Scope) -> None:
+        if isinstance(target, ast.Name):
+            scope.values.setdefault(target.id, []).append(value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for i, item in enumerate(target.elts):
+                pair = isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+                self._bind(item, value.elts[i] if pair else value, scope)
+        elif isinstance(target, ast.Subscript):
+            self._bind(target.value, value, scope)
+        elif isinstance(target, ast.Attribute) and _is_self(target):
+            self.class_attrs.setdefault(target.attr, []).append((value, scope))
+
+    # ── names ─────────────────────────────────────────────────────────────────
+
+    def sdk(self) -> bool:
+        """Whether the module imports something that can call an LLM."""
+        for full in self.imports.values():
+            root, _, name = full.partition(".")
+            cls = name.rpartition(".")[2]
+            if root in {"openai", "anthropic", "litellm", "ollama", "mistralai", "cohere", "groq",
+                        "maritalk", "vertexai"} and (not name or cls in _CLIENTS):
+                return True
+            if root.startswith("langchain") and cls in _LANGCHAIN or full == "google.genai":
+                return True
+        return False
+
+    def _dotted(self, node: ast.AST) -> str:
+        """"client.messages.create" with import aliases expanded, or "" if not a plain chain."""
+        parts: list[str] = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return ""
+        parts.append(self.imports.get(node.id, node.id))
+        return ".".join(reversed(parts))
+
+    def _text(self, node: Optional[ast.AST], scope: _Scope, depth: int = 0) -> Optional[str]:
+        """The literal string a node stands for, when there is a single one."""
+        if isinstance(node, ast.Constant):
+            return node.value if isinstance(node.value, str) else None
+        if isinstance(node, ast.JoinedStr):
+            head = node.values[0] if node.values else None
+            return self._text(head, scope, depth + 1)
+        if depth < 5 and isinstance(node, ast.Name):
+            values, owner = scope.lookup(node.id)
+            if owner and len(values) == 1:
+                return self._text(values[0], owner, depth + 1)
+        if depth < 5 and isinstance(node, ast.Attribute) and _is_self(node):
+            values = self.class_attrs.get(node.attr, [])
+            if len(values) == 1:
+                return self._text(values[0][0], values[0][1], depth + 1)
+        if isinstance(node, ast.Call) and node.args:
+            # os.getenv("MODEL", "gpt-4o"): the default is what the code says
+            if self._dotted(node.func) in {"os.getenv", "os.environ.get"} and len(node.args) > 1:
+                return self._text(node.args[1], scope, depth + 1)
+        return None
+
+    def _argument(self, call: ast.Call, names: set[str], scope: _Scope) -> Optional[str]:
+        for kw in call.keywords:
+            if kw.arg in names:
+                return self._text(kw.value, scope)
+        return None
+
+    # ── clients ───────────────────────────────────────────────────────────────
+
+    def _constructor(self, call: ast.Call, scope: _Scope) -> Optional[_Client]:
+        name = self._dotted(call.func)
+        package, _, cls = name.rpartition(".")
+        root = package.split(".")[0]
+        model = self._argument(call, {"model", "model_name", "model_id"}, scope)
+
+        if cls in {"client", "resource"}:      # boto3.client("bedrock-runtime", region_name=...)
+            service = self._text(call.args[0], scope) if call.args else (
+                self._argument(call, {"service_name"}, scope))
+            if service == "bedrock-runtime":
+                return _Client("AWS (Bedrock)", self._argument(call, {"region_name"}, scope))
+            return None
+        if root.startswith("langchain") and cls in _LANGCHAIN:
+            client = _Client(_LANGCHAIN[cls], self._argument(call, {"region_name"}, scope), model)
+        elif cls in _CLIENTS and root in _CLIENTS[cls][1]:
+            provider = _CLIENTS[cls][0] or _CLIENT_BY_PACKAGE.get(root, UNKNOWN)
+            if cls == "GenerativeModel" and call.args:
+                model = self._text(call.args[0], scope)
+            client = _Client(provider, self._argument(call, {"aws_region", "region"}, scope), model)
+        else:
+            return None
+
+        for kw in call.keywords:
+            if kw.arg in {"base_url", "openai_api_base", "api_base", "host", "endpoint_url"}:
+                client.provider = _provider_of_url(self._text(kw.value, scope))
+        return client
+
+    def _client(self, node: ast.AST, scope: _Scope, seen: frozenset = frozenset()) -> Optional[_Client]:
+        """The LLM client an expression refers to, following assignments and "a | b" chains."""
+        if id(node) in seen or len(seen) > 60:
+            return None
+        seen = seen | {id(node)}
+        if isinstance(node, ast.Call):
+            return self._constructor(node, scope) or self._client(node.func, scope, seen)
+        if isinstance(node, ast.Attribute):
+            if _is_self(node):
+                found = (self._client(v, s, seen) for v, s in self.class_attrs.get(node.attr, []))
+                return next((c for c in found if c), None)
+            return self._client(node.value, scope, seen)
+        if isinstance(node, ast.Name):
+            values, owner = scope.lookup(node.id)
+            found = (self._client(v, owner, seen) for v in values)
+            return next((c for c in found if c), None)
+        if isinstance(node, ast.BinOp):
+            return self._client(node.right, scope, seen) or self._client(node.left, scope, seen)
+        if isinstance(node, (ast.Await, ast.IfExp, ast.BoolOp)):
+            found = (self._client(c, scope, seen) for c in ast.iter_child_nodes(node))
+            return next((c for c in found if c), None)
+        return None
+
+    # ── places where data leaves ──────────────────────────────────────────────
+
+    def _sink(
+        self, call: ast.Call, scope: _Scope, wrappers: dict
+    ) -> Optional[tuple[_Client, list[ast.AST]]]:
+        """(client, content expressions) when *call* sends something to an LLM."""
+        name = self._dotted(call.func)
+        content = [a for a in call.args] + [
+            kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
+        model = self._argument(call, {"model", "modelId", "model_id"}, scope)
+
+        for full, provider in _MODULE_CALLS.items():
+            if name == full:
+                if full.startswith("litellm."):
+                    if not model and call.args:
+                        model, content = self._text(call.args[0], scope), content[1:]
+                    provider = _litellm_provider(model)
+                return _Client(provider, None, model), content
+
+        wrapper = self._wrapper(call, name, wrappers)
+        if wrapper:
+            bound = dict(zip(wrapper.params, call.args))
+            bound.update({kw.arg: kw.value for kw in call.keywords if kw.arg})
+            return wrapper.client, [v for p, v in bound.items() if p in wrapper.sent]
+
+        if not isinstance(call.func, ast.Attribute):
+            return None
+        method = call.func.attr
+        if method in _HTTP_METHODS:
+            urls = [self._text(a, scope) for a in call.args[:2]]
+            urls.append(self._argument(call, {"url"}, scope))
+            provider = next((p for u in urls if u and (p := _known_host(u))), None)
+            if provider:
+                body = [a for a in call.args if not self._text(a, scope)]
+                body += [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
+                return _Client(provider), body
+        if method not in _SEND_METHODS:
+            return None
+        parent = call.func.value.attr if isinstance(call.func.value, ast.Attribute) else ""
+        if method == "create" and parent not in _CREATE_PARENTS:
+            return None
+        client = self._client(call.func.value, scope)
+        if client:
+            return _Client(client.provider, client.region, model or client.model), content
+        roots = {v.split(".")[0] for v in self.imports.values()}
+        if method in _VENDOR_METHODS:
+            provider, packages = _VENDOR_METHODS[method]
+            return _Client(provider if roots & packages else UNKNOWN, None, model), content
+        for chain, provider in _KNOWN_CHAINS.items():
+            if name.endswith("." + chain) or _attribute_chain(call.func).endswith("." + chain):
+                imported = _CHAIN_PACKAGE[provider] in roots
+                return _Client(provider if imported else UNKNOWN, None, model), content
+        return None
+
+    def _wrapper(self, call: ast.Call, name: str, wrappers: dict) -> Optional[_Wrapper]:
+        if isinstance(call.func, ast.Name) and call.func.id not in self.imports:
+            return wrappers.get((self.path, call.func.id))
+        if isinstance(call.func, ast.Attribute) and _is_self(call.func):
+            return wrappers.get((self.path, "self." + call.func.attr))
+        module, _, function = name.rpartition(".")
+        if not module or isinstance(call.func, ast.Name) and call.func.id not in self.imports:
+            return None
+        # "from app.llm import ask" → any project file ending in app/llm.py
+        tail = module.lstrip(".").replace(".", "/")
+        found = [w for (path, fn), w in wrappers.items() if fn == function and tail and (
+            path == f"{tail}.py" or path.endswith(f"/{tail}.py"))]
+        return found[0] if len(found) == 1 else None
+
+    def find_wrappers(self, wrappers: dict) -> dict:
+        found = {}
+        for scope, calls in self.scopes:
+            if not scope.params:
+                continue
+            method = scope.params[0] in {"self", "cls"}
+            for call in calls:
+                sink = self._sink(call, scope, wrappers)
+                if not sink:
+                    continue
+                flow = self._flow(sink[1], scope)
+                sent = flow.params - {"self", "cls"}
+                if sent:
+                    key = (self.path, ("self." if method else "") + scope.node.name)
+                    previous = found.get(key) or wrappers.get(key)
+                    if previous:
+                        sent |= previous.sent
+                    found[key] = _Wrapper(sink[0], scope.params[1:] if method else scope.params,
+                                          frozenset(sent))
+        return found
+
+    def find_calls(self, wrappers: dict) -> list[LLMCall]:
+        out = []
+        for scope, calls in self.scopes:
+            for call in calls:
+                sink = self._sink(call, scope, wrappers)
+                if not sink:
+                    continue
+                client, content = sink
+                flow = self._flow(content, scope)
+                is_wrapper_call = self._wrapper(call, self._dotted(call.func), wrappers) is not None
+                if is_wrapper_call and not flow.fields:
+                    continue     # the call inside the wrapper is already listed
+                result = LLMCall(
+                    file=self.path, line=call.lineno, provider=client.provider,
+                    country=_COUNTRY.get(client.provider), region=client.region,
+                    model=client.model, fields=list(flow.fields.values()), masked=flow.masked,
+                )
+                if client.model:
+                    resolved = resolve_model_id(client.model)
+                    result.floating_alias = resolved.floating_alias if resolved.resolved else None
+                if flow.fields:
+                    result.content = "personal"
+                elif not (flow.undetermined or flow.params):
+                    result.content = "fixed"
+                out.append(result)
+        return out
+
+    # ── what a value contains ─────────────────────────────────────────────────
+
+    def _flow(self, nodes: list[ast.AST], scope: _Scope) -> _Flow:
+        flow = _Flow()
+        seen: set[int] = set()
+        for node in nodes:
+            self._trace(node, scope, flow, seen)
+        return flow
+
+    def _add(self, flow: _Flow, name: str, source: str = "", is_key: bool = False) -> bool:
+        """Record *name* if it names personal data. is_key: a string key, as in row["cpf"],
+        which is read like a column; variable and attribute names need more care."""
+        words = re.split(r"_|(?<=[a-z])(?=[A-Z])", name)
+        words = [w.lower() for w in words]
+        if not is_key and (name.isupper() or set(words) & _AMBIGUOUS_IN_CODE
+                           or words[-1] in {"prompt", "template", "schema", "instructions"}):
+            return False
+        category = classify_column(name)
+        # "user" or "cliente" alone names a record, not a piece of data
+        if category is None or category.id in {"name", "online_id"} and "_" not in name and (
+                name.lower() == name):
+            return False
+        key = (name, source)
+        flow.fields.setdefault(key, SentField(
+            name, category.id, category.label, category.sensitive, source))
+        return True
+
+    def _trace(self, node: ast.AST, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
+        if id(node) in seen or len(seen) > 5000:
+            return
+        seen.add(id(node))
+
+        if isinstance(node, ast.Constant):
+            return
+        if isinstance(node, ast.Name):
+            if self._add(flow, node.id):
+                return
+            values, owner = scope.lookup(node.id)
+            if owner is None:
+                flow.undetermined = True          # imported, built-in or defined elsewhere
+                return
+            if node.id in owner.params:
+                if owner is scope:
+                    flow.params.add(node.id)
+                else:
+                    flow.undetermined = True
+            for value in values:
+                self._trace(value, owner, flow, seen)
+            return
+        if isinstance(node, ast.Attribute):
+            if self._add(flow, node.attr):
+                return
+            if _is_self(node):
+                values = self.class_attrs.get(node.attr, [])
+                if not values:
+                    flow.undetermined = True
+                for value, owner in values:
+                    self._trace(value, owner, flow, seen)
+                return
+            self._trace(node.value, scope, flow, seen)
+            return
+        if isinstance(node, ast.Subscript):
+            keys = [k.value for k in ast.walk(node.slice)
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+            if keys:
+                if not any([self._add(flow, k, is_key=True) for k in keys]):
+                    # state["raw_resumes"][-1]["content"]: the outer keys may still tell
+                    flow.undetermined = True
+                    if isinstance(node.value, (ast.Subscript, ast.Attribute)):
+                        self._trace(node.value, scope, flow, seen)
+                return
+            self._trace(node.value, scope, flow, seen)
+            return
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and isinstance(key.value, str) and not isinstance(
+                        value, ast.Constant) and self._add(flow, key.value, is_key=True):
+                    continue
+                self._trace(value, scope, flow, seen)
+            return
+        if isinstance(node, ast.Call):
+            self._trace_call(node, scope, flow, seen)
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            self._trace(node.elt, scope, flow, seen)   # loop variables are bound to their source
+            return
+        if isinstance(node, ast.Lambda):
+            flow.undetermined = True
+            return
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                self._trace(child, scope, flow, seen)
+
+    def _trace_call(self, node: ast.Call, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
+        name = self._dotted(node.func) or getattr(node.func, "attr", "")
+        method = name.rpartition(".")[2]
+        if _MASKING.search(method):
+            flow.masked = flow.undetermined = True
+            return
+        if method in {"get", "getattr", "pop"} and node.args:
+            key = next((a.value for a in node.args
+                        if isinstance(a, ast.Constant) and isinstance(a.value, str)), None)
+            if key and self._add(flow, key, is_key=True):
+                return
+        if method in _READERS:
+            path = self._text(node.args[0], scope) if node.args else None
+            report = self._data_file(path)
+            if report and report.columns:
+                for c in report.columns:
+                    flow.fields.setdefault((c.column, report.path), SentField(
+                        c.column, c.category, c.label, c.sensitive, report.path))
+            elif not (path and self._add(flow, PurePosixPath(path.replace("\\", "/")).stem, path)):
+                flow.undetermined = True
+            return
+        parts = [*node.args, *(k.value for k in node.keywords)]
+        if isinstance(node.func, ast.Attribute):
+            parts.append(node.func.value)             # df.to_string(), "...".format(x)
+        elif name not in {"str", "list", "dict", "tuple", "repr", "sorted", "len", "join"}:
+            flow.undetermined = True                  # what the function returns is unknown
+        for part in parts:
+            if isinstance(part, ast.Name) and part.id in self.imports:
+                continue                              # json.dumps(x): "json" is not data
+            self._trace(part, scope, flow, seen)
+
+    def _data_file(self, path: Optional[str]) -> Optional[DataFileReport]:
+        if not path:
+            return None
+        wanted = PurePosixPath(path.replace("\\", "/"))
+        same_name = [r for r in self.data_files if PurePosixPath(r.path).name == wanted.name]
+        exact = [r for r in same_name if str(wanted).lstrip("./").endswith(r.path)
+                 or r.path.endswith(str(wanted).lstrip("./"))]
+        return exact[0] if len(exact) == 1 else None
+
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+def _is_self(node: ast.Attribute) -> bool:
+    return isinstance(node.value, ast.Name) and node.value.id in {"self", "cls"}
+
+
+def _attribute_chain(node: ast.AST) -> str:
+    """Attribute names only: get_client().messages.create → ".messages.create"."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return "." + ".".join(reversed(parts))
+
+
+def _known_host(url: str) -> Optional[str]:
+    try:
+        host = (urlparse(url if "//" in url else f"//{url}").hostname or "").lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    if host.startswith("bedrock-runtime.") and host.endswith(".amazonaws.com"):
+        return "AWS (Bedrock)"
+    for known, provider in _HOSTS.items():
+        if host == known or host.endswith(("." + known, "-" + known)):
+            return provider
+    return None
+
+
+def _provider_of_url(url: Optional[str]) -> str:
+    if not url:
+        return UNKNOWN
+    known = _known_host(url)
+    if known:
+        return known
+    try:
+        host = (urlparse(url if "//" in url else f"//{url}").hostname or "").lower()
+    except ValueError:
+        return UNKNOWN
+    if host in {"localhost", "0.0.0.0", "::1", "host.docker.internal", "ollama", "vllm"} or (
+            re.match(r"(127|10)\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.", host)):
+        return LOCAL
+    return UNKNOWN
+
+
+def _litellm_provider(model: Optional[str]) -> str:
+    if not model:
+        return UNKNOWN
+    prefix, slash, _ = model.partition("/")
+    if slash:
+        return _LITELLM_PREFIXES.get(prefix, UNKNOWN)
+    resolved = resolve_model_id(model)
+    return resolved.hosting_provider or UNKNOWN if resolved.resolved else UNKNOWN

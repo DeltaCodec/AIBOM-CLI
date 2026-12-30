@@ -45,6 +45,7 @@ from aibom.scanner import (
 from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
+from aibom.scanner.llm_apis import scan_llm_apis
 from aibom.scanner.personal_data import scan_personal_data
 
 console = Console()
@@ -424,6 +425,10 @@ def scan(
         personal_data = scan_personal_data(effective_scan_path, inspect_values)
         audit.record("personal_data_scanned", files=len(personal_data), values=inspect_values)
 
+        progress.update(t, description="Looking for LLM API calls...")
+        llm_calls = scan_llm_apis(effective_scan_path, personal_data, scan_issues)
+        audit.record("llm_apis_scanned", calls=len(llm_calls))
+
         if not no_cve and deps:
             progress.update(t, description=f"Querying OSV for CVEs ({len(deps)} package(s))...")
             scan_cves_direct(deps)
@@ -458,6 +463,7 @@ def scan(
             provenance_gaps=provenance_gaps,
             scan_issues=scan_issues,
             personal_data=personal_data,
+            llm_calls=llm_calls,
         )
 
         out = Path(output_path)
@@ -847,6 +853,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
         console.print(dst)
 
     _print_personal_data(bom)
+    _print_llm_calls(bom)
 
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
@@ -973,6 +980,40 @@ def _print_personal_data(bom: dict) -> None:
             hint = "" if f["valuesInspected"] else "; try --inspect-values"
             console.print(f"    [#78b4f0]?[/] free text, may hold personal data{hint}: "
                           f"{escape(', '.join(f['freeTextColumns'][:5]))}")
+
+
+def _print_llm_calls(bom: dict) -> None:
+    calls = bom.get("llmApiCalls", [])
+    if not calls:
+        return
+    _section("DATA SENT TO LLM APIS")
+    by_provider: dict[str, list[dict]] = {}
+    for c in calls:
+        by_provider.setdefault(c["provider"], []).append(c)
+    for provider, group in sorted(by_provider.items()):
+        country = group[0]["providerCountry"]
+        based = f"  [dim]company based in {country}[/]" if country else ""
+        console.print(f"  [bold white]{escape(provider)}[/]{based}")
+        # Findings first: a long list of undetermined calls must not hide them
+        order = {"personal": 0, "undetermined": 1, "fixed": 2}
+        group = sorted(group, key=lambda c: (order[c["content"]], c["file"], c["line"]))
+        for c in group[:15]:
+            where = f"{escape(c['file'])}:{c['line']}"
+            model = escape(c["model"] or "model not determined")
+            extra = f", region {escape(c['region'])}" if c["region"] else ""
+            if c["floatingAlias"]:
+                extra += ", [#f0c070]unpinned version[/]"
+            console.print(f"    {where}  [dim]{model}{extra}[/]")
+            for f in c["personalFields"]:
+                color, kind = ("#e06c6c", "SENSITIVE") if f["sensitive"] else ("#f0c070", "personal")
+                source = f" from {escape(f['source'])}" if f["source"] else ""
+                console.print(f"      [{color}]{kind}[/]  {escape(f['field'])}{source} — {f['label']}")
+            if c["content"] == "undetermined":
+                console.print("      [#78b4f0]?[/] content not determined"
+                              + (" (goes through a masking function, not checked)"
+                                 if c["maskingFunction"] else ""))
+        if len(group) > 15:
+            console.print(f"    [dim]... and {len(group) - 15} more in the BOM file[/]")
 
 
 _EU_RISK_COLOR = {"high": "#e06c6c", "limited": "#f0c070", "minimal": "dim white", "unknown": "dim"}

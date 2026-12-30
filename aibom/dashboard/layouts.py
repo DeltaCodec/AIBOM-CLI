@@ -278,6 +278,24 @@ def _section_privacy(bom: dict) -> html.Div:
             }),
             _pad(bi_table(th("File", "Columns", "Sensitive", "In git"), rows)),
         ]
+    llm_calls = bom.get("llmApiCalls", [])
+    if llm_calls:
+        rows = [tr([
+            td(c["provider"]),
+            td(c["providerCountry"] or "—", muted=True),
+            td(f"{c['file']}:{c['line']}", mono=True),
+            td(c["model"] or "—", mono=True),
+            td(", ".join(f["field"] for f in c["personalFields"]) or {
+                "undetermined": "not determined", "fixed": "none found"}.get(c["content"], "—")),
+        ], idx=i) for i, c in enumerate(llm_calls)]
+        children += [
+            html.Div("DATA SENT TO LLM APIS", style={
+                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
+                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
+            }),
+            _pad(bi_table(
+                th("Provider", "Based in", "Where", "Model", "Personal data"), rows)),
+        ]
     if eu_items:
         eu_panel = html.Div([
             html.Div("EU AI ACT RISK", style={

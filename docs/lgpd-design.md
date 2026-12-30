@@ -1,6 +1,7 @@
 # veribom — LGPD: requisitos e arquitetura
 
-Status: **fase 1 implementada**, em caráter experimental; o resto é proposta (30/12/2026).
+Status: **fases 1 e 4 implementadas**, em caráter experimental; o resto é proposta (30/12/2026).
+Da fase 4 falta comparar as chamadas com as transferências declaradas, o que depende da fase 2.
 
 O veribom levanta evidências e aponta lacunas. Ele **não emite parecer jurídico** e nunca
 deve dizer "em conformidade com a LGPD". O catálogo abaixo precisa de revisão de um
@@ -250,6 +251,25 @@ revisão humana.
 O vocabulário fixo falha mais nos dados sensíveis. Em 12 mensagens de chat inventadas, a busca
 por padrões achou 3 das 8 com dado pessoal; os cinco LLMs testados acharam as 8. Um classificador por LLM,
 opcional e enviando só nomes de colunas, é candidato para uma próxima fase.
+
+### Dados enviados a APIs de LLM
+
+`aibom/scanner/llm_apis.py` lê a árvore sintática do código, sem executá-lo, e segue os valores
+até a chamada: atribuições, listas, laços, arquivos de dados e funções do próprio projeto.
+
+| Conteúdo da chamada | Quando | Veredito |
+|---|---|---|
+| Pessoal | um campo com nome de dado pessoal chega à chamada | NEEDS ATTENTION |
+| Não determinado | não deu para seguir, ou passa por função de mascaramento | NOT VERIFIED |
+| Fixo | só textos escritos no código | — |
+
+O país é o da sede do provedor, e não prova onde os dados são processados. Modelo em endereço
+local não conta como envio.
+
+Teste em cinco repositórios que o detector nunca tinha visto: achou 398 de 453 chamadas (88%),
+e 21 de 27 alertas procediam (78%). Depois das correções que o teste motivou, 443 de 453 nos
+mesmos repositórios. A busca textual usada como referência só conhece as formas mais comuns de
+chamada.
 
 ### Origem dos dados de treino de um modelo
 

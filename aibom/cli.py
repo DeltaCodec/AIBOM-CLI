@@ -850,11 +850,11 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
-        _section("TRAINING DATA NOT DECLARED")
+        _section("TRAINING DATA NOT LISTED")
         for gap_model in provenance_gaps:
             console.print(
                 f"  [#e06c6c]•[/] [bold white]{gap_model}[/]  "
-                f"[dim]the author does not say what it was trained on[/]"
+                f"[dim]no datasets listed in its Hugging Face metadata; check the model page[/]"
             )
 
     # ── Missing dependencies ──────────────────────────────────────────────────

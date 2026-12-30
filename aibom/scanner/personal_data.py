@@ -54,7 +54,7 @@ CATEGORIES: tuple[Category, ...] = (
         "hipertensao", "hypertension", "epilepsia", "autismo", "cancer", "comorbidade",
         "comorbidities", "medicacao", "remedio", "sintomas", "doencas", "exames", "alergias",
         "baixa visao", "cegueira", "surdez", "pcd", "plano saude", "health plan", "anamnese",
-        "condicao saude", "historico medico", "internado", "receita medica", "crm paciente",
+        "condicao saude", "historico medico", "medical record", "mrn", "internado", "receita medica", "crm paciente",
         "psicologico", "psiquiatrico", "cirurgia", "surgery", "obito causa", "causa obito",
     )),
     Category("biometric", "biometric or genetic data", True, (

@@ -136,6 +136,26 @@ model, and the personal data fields, judging by their names.
 - The provider's country is not proof of where data is processed. Check your contract.
 - JavaScript and TypeScript are not analyzed; files that use an LLM SDK are listed as such.
 
+### `veribom lgpd init [PROJECT_PATH]`
+
+Adds a draft `lgpd:` section to the project's `aibom.yaml`, with the files, sensitive data and
+LLM providers a scan finds. A person completes it: role, purpose, legal basis, retention, who
+receives the data and by which transfer mechanism. Use `--stdout` to only print it.
+
+From then on, `veribom scan` compares the answers with the code and reports, in Portuguese:
+
+| Status | Example | Verdict |
+|---|---|---|
+| Contradição | Health data declared under legitimate interest, which art. 11 does not allow | `ACTION REQUIRED` |
+| A confirmar | The code sends data to a provider that is not declared | `NEEDS ATTENTION` |
+| Pendente | No legal basis given | `NEEDS ATTENTION` |
+
+Declared files and calls no longer count as findings on their own. Fields flagged by mistake can
+be listed under `nao_pessoais`, with a reason that is kept in the BOM.
+
+This is experimental and is not legal advice. The rules have not been reviewed by a lawyer, a
+declaration is what someone states and not proof, and most LGPD duties cannot be checked in code.
+
 ### `veribom resolve MODEL_ID [MODEL_ID ...]`
 
 Resolves one or more vendor model-id strings (as found in code, config, or

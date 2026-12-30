@@ -27,6 +27,7 @@ from aibom.compliance import (
     summarize_vulnerabilities,
 )
 from aibom.compliance.cve import has_no_fix
+from aibom.compliance.lgpd import apply_declaration, draft_section
 from aibom.output import AuditTrail, generate_spdx, to_spdx3
 from aibom.scanner import (
     classify_eu_ai_act,
@@ -287,14 +288,15 @@ def scan(
     _scan_start = time.perf_counter()
     if not quiet:
         print_banner(console)
-    cfg = _load_config(config)
+    config_issues: list[str] = []
+    cfg = _load_config(_find_config(config, project_path), config_issues)
     project_name = cfg.get("project", {}).get("name") or Path(project_path).resolve().name
     project_version = cfg.get("project", {}).get("version") or "0.0.0"
     # Command-line flags win over the config file
     config_output = None if output_dir else (cfg.get("output") or {}).get("path")
     output_path = output or config_output or _auto_output_name(project_name, output_dir)
 
-    scan_issues: list[str] = []
+    scan_issues: list[str] = config_issues
     audit = AuditTrail()
     audit.record("scan_started", project=project_name, path=project_path)
 
@@ -466,6 +468,9 @@ def scan(
             llm_calls=llm_calls,
         )
 
+        if cfg.get("lgpd") is not None:
+            apply_declaration(bom, cfg["lgpd"])
+
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(bom, indent=2))
@@ -601,6 +606,41 @@ def resolve(model_ids: tuple[str, ...]):
     sys.exit(exit_code)
 
 
+@main.group()
+def lgpd():
+    """Declare how personal data is used, for the LGPD checks."""
+
+
+@lgpd.command("init")
+@click.argument("project_path", default=".", type=click.Path(exists=True, file_okay=False))
+@click.option("--stdout", is_flag=True, help="Print the draft instead of writing it")
+def lgpd_init(project_path: str, stdout: bool):
+    """Add a draft `lgpd:` section to the project's aibom.yaml, from what a scan finds."""
+    root = Path(project_path)
+    target = root / "aibom.yaml"
+    issues: list[str] = []
+    cfg = _load_config(target, issues)
+    if issues or cfg.get("lgpd") is not None:
+        reason = "could not be read" if issues else "already has an lgpd section"
+        raise click.ClickException(f"{target} {reason}; nothing was changed")
+
+    files = scan_personal_data(project_path)
+    bom = {
+        "personalData": [f.to_dict() for f in files],
+        "llmApiCalls": [c.to_dict() for c in scan_llm_apis(project_path, files)],
+    }
+    draft = draft_section(bom)
+    if stdout:
+        click.echo(draft, nl=False)
+        return
+    before = target.read_text(encoding="utf-8") if target.exists() else ""
+    if before and not before.endswith("\n"):
+        before += "\n"
+    target.write_text(before + ("\n" if before else "") + draft, encoding="utf-8")
+    console.print(f"[#7dd3b0]Rascunho adicionado a[/] {escape(str(target))}\n"
+                  "Complete os campos vazios e rode [bold]veribom scan[/] de novo.")
+
+
 _MODEL_WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".onnx", ".h5"}
 
 
@@ -622,13 +662,23 @@ def _auto_output_name(project_name: str, output_dir: Optional[str]) -> str:
     return filename
 
 
-def _load_config(path: str) -> dict:
+def _find_config(path: str, project_path: str) -> Path:
+    """The given path, or a file of that name in the scanned project."""
     p = Path(path)
+    in_project = Path(project_path) / path
+    return in_project if not p.exists() and not p.is_absolute() and in_project.exists() else p
+
+
+def _load_config(p: Path, issues: list[str]) -> dict:
     if not p.exists():
         return {}
     try:
-        return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        if not isinstance(cfg, dict):
+            raise ValueError("expected key: value pairs")
+        return cfg
     except Exception as exc:
+        issues.append(f"{p.name}: could not be read, so nothing declared in it was used")
         console.print(f"[#f0c070]Warning:[/] could not parse config {p}: {exc}")
         return {}
 
@@ -854,6 +904,7 @@ def _print_summary(bom: dict, license_results, gdpr_flags, vuln_summary, provena
 
     _print_personal_data(bom)
     _print_llm_calls(bom)
+    _print_lgpd(bom)
 
     # ── Provenance gaps ───────────────────────────────────────────────────────
     if provenance_gaps:
@@ -980,6 +1031,38 @@ def _print_personal_data(bom: dict) -> None:
             hint = "" if f["valuesInspected"] else "; try --inspect-values"
             console.print(f"    [#78b4f0]?[/] free text, may hold personal data{hint}: "
                           f"{escape(', '.join(f['freeTextColumns'][:5]))}")
+
+
+_LGPD_STATUS = {
+    "contradiction": ("Contradição", "#e06c6c"),
+    "confirm": ("A confirmar", "#f0c070"),
+    "pending": ("Pendente", "#78b4f0"),
+}
+
+
+def _print_lgpd(bom: dict) -> None:
+    lgpd = bom.get("lgpd")
+    if lgpd is None:
+        found = any(f["personalColumns"] for f in bom.get("personalData", [])) or any(
+            c["content"] == "personal" and c["provider"] != "local model"
+            for c in bom.get("llmApiCalls", []))
+        if found:
+            console.print("\n[dim]Personal data found. Run [bold]veribom lgpd init[/] to declare "
+                          "its purpose and legal basis (LGPD).[/]")
+        return
+    _section("LGPD")
+    findings = lgpd["findings"]
+    if not findings:
+        console.print("  Nenhuma pendência nos pontos verificados. Isto não é parecer jurídico.")
+    for status, (label, color) in _LGPD_STATUS.items():
+        for f in (f for f in findings if f["status"] == status):
+            where = f" {escape(f['treatment'])}:" if f["treatment"] else ""
+            console.print(f"  [{color}]{label}[/]{where} {escape(f['message'])} [dim]({escape(f['article'])})[/]")
+            for e in f["evidence"][:4]:
+                console.print(f"      [dim]{escape(e)}[/]")
+    for d in lgpd["dismissed"]:
+        console.print(f"  [dim]Marcado como não pessoal: {escape(d['field'])} "
+                      f"({d['occurrences']}x) — {escape(d['reason'])}[/]")
 
 
 def _print_llm_calls(bom: dict) -> None:

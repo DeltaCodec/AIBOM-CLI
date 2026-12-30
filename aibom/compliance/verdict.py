@@ -49,6 +49,8 @@ def evaluate(bom: dict) -> Verdict:
     rows = [_licenses(bom), _vulnerabilities(bom), _privacy(bom), _datasets(bom), _models(bom)]
     if bom.get("llmApiCalls"):
         rows.append(_llm_apis(bom))
+    if bom.get("lgpd"):
+        rows.append(_lgpd(bom["lgpd"]))
     issues = bom.get("scanIssues") or []
     if issues:
         rows.insert(0, Row("Coverage", "unverified",
@@ -104,6 +106,10 @@ def _privacy(bom: dict) -> Row:
     # What a third-party model was trained on is information, not a finding about the project
     flags = [f for f in bom.get("gdprFlags", []) if f.get("origin") != "model_training"]
     files = bom.get("personalData", [])
+    # Files covered by the LGPD declaration are judged by its own rules
+    declared = {f["path"].rpartition("/")[2] for f in files if f.get("declaredBy")}
+    files = [f for f in files if not f.get("declaredBy")]
+    flags = [f for f in flags if str(f.get("dataset", "")).rpartition("/")[2] not in declared]
     parts = []
     with_personal = [f for f in files if f.get("personalColumns")]
     if with_personal:
@@ -122,6 +128,9 @@ def _privacy(bom: dict) -> Row:
             return Row("Privacy", "amber", "; ".join(parts + unchecked))
         if unchecked:
             return Row("Privacy", "unverified", "; ".join(unchecked))
+        if declared:
+            return Row("Privacy", "green", f"{_n(len(declared), 'data file')} covered by the LGPD "
+                                           "declaration, see LGPD")
         return Row("Privacy", "green", "No flags")
     high = [f for f in flags if f.get("riskLevel") == "HIGH"]
     shown = high or flags
@@ -138,7 +147,7 @@ def _llm_apis(bom: dict) -> Row:
     def names(selected: list[dict]) -> str:
         return ", ".join(sorted({c["provider"] for c in selected}))
 
-    external = [c for c in calls if c["provider"] != "local model"]
+    external = [c for c in calls if c["provider"] != "local model" and not c.get("declaredBy")]
     personal = [c for c in external if c["content"] == "personal"]
     unknown = [c for c in external if c["content"] == "undetermined"]
     if personal:
@@ -150,7 +159,23 @@ def _llm_apis(bom: dict) -> Row:
     if unknown:
         return Row("LLM APIs", "unverified",
                    f"content of {_n(len(unknown), 'call')} to {names(unknown)} not determined")
+    covered = [c for c in calls if c.get("declaredBy")]
+    if covered:
+        return Row("LLM APIs", "green", f"{_n(len(covered), 'call')} to {names(covered)} covered by "
+                                        "the LGPD declaration, see LGPD")
     return Row("LLM APIs", "green", "No personal data found in calls")
+
+
+def _lgpd(lgpd: dict) -> Row:
+    """What the project declares about the LGPD, checked against the scan."""
+    count = {s: sum(1 for f in lgpd["findings"] if f["status"] == s)
+             for s in ("contradiction", "confirm", "pending")}
+    parts = [_n(count["contradiction"], "contradiction")] if count["contradiction"] else []
+    parts += [f"{count['confirm']} to confirm"] if count["confirm"] else []
+    parts += [f"{count['pending']} unanswered"] if count["pending"] else []
+    if not parts:
+        return Row("LGPD", "green", "Declaration complete in the points checked (not legal advice)")
+    return Row("LGPD", "red" if count["contradiction"] else "amber", ", ".join(parts))
 
 
 def _datasets(bom: dict) -> Row:

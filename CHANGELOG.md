@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- LGPD declaration: `lgpd:` section in `aibom.yaml`, `veribom lgpd init` to draft it, and rules that compare it with the scan (BOM section `lgpd`, dashboard and verdict)
+- `aibom.yaml` is also read from the scanned project when there is none in the current directory; if it cannot be read, the verdict is at least `NOT VERIFIED`
 - `NOT VERIFIED` verdict for scans where a check could not run
 - `scan --fail-on` to fail CI on a given verdict (the default exit code is still 0)
 - `scan --spdx` to export standard SPDX 3.0.1 JSON-LD

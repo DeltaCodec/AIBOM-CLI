@@ -296,6 +296,24 @@ def _section_privacy(bom: dict) -> html.Div:
             _pad(bi_table(
                 th("Provider", "Based in", "Where", "Model", "Personal data"), rows)),
         ]
+    lgpd = bom.get("lgpd")
+    if lgpd and lgpd["findings"]:
+        labels = {"contradiction": ("Contradição", RED), "confirm": ("A confirmar", AMBER),
+                  "pending": ("Pendente", DIM)}
+        rows = [tr([
+            td(html.Span(labels[f["status"]][0], style={"color": labels[f["status"]][1]})),
+            td(f["treatment"] or "—"),
+            td(f["message"]),
+            td(f["article"], muted=True),
+            td("; ".join(f["evidence"][:4]) or "—", mono=True),
+        ], idx=i) for i, f in enumerate(lgpd["findings"])]
+        children += [
+            html.Div("LGPD DECLARATION", style={
+                "color": TEXT_MUTED, "fontSize": "0.6rem", "fontWeight": "700",
+                "letterSpacing": "0.12em", "padding": "4px 24px 4px",
+            }),
+            _pad(bi_table(th("Status", "Tratamento", "O que foi visto", "Norma", "Onde"), rows)),
+        ]
     if eu_items:
         eu_panel = html.Div([
             html.Div("EU AI ACT RISK", style={

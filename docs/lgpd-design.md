@@ -1,7 +1,7 @@
 # veribom — LGPD: requisitos e arquitetura
 
-Status: **fases 1 e 4 implementadas**, em caráter experimental; o resto é proposta (30/12/2026).
-Da fase 4 falta comparar as chamadas com as transferências declaradas, o que depende da fase 2.
+Status: **fases 1, 2 e 4 implementadas**, em caráter experimental; o resto é proposta
+(30/12/2026). As regras não passaram por revisão jurídica.
 
 O veribom levanta evidências e aponta lacunas. Ele **não emite parecer jurídico** e nunca
 deve dizer "em conformidade com a LGPD". O catálogo abaixo precisa de revisão de um
@@ -200,6 +200,21 @@ como fato comprovado.
 
 **4. Saídas** — `veribom lgpd report`, em português: registro (art. 37), lista de
 pendências e contradições, rascunho de RIPD (art. 38) e minuta do aviso (art. 9).
+
+### O que a fase 2 verifica
+
+Regras em `aibom/compliance/lgpd/rules.py`: ESC-3, ESC-6, PRI-1, BAS-1, BAS-2, BAS-5, BAS-7,
+CRI-1, CRI-2, RET-1, DIR-7, DIR-11, TRA-1, TRA-2, GOV-4, ESP-1, ESP-2 e SEG-1. Os demais
+requisitos da seção 2 ainda não têm regra.
+
+Diferenças em relação ao desenho original:
+- "A confirmar" virou um estado próprio, para o que o código sugere mas não prova.
+- "Declarado" e "Evidência" não aparecem como estados: o relatório lista só o que falta ou não
+  bate, e o arquivo ou a chamada guarda em `declaredBy` o tratamento que o declara.
+- `nao_pessoais` permite descartar um campo apontado por engano, com motivo registrado.
+
+Verificação: o rascunho foi gerado e completado em 487 projetos públicos sem falha. Alterando de
+propósito 74 pontos das regras, os testes perceberam todas as alterações que mudam o resultado.
 
 ### Contradições: o diferencial
 

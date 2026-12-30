@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [
-    {name = "Moacir Filho", email = "moacir.js.filho@gmail.com"},
+    {name = "Moacir Filho"},
 ]
 keywords = ["ai", "bom", "bill-of-materials", "sbom", "security", "mlops", "lgpd", "gdpr", "spdx"]
 classifiers = [

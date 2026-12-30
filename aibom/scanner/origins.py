@@ -162,8 +162,9 @@ _CONVERSATION = {
     "message": re.compile(
         r"@\w+\.message_handler|\bMessageHandler\(|['\"]messages?\.upsert['\"]|['\"]messageCreate['\"]|\bdef on_message\(|"
         r"\b(?:bot|app)\.(?:on|message|hears)\(\s*['\"](?:message|text)|"
-        r"(?m:^\s*(?:from|import)\s+(?:slack_bolt|aiogram|telebot|telegram\.ext|discord\.ext|linebot|botbuilder)\b)|"
-        r"['\"](?:@slack/bolt|whatsapp-web\.js|@whiskeysockets/baileys|telegraf|grammy|@line/bot-sdk|botbuilder)['\"]"),
+        r"\bapp\.(?:event|message)\(\s*(?:['\"](?:message|app_mention)|async\b)|"
+        r"(?m:^\s*(?:from|import)\s+(?:aiogram|telebot|telegram\.ext|discord\.ext|linebot|botbuilder)\b)|"
+        r"['\"](?:whatsapp-web\.js|@whiskeysockets/baileys|telegraf|grammy|@line/bot-sdk|botbuilder)['\"]"),
     "voice": re.compile(r"\bsr\.Microphone|\blivekit\.agents|\bMediaRecorder\(|\b(?:webkit)?SpeechRecognition\b"),
     "typed": re.compile(
         r"\bchat_input\(|\bclass (?:Chat|Question|Query|Message|Ask|Prompt)\w*Request\b|"

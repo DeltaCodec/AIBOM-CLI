@@ -188,6 +188,11 @@ model, and the personal data fields, judging by their names.
 - Content that cannot be followed is "not determined".
 - The provider's country is not proof of where data is processed. Check your contract.
 - When the code does not show the whole path, a finding is marked as likely. It may be wrong.
+- When a project holds a conversation with people and calls an AI, but the path between the two
+  is not seen, the report says exactly that.
+- These rules get about 8 in 10 projects right. In 101 public projects not used to write them,
+  they found 45 of the 58 that send what people type, say or upload, and wrongly pointed at 8
+  of the 43 that do not. The answers were read from the code by hand. Read the finding before acting on it.
 - Bundled or minified JavaScript and other languages are not followed.
 
 ### `veribom lgpd init [PROJECT_PATH]`

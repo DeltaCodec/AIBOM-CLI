@@ -27,6 +27,7 @@ from .origins import (
     UI_INPUTS,
     call_origin,
     handler_param,
+    named_origin,
     says_something,
     sets_up,
 )
@@ -124,7 +125,7 @@ _CREATE_PARENTS = {
 # In code, unlike in a table header, these usually mean something else: a loop's "cid",
 # a RACE condition, a zip file, an HTTP address, a mobile layout
 _AMBIGUOUS_IN_CODE = {
-    "cid", "rg", "race", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
+    "cid", "rg", "race", "fingerprint", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
     "mobile", "signature", "assinatura", "iris", "cns", "imc", "spc", "nis", "nit", "pix",
     "contato", "inscricao", "matricula", "documento", "digital", "facial", "cookie",
     "occupation", "retina", "title", "disease", "diseases", "doenca", "doencas", "igreja", "partido", "instagram", "linkedin", "telegram", "whatsapp", "exame", "laudo",
@@ -187,7 +188,7 @@ _ENDPOINT = re.compile(r"/chat/completions|/v1/messages|/v1/completions|/v1/embe
 _BY_NAME = ""        # a model known only by the name of its variable
 _FRAMEWORKS = {"langchain", "langchain_core", "langchain_community", "langgraph", "llama_index", "agno", "crewai",
                "smolagents", "pydantic_ai", "langchain_openai", "langchain_groq", "langchain_google_genai"}
-_MODEL_LIKE = re.compile(r"(?i)(?:llm|chat_?model|chain|agent|runnable|assistant|query_engine|chat_engine)$")
+_MODEL_LIKE = re.compile(r"(?i)(?:llm|chat_?model|chain|agent|agent_?executor|runnable|assistant|query_engine|chat_engine)$")
 _STATE_KEYS = {"messages", "question", "query", "user_input", "input", "chat_history", "conversation", "user_query",
                "user_message"}
 # Too common for their name to say whose method it is
@@ -331,6 +332,7 @@ class LLMCall:
     fields: list[SentField] = field(default_factory=list)
     origins: list[Origin] = field(default_factory=list)
     masked: bool = False                   # goes through a function that says it masks data
+    named: list[Origin] = field(default_factory=list, repr=False)
 
     def to_dict(self) -> dict:
         return {
@@ -540,6 +542,8 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
                 if caller not in seen:
                     seen.add(caller)
                     queue.append(caller)
+        if c.content == "undetermined" and c.named:
+            c.origins, c.content = c.named, "user_content"
 
 
 def _reads_only_settings(function: ast.AST) -> bool:
@@ -613,6 +617,7 @@ class _Flow:
     """What a value may contain."""
     fields: dict[tuple[str, str], SentField] = field(default_factory=dict)
     origins: dict[str, Origin] = field(default_factory=dict)      # by kind, the first one found
+    named: dict[str, Origin] = field(default_factory=dict)        # by the name alone
     state: bool = False           # what a LangGraph graph was given
     params: set[str] = field(default_factory=set)
     undetermined: bool = False
@@ -624,12 +629,21 @@ class _Scope:
 
     def __init__(self, node: ast.AST, parent: Optional[_Scope], class_name: str = ""):
         self.node, self.parent, self.class_name = node, parent, class_name
+        self._code: Optional[str] = None
         self.returns: list[ast.AST] = []
         self.values: dict[str, list[ast.AST]] = {}
         self.params: tuple[str, ...] = ()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             self.params = tuple(p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs))
+
+    @property
+    def code(self) -> str:
+        """The names in the function, for what they say about each other."""
+        if self._code is None:
+            self._code = " ".join({n.id if isinstance(n, ast.Name) else n.arg for n in ast.walk(self.node)
+                                   if isinstance(n, (ast.Name, ast.arg))})
+        return self._code
 
     @property
     def key(self) -> str:
@@ -669,7 +683,8 @@ class _Module:
         self.looped: set[int] = set()         # calls inside "while": a conversation in the terminal
         self.from_github = any(isinstance(n, ast.Constant) and isinstance(n.value, str)
                                and n.value.lower() == "x-github-event" for n in ast.walk(tree))
-        self.about_videos = any(re.search("youtube|yt_dlp|pytube", v) for v in self.imports.values())
+        self.about_videos = any(re.search("youtube|yt_dlp|pytube|moviepy|bilibili|feedparser", v) for v in self.imports.values()) or bool(
+            re.search(r"(?i)video|youtube|podcast|subtitle", path))
         self.frameworks = False               # whether the project uses an agent framework
         self.top = _Scope(tree, None)
         self._collect(tree, self.top)
@@ -1169,6 +1184,7 @@ class _Module:
                 if client.model:
                     resolved = resolve_model_id(client.model)
                     result.floating_alias = resolved.floating_alias if resolved.resolved else None
+                result.named = list(flow.named.values())
                 if flow.fields:
                     result.content = "personal"
                 elif flow.origins:
@@ -1214,6 +1230,11 @@ class _Module:
             self._trace(node.body, scope, flow, seen)
             self._trace(node.orelse, scope, flow, seen)
             return
+        name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+        built = isinstance(node, ast.Name) and any(isinstance(v, (ast.JoinedStr, ast.Constant, ast.BinOp))
+                                                   for v in scope.values.get(node.id, []))
+        if name and not built and named_origin(name, scope.code):      # built here: user_message = f"Review {diff}"
+            flow.named.setdefault("typed", Origin("typed", f"{self.path}:{node.lineno}", False))
         if isinstance(node, ast.Name):
             if self._names_code(node.id, scope):
                 return
@@ -1272,6 +1293,8 @@ class _Module:
             keys = [k.value for k in (index.elts if isinstance(index, (ast.List, ast.Tuple))
                                       else [index])
                     if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+            if keys and named_origin(keys[0], scope.code):
+                flow.named.setdefault("typed", Origin("typed", f"{self.path}:{node.lineno}", False))
             if keys and _last_name(node.value) == "state":
                 flow.state = True
                 if keys[0] in _STATE_KEYS:
@@ -1353,6 +1376,7 @@ class _Module:
                 result = module._flow(inner.returns, inner, seen)
                 flow.fields.update(result.fields)
                 flow.origins = result.origins | flow.origins
+                flow.named = result.named | flow.named
                 flow.state |= result.state
                 flow.undetermined |= result.undetermined
                 flow.masked |= result.masked

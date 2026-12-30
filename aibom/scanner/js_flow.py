@@ -28,7 +28,7 @@ from .llm_apis import (
     _litellm_provider,
     personal_name,
 )
-from .origins import TEST_FILE, says_something, sets_up
+from .origins import TEST_FILE, named_origin, says_something, sets_up
 from .vendor_resolver import resolve_model_id
 
 SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue")
@@ -71,7 +71,7 @@ _CHAT_EVENT = re.compile(
     r"photo|document|data|speech|result)$")
 _CHAT_METHODS = {"on", "once", "onText", "command", "hears", "message", "event", "addEventListener", "onMessage",
                  "onCall", "onmessage", "handle", "addHandler", "action", "listen", "app_mention"}
-_CHAT_LIBRARY = re.compile(r"(?i)discord|telegr|whatsapp|baileys|slack|grammy|wechaty|line|bot|twitch|matrix|messenger|carbon")
+_CHAT_LIBRARY = re.compile(r"(?i)discord|telegr|whatsapp|baileys|slack|grammy|wechaty|@line/|botbuilder|tmi\.js|matrix-|messenger")
 _CHAT_CALLS = {"simpleParser", "downloadMedia", "downloadMediaMessage", "getSelection", "getUserMedia"}
 _PAGE = {"innerText", "textContent", "innerHTML", "outerHTML"}
 _UPLOADS = re.compile(r"(?i)^(?:pdf-?parse|pdfParse|extractText\w*|readAs(?:Text|DataURL|ArrayBuffer)|parsePdf|getDocument)$")
@@ -79,10 +79,18 @@ _VOICE = re.compile(r"(?i)^(?:get_?|start_?)?transcri(?:be|pt)\w*$|^MediaRecorde
 _ROUTE_FILE = re.compile(r"(?:^|/)(?:app/.*/route|pages/api/.*|api/.*|server/api/.*|routes?/.*|controllers?/.*)\.\w+$")
 
 
+_SERVER = re.compile(
+    r"\b(?:express|fastify|hono|koa|elysia|polka|restify|NextRequest|NextApiRequest|VercelRequest|IncomingMessage|"
+    r"APIGateway\w*|createServer|onRequest|onCall)\b|Deno\.serve|Bun\.serve|\breq\s*,\s*res\b|\brequest\s*,\s*(?:reply|response|env)\b|"
+    r"\b(?:app|router|server|api|routes?)\.(?:post|put|use|all|patch)\(|"
+    r"function\s+(?:POST|PUT|PATCH|handler|onRequestPost)\b|(?:POST|handler)\s*=|addEventListener\(['\"]fetch|@(?:Body|Post|Req)\(")
+
+
 @dataclass
 class _Value:
     """What an expression may contain."""
     origins: dict[str, Origin] = field(default_factory=dict)
+    named: dict[str, Origin] = field(default_factory=dict)         # by the name alone
     fields: dict[str, SentField] = field(default_factory=dict)
     params: set[tuple[int, str]] = field(default_factory=set)      # (position, name) of the function's own
     undetermined: bool = False
@@ -90,6 +98,7 @@ class _Value:
     def add(self, other: _Value, with_params: bool = True) -> None:
         self.origins = self.origins | {k: v for k, v in other.origins.items() if k not in self.origins}
         self.fields = other.fields | self.fields
+        self.named = other.named | self.named
         if with_params:
             self.params |= other.params
         self.undetermined |= other.undetermined
@@ -176,6 +185,8 @@ class _File:
         self.providers = [u.provider for u in _js_providers(path, text)]
         self.server = bool(re.search(r"""^\s*['"]use server['"]""", text, re.M))
         self.from_github = bool(re.search(r"(?i)x-github-event|probot|@actions/(?:core|github)", text))
+        # request.body is what someone sent only where requests are received
+        self.serves = bool(_SERVER.search(text)) or bool(_ROUTE_FILE.search(path))
         self.about_videos = bool(re.search(r"(?i)youtube", text))
         self.chat_library = bool(_CHAT_LIBRARY.search(" ".join(_IMPORT.findall(text))))
         self.setters: dict[str, str] = {}                    # setInput → input
@@ -266,6 +277,9 @@ class _File:
 
     def _handler(self, inner: _Function, node: Node, parent: Optional[Node]) -> None:
         """Mark the parameters that a chat library or a framework fills with what someone sent."""
+        if inner.name == "handler" and "exports" in _text(parent)[:20] and parent is not None \
+                and parent.type == "assignment_expression":
+            inner.param_kind[0] = "typed"            # AWS Lambda
         if parent is None or parent.type != "arguments" or parent.parent is None:
             return
         call = parent.parent
@@ -382,6 +396,8 @@ class _Project:
             for fn in f.functions:
                 if fn.name:
                     self.by_name.setdefault(fn.name, []).append(fn)
+        self.langchain = any(re.match(r"@?langchain|llamaindex|@mastra|@openai/agents", m)
+                             for f in files.values() for m, _ in f.imports.values())
         self.known = {p for f in files.values() for p in f.providers} - {LOCAL, UNKNOWN}
 
     def module(self, file: _File, spec: str) -> Optional[_File]:
@@ -504,7 +520,7 @@ class _Project:
             if package:
                 return _Client(package, model), given
             langchain = any("langchain" in m or m in ("ollama", "llamaindex", "@mastra/core", "ai", "@openai/agents") for m, _ in file.imports.values())
-            if (langchain or file.providers) and _MODEL_LIKE.search(last) and method not in ("query", "send", "prompt"):
+            if (langchain or file.providers or self.langchain and root.partition(".")[0] in file.imports) and _MODEL_LIKE.search(last) and method not in ("query", "send", "prompt"):
                 return _Client(self._provider(chain, fn), model), given
         return None
 
@@ -545,6 +561,11 @@ class _Project:
                 url = self.written(value.child_by_field_name("arguments"), owner)
                 other = next((p for part in url.split() if (p := _known_host(part))), None)
                 return other or (UNKNOWN if provider == "OpenAI" and re.search(r"baseU(?:RL|rl)", _text(value)) else provider)
+            for a in _walk(value) if ".pipe" in f".{chain}" else ():          # prompt.pipe(model).pipe(parser)
+                if a.type == "identifier" and _text(a) not in (root, made):
+                    found = self._made_by(_text(a), owner, depth + 1)
+                    if found:
+                        return found
             if made and made != root:
                 found = self._made_by(made, owner, depth + 1)
                 if found:
@@ -689,6 +710,9 @@ class _Project:
 
     def _trace_name(self, node: Node, fn: _Function, key: str) -> _Value:
         out, name = _Value(), _text(node)
+        built = any(v.type in ("template_string", "string", "binary_expression") for v, _ in fn.values.get(name, []))
+        if not built and named_origin(name, _text(fn.node)[:20_000]):
+            out.named["typed"] = Origin("typed", f"{fn.file.path}:{node.start_point[0] + 1}", False)
         if self._field(out, node, name, fn):
             return out
         owner = fn.lookup(name)
@@ -744,6 +768,8 @@ class _Project:
     def _trace_member(self, node: Node, fn: _Function, key: str) -> _Value:
         out = _Value()
         name = _text(node.child_by_field_name("property"))
+        if named_origin(name, _text(fn.node)[:20_000]):
+            out.named["typed"] = Origin("typed", f"{fn.file.path}:{node.start_point[0] + 1}", False)
         if self._field(out, node, name, fn):
             return out
         kind = received(_chain(node), fn.file)
@@ -855,8 +881,8 @@ class _Project:
                 content=content, fields=list(fields.values()), origins=list(value.origins.values())))
             if content == "undetermined":
                 connected = self._connected(fn)
-                if connected:
-                    out[-1].content, out[-1].origins = "user_content", connected
+                if connected or value.named:
+                    out[-1].content, out[-1].origins = "user_content", connected or list(value.named.values())
         return out
 
     def _mark(self, fn: _Function, value: _Value, client: _Client) -> None:
@@ -935,6 +961,8 @@ def received(chain: str, file: _File) -> Optional[str]:
     if len(parts) > 1:
         for owner, part in zip(parts, parts[1:]):
             if owner in _REQUEST and part in _REQUEST_PARTS or owner == "req" and part == "query" and says_something(last):
+                if owner in ("req", "request") and not file.serves:
+                    continue
                 if owner in ("e", "evt", "event") and part not in ("body",):
                     continue
                 if owner in ("c", "ctx", "context") and part in ("text", "json", "body", "file", "files"):

@@ -32,7 +32,7 @@ TEST_FILE = re.compile(
 _CALLS = {
     "typed": {"chat_input", "text_input", "text_area", "get_json", "receive_text", "receive_json"},
     "file": {"file_uploader", "camera_input", "download_as_bytearray", "download_to_drive", "download_to_memory"},
-    "voice": {"audio_input", "recognize_google", "recognize_whisper", "recognize_sphinx", "receive_bytes"},
+    "voice": {"InputStream", "RawInputStream", "audio_input", "recognize_google", "recognize_whisper", "recognize_sphinx", "receive_bytes"},
     "message": {"message_from_bytes", "message_from_string", "AskUserMessage", "AskFileMessage", "wait_for_message"},
 }
 # What someone says, unless it is said in a video: YouTubeTranscriptApi.get_transcript()
@@ -125,6 +125,27 @@ def sets_up(name: str) -> bool:
 def says_something(name: str) -> bool:
     """Whether a field of a request carries content, rather than an option of the program."""
     return bool(_SAYS.search(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name)))
+
+
+_NAMED = re.compile(
+    r"^(?:user_?(?:input|message|msg|query|question|text|request|utterance|speech|reply|answer)|from_user|"
+    r"(?:customer|client|visitor|patient|candidate|student|human)_?(?:message|msg|query|question|input|answer|text)s?|"
+    r"(?:chat|conversation|message|dialog(?:ue)?)_?history|incoming_?(?:message|text|msg)|last_?user_?message|"
+    r"spoken_?text|recognized_?text|voice_?(?:input|text|message))$")
+
+
+_ROLE = re.compile(r"(?i)system_?(?:message|prompt|msg|text|content|instruction)")
+
+
+def named_origin(name: str, around: str = "") -> bool:
+    """Whether a name says that a person wrote the content: weaker than following it to where it comes in.
+
+    *around* is the code of the function: next to "system_message", "user_message" is the
+    role of a message that the developers wrote.
+    """
+    if re.match(r"(?i)^user_?(?:message|msg|text)$", name) and _ROLE.search(around):
+        return False
+    return bool(_NAMED.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower().lstrip("_")))
 
 
 def _decorator(node: ast.AST) -> str:

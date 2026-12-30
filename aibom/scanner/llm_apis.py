@@ -36,6 +36,8 @@ _COUNTRY = {
     "Alibaba (Qwen)": "CN", "Moonshot AI": "CN", "Maritaca AI": "BR", "Replicate": "US",
     "Zhipu AI": "CN", "SiliconFlow": "CN", "ByteDance (Doubao)": "CN", "ElevenLabs": "US",
     "Deepgram": "US", "AssemblyAI": "US", "Cerebras": "US", "NVIDIA": "US",
+    "iFlytek (Spark)": "CN", "MiniMax": "CN", "Baidu (Qianfan)": "CN", "Tencent (Hunyuan)": "CN",
+    "Dify": "US", "302.AI": "CN", "Stability AI": "US", "Voyage AI": "US", "fal": "US",
 }
 LOCAL = "local model"
 UNKNOWN = "unknown provider"
@@ -54,6 +56,11 @@ _HOSTS = {
     "api.replicate.com": "Replicate", "open.bigmodel.cn": "Zhipu AI", "api.siliconflow.cn": "SiliconFlow",
     "volces.com": "ByteDance (Doubao)", "api.elevenlabs.io": "ElevenLabs", "api.deepgram.com": "Deepgram",
     "api.assemblyai.com": "AssemblyAI", "api.cerebras.ai": "Cerebras", "integrate.api.nvidia.com": "NVIDIA",
+    "xf-yun.com": "iFlytek (Spark)", "api.minimax.chat": "MiniMax", "api.minimaxi.com": "MiniMax",
+    "api.minimax.io": "MiniMax", "aip.baidubce.com": "Baidu (Qianfan)", "qianfan.baidubce.com": "Baidu (Qianfan)",
+    "hunyuan.tencentcloudapi.com": "Tencent (Hunyuan)", "api.hunyuan.cloud.tencent.com": "Tencent (Hunyuan)",
+    "api.dify.ai": "Dify", "api.302.ai": "302.AI", "api.stability.ai": "Stability AI",
+    "api.voyageai.com": "Voyage AI", "fal.run": "fal",
     "openai.azure.com": "Microsoft (Azure OpenAI)",
     "services.ai.azure.com": "Microsoft (Azure OpenAI)",
     "cognitiveservices.azure.com": "Microsoft (Azure OpenAI)",

@@ -52,8 +52,8 @@ def test_secrets_are_removed():
 
 def flow(**changes):
     return {"provider": "DeepSeek", "data": "resume", "categories": ["resume_or_employment"], "file": "a.js",
-            "data_line": "return fetch(url, { body: JSON.stringify({ messages: [{ content: resumeText }] }) });",
-            "call_file": "a.js", "call_line": "export async function askModel(resumeText) {"} | changes
+            "line": 9, "code": "return fetch(url, { body: JSON.stringify({ messages: [{ content: resumeText }] }) });",
+            "call_file": "a.js", "call_line": 2, "call_code": "export async function askModel(resumeText) {"} | changes
 
 
 @pytest.fixture
@@ -65,7 +65,7 @@ def model(monkeypatch):
         def post(url, json, **options):
             sent.append((url, json["messages"], options))
             confirming = "Another reviewer" in json["messages"][0]["content"]
-            answer = (confirm or {"about_people": True, "categories": []}) if confirming else {"flows": flows}
+            answer = (confirm or {"source": "person", "categories": []}) if confirming else {"flows": flows}
             content = f"Sure:\n```json\n{__import__('json').dumps(answer)}\n```\nDone {{}}"
             return MagicMock(json=lambda: {"choices": [{"message": {"content": content}}]})
         monkeypatch.setattr(ai_review.requests, "post", post)
@@ -90,10 +90,10 @@ def test_flow_with_evidence(tmp_path, model):
 
 
 @pytest.mark.parametrize("changes,doubt", [
-    ({"data_line": "send(allPatients.records)"}, "data line not found"),
-    ({"call_line": "x"}, "call not found"),
-    ({"provider": "Cohere"}, "provider not seen"),
-    ({"provider": "Some new company"}, "provider not seen"),
+    ({"code": "send(allPatients.records)"}, "data line not found"),
+    ({"call_code": "x"}, "call not found"),
+    ({"provider": "Cohere"}, "provider not confirmed"),
+    ({"provider": "Some new company"}, "provider not confirmed"),
 ])
 def test_flow_without_evidence_is_left_to_confirm(tmp_path, model, changes, doubt):
     model([flow(**changes)])
@@ -105,19 +105,56 @@ def test_answers_that_are_not_kept(tmp_path, model):
     root = write(tmp_path, {"a.js": CHAT})
     model([flow(provider="Ollama"), flow(categories=["company_data"]), flow(categories=None), "text", None])
     assert review(root).flows == []
-    model([flow()], confirm={"about_people": False})
+    model([flow()], confirm={"source": "developer"})
     assert review(root).flows == []
 
 
 def test_sensitive_is_decided_by_category(tmp_path, model):
-    model([flow(categories=["health", "name"], sensitive=False)], {"about_people": True, "categories": ["name"]})
+    root = write(tmp_path, {"a.js": CHAT, "README.md": "# Clinic\n"})
+    model([flow(categories=["name", "contact"], sensitive=True)], {"source": "person", "categories": ["name"]})
+    (f,) = review(root).flows
+    assert f["categories"] == ["name"] and not f["sensitive"]          # ordinary data needs both answers
+    model([flow(categories=["name"])], {"source": "person", "categories": ["name", "health"]})
+    assert review(root).flows[0]["sensitive"]                          # one is enough for sensitive data
+    write(tmp_path, {"README.md": "# Interview coach\n"})
+    assert not review(root).flows[0]["sensitive"]                      # unless nothing there is about health
+
+
+def test_two_readings_that_disagree(tmp_path, model):
+    model([flow(categories=["contact"])], {"source": "company", "categories": ["contact"]})
     (f,) = review(write(tmp_path, {"a.js": CHAT})).flows
-    assert f["categories"] == ["name"] and not f["sensitive"]
-    model([flow(categories=["health"])])
-    assert review(str(tmp_path)).flows[0]["sensitive"]
+    assert not f["supported"] and "disagree" in f["doubts"][0]
+
+
+OTHER_ADDRESS = "const ai = new OpenAI({ baseURL: env.%s });\nai.chat.completions.create({ messages: ask });\n"
+
+
+@pytest.mark.parametrize("name,code,answer,provider", [
+    ("deepseek.js", OTHER_ADDRESS % "DEEPSEEK_URL", "OpenAI", "DeepSeek"),
+    ("a.js", "new OpenAI();\nawait replicate.run('openai/gpt-5', { prompt: ask })", "OpenAI", "Replicate"),
+    ("a.js", "import x from '@aws-sdk/client-bedrock-runtime'\nnew InvokeModelCommand(ask)", "Amazon", "AWS (Bedrock)"),
+])
+def test_who_really_receives_the_data(tmp_path, model, name, code, answer, provider):
+    line = code.splitlines()[1]
+    model([flow(provider=answer, file=name, call_file=name, code=line, call_code=line)])
+    (f,) = review(write(tmp_path, {name: code}), []).flows
+    assert f["provider"] == provider and f["supported"]
+
+
+def test_address_in_a_setting(tmp_path):
+    _, uses = find_ai_traces(write(tmp_path, {
+        "a.js": OTHER_ADDRESS % "LLM_URL", ".env.example": "LLM_URL='https://dashscope.aliyuncs.com/v1'\n"}))
+    assert ("Alibaba (Qwen)", "LLM_URL") in {(u.provider, u.evidence) for u in uses}
+
+
+def test_model_names_count_only_without_better_signs(tmp_path):
+    menu = {"menu.tsx": "const models = ['gpt-4o']"}
+    assert list(find_ai_traces(write(tmp_path / "a", menu))[0]) == ["menu.tsx"]
+    assert list(find_ai_traces(write(tmp_path / "b", menu | {"a.js": CHAT}))[0]) == ["a.js"]
 
 
 def test_model_that_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_review.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(ai_review.requests, "post", MagicMock(side_effect=requests.ConnectionError("secret")))
     result = review(write(tmp_path, {"a.js": CHAT}))
     assert result.errors == ["ConnectionError"] and result.flows == []

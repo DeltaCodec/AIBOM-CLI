@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-from .llm_apis import _JS_PACKAGES, LOCAL, SdkUse, _known_host
+from .llm_apis import _JS_PACKAGES, LOCAL, UNKNOWN, SdkUse, _known_host, _provider_of_url
 from .personal_data import _SKIP_DIRS
 
 CODE = {".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue", ".go",
@@ -17,6 +17,9 @@ TEST_FILE = re.compile(
     r"(?:^|/)(?:tests?|__tests__|e2e|specs?|__mocks__|mocks|fixtures|evals?)/"
     r"|(?:^|/)test_[^/]*$|[._-](?:test|spec|e2e)\.\w+$")
 
+# Libraries that run the model in the project's own process
+_IN_PROCESS = re.compile(r"\b(?:CTransformers|LlamaCpp|GPT4All|HuggingFacePipeline|llama_cpp|gpt4all|ChatOllama|OllamaLLM)\b")
+_SETTING = re.compile(r"""(?m)^\s*(?:export\s+|-\s+)?([A-Z_]\w{3,})\s*[=:]\s*['"]?(https?://[^\s'"#]+)""")
 _URL = re.compile(r"https?://[^\s'\"`<>)\\]+")
 _COMMENT = re.compile(r"^\s*(?://|#|\*|/\*|<!--).*$", re.M)
 _PYTHON = (r"openai|anthropic|google\.generativeai|google\.genai|vertexai|mistralai|cohere|groq|together|"
@@ -27,8 +30,10 @@ _SIGNS = re.compile(
     r"|/chat/completions\b|/v1/messages\b|:(?:stream)?[gG]enerateContent\b|/api/(?:generate|chat)\b.{0,80}11434"
     r"|\bchat\.completions\.|\bmessages\.(?:create|stream)\(\s*\{?\s*model|\.generateContent(?:Stream)?\("
     r"|\b(?:generateText|streamText|generateObject|streamObject)\(|\bnew\s+(?:Replicate|OpenAI|Anthropic|Groq)\("
-    r"|['\"](?:gpt-\d|claude-|gemini-\d|deepseek-|mistral-(?:large|small|medium)|llama-?\d|command-r)[\w.:-]*['\"]"
-    r"|bedrock-runtime")
+    r"|bedrock-runtime|\bInvokeModel(?:WithResponseStream)?Command\b|\bConverse(?:Stream)?Command\b")
+# A model name alone can be a menu of options: it counts only if there is nothing better
+_MODEL_NAME = re.compile(
+    r"['\"](?:gpt-\d|claude-|gemini-\d|deepseek-|mistral-(?:large|small|medium)|llama-?\d|command-r)[\w.:-]*['\"]")
 _JS_AI = re.compile(
     r"""(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"](?:%s|ai|replicate|langchain|ai/react|@ai-sdk|@langchain|llamaindex|"""
     r"""@openai|@mastra|@anthropic-ai)(?:/[^'"]*)?['"]""" % "|".join(map(re.escape, _JS_PACKAGES)))
@@ -39,6 +44,7 @@ def find_ai_traces(project_path: str) -> tuple[dict[str, str], list[SdkUse]]:
     the providers whose address is written in the code or its configuration."""
     root = Path(project_path).resolve()
     files: dict[str, str] = {}
+    only_names: dict[str, str] = {}
     uses: list[SdkUse] = []
     for path, rel in project_files(root, CODE | _CONFIG):
         config = path.suffix in _CONFIG
@@ -49,11 +55,36 @@ def find_ai_traces(project_path: str) -> tuple[dict[str, str], list[SdkUse]]:
         hosts = {p: u for u in _URL.findall(code) if (p := _known_host(u)) and _is_api(u)}
         if hosts and not config or _SIGNS.search(code) and not config or not config and _JS_AI.search(code):
             files[rel] = text
+        elif not config and _MODEL_NAME.search(code):
+            only_names[rel] = text
         uses += [SdkUse(rel, provider, url.split("?")[0][:80]) for provider, url in hosts.items()]
         if not config and re.search(r"\bnew\s+Replicate\(|^\s*import\s+replicate\b", code, re.M):
             uses.append(SdkUse(rel, "Replicate", "replicate"))
+        if not config and rel in files and _IN_PROCESS.search(code):
+            uses.append(SdkUse(rel, LOCAL, "model in the same machine"))
+    files = files or only_names
+    # An address kept in a setting: baseURL: process.env.LLM_URL
+    settings = _settings(root)
+    for rel, text in files.items():
+        for name, provider in settings.items():
+            if re.search(rf"\b{name}\b", text):
+                uses.append(SdkUse(rel, provider, name))
     # A configuration file on its own is not use: a list of prices names many companies
     return files, [u for u in uses if files or u.provider == LOCAL]
+
+
+def _settings(root: Path) -> dict[str, str]:
+    """{setting: provider} from the addresses in .env.example, compose and similar files."""
+    found: dict[str, str] = {}
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+        for name in sorted(names):
+            if name.startswith((".env", "env.", "docker-compose", "compose.")) and not (Path(folder) / name).is_symlink():
+                for setting, url in _SETTING.findall(read(Path(folder) / name)):
+                    provider = _provider_of_url(url)
+                    if provider != UNKNOWN and (provider != LOCAL or re.search("(?i)llm|ollama|model|ai_", setting)):
+                        found.setdefault(setting, provider)
+    return found
 
 
 def _is_api(url: str) -> bool:

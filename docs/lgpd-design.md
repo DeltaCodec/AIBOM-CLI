@@ -1,6 +1,6 @@
 # veribom — LGPD: requisitos e arquitetura
 
-Status: **proposta para discussão** (30/12/2026). Nada daqui está implementado.
+Status: **fase 1 implementada**, em caráter experimental; o resto é proposta (30/12/2026).
 
 O veribom levanta evidências e aponta lacunas. Ele **não emite parecer jurídico** e nunca
 deve dizer "em conformidade com a LGPD". O catálogo abaixo precisa de revisão de um
@@ -233,12 +233,31 @@ pessoais passam por ela.
 | 3 | Relatório: registro e pendências; depois RIPD e aviso | GOV-1, GOV-2, DIR-1 |
 | 4 | Detecção de API de LLM e transferência internacional | TRA, DIR-7 |
 
+### Teste da fase 1 contra LLMs
+
+Tarefa: classificar nomes de colunas em pessoal, sensível ou não pessoal. Nenhum dado real foi
+usado. O conjunto final (144 colunas, 12 temas) foi criado por um LLM que não participou da
+comparação e só foi usado depois de fechar o vocabulário. O gabarito também é desse LLM, sem
+revisão humana.
+
+| | Encontrou | Acertou ao marcar | Sensíveis reconhecidas |
+|---|---|---|---|
+| veribom | 87% | 87% | 4 de 12 |
+| Llama 3.3 70B | 94% | 94% | 8 de 12 |
+| Mistral Small 24B | 90% | 92% | 7 de 12 |
+| Gemma 3 27B | 90% | 97% | 8 de 12 |
+
+O vocabulário fixo falha mais nos dados sensíveis. Em 12 mensagens de chat inventadas, a busca
+por padrões achou 3 das 8 com dado pessoal; os cinco LLMs testados acharam as 8. Um classificador por LLM,
+opcional e enviando só nomes de colunas, é candidato para uma próxima fase.
+
 ## 6. Decisões em aberto
 
-1. Público principal: desenvolvedor, encarregado ou consultoria?
-2. A leitura de amostra de valores entra na primeira versão?
-3. Quem revisa juridicamente o catálogo?
-4. Pendência de LGPD deve bloquear o CI por padrão?
+Decidido: relatório para o encarregado, com o desenvolvedor rodando a ferramenta; só nomes de
+colunas por padrão; lançamento experimental enquanto não houver revisão jurídica.
+
+1. Quem revisa juridicamente o catálogo?
+2. Pendência de LGPD deve bloquear o CI por padrão?
 
 ## 7. Fontes
 

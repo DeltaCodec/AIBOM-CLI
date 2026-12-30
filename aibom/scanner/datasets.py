@@ -55,18 +55,19 @@ KNOWN_SOURCES: dict[str, str] = {
     "wikitext":          "https://huggingface.co/datasets/wikitext",
 }
 
-# Metadata for well-known datasets: source_type, sensitivity, privacy flags, gdpr_risk
+# Metadata for well-known datasets: source_type, sensitivity, privacy flags, gdpr_risk.
+# Public web data is still personal data under the LGPD (art. 7, §3), as under the GDPR.
 _KNOWN_DATASET_META: dict[str, dict] = {
     "common_crawl":        {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
     "c4":                  {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
-    "openwebtext":         {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "the_pile":            {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "pile":                {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "redpajama":           {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "dolmino":             {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "laion":               {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "laion_400m":          {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "laion_5b":            {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
+    "openwebtext":         {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "the_pile":            {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "pile":                {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "redpajama":           {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "dolmino":             {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "laion":               {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "laion_400m":          {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "laion_5b":            {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
     "wikipedia":           {"source_type": "licensed",    "sensitivity": "PUBLIC",  "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW"},
     "wikitext":            {"source_type": "licensed",    "sensitivity": "PUBLIC",  "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW"},
     "bookcorpus":          {"source_type": "licensed",    "sensitivity": "PUBLIC",  "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW"},
@@ -88,20 +89,21 @@ _KNOWN_DATASET_META: dict[str, dict] = {
     "dolly":               {"source_type": "synthetic",   "sensitivity": "PUBLIC",  "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW"},
     "flan":                {"source_type": "synthetic",   "sensitivity": "PUBLIC",  "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW"},
     "open_assistant":      {"source_type": "synthetic",   "sensitivity": "PUBLIC",  "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW"},
-    "ms_marco":            {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "MEDIUM"},
-    "reddit":              {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "pushshift":           {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
+    "ms_marco":            {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "MEDIUM"},
+    "reddit":              {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "pushshift":           {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
     "refinedweb":          {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
-    "webtext":             {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "slimpajama":          {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH"},
-    "roots":               {"source_type": "licensed",    "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "MEDIUM"},
+    "webtext":             {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "slimpajama":          {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "brwac":               {"source_type": "web_scrape",  "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
+    "roots":               {"source_type": "licensed",    "sensitivity": "PUBLIC",  "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "MEDIUM"},
 }
 
 # Known model family → documented training datasets
 _KNOWN_LINEAGE: dict[str, list[dict]] = {
     "llama": [
         {"name": "CommonCrawl",    "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH", "notes": "~67% of LLaMA pre-training mix"},
-        {"name": "C4",             "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "~15% of LLaMA pre-training mix"},
+        {"name": "C4",             "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "~15% of LLaMA pre-training mix"},
         {"name": "Wikipedia",      "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False, "notes": "20 languages"},
         {"name": "Books3",         "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False},
         {"name": "ArXiv",          "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False},
@@ -125,19 +127,19 @@ _KNOWN_LINEAGE: dict[str, list[dict]] = {
         {"name": "Stories",        "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False},
     ],
     "gpt2": [
-        {"name": "WebText",        "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "Reddit outbound links with 3+ karma, ~40GB"},
+        {"name": "WebText",        "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "Reddit outbound links with 3+ karma, ~40GB"},
     ],
     "gpt-j": [
-        {"name": "The Pile",       "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "825GB diverse text corpus"},
+        {"name": "The Pile",       "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "825GB diverse text corpus"},
     ],
     "gpt-neox": [
         {"name": "The Pile",       "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False},
     ],
     "t5": [
-        {"name": "C4",             "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "Colossal Cleaned Crawled Corpus"},
+        {"name": "C4",             "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "Colossal Cleaned Crawled Corpus"},
     ],
     "falcon": [
-        {"name": "RefinedWeb",     "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True,  "notes": "5T tokens from CommonCrawl, deduplicated"},
+        {"name": "RefinedWeb",     "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "5T tokens from CommonCrawl, deduplicated"},
         {"name": "CommonCrawl",    "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
     ],
     "phi": [
@@ -147,7 +149,7 @@ _KNOWN_LINEAGE: dict[str, list[dict]] = {
         {"name": "Synthetic (GPT-3.5)", "source_type": "synthetic", "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False, "notes": "Phi-1: textbook quality synthetic data"},
     ],
     "gemma": [
-        {"name": "Web Documents",  "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "6T tokens, mix undisclosed by Google"},
+        {"name": "Web Documents",  "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "6T tokens, mix undisclosed by Google"},
         {"name": "Mathematics",    "source_type": "synthetic",  "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False},
         {"name": "Code",           "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False},
     ],
@@ -158,7 +160,7 @@ _KNOWN_LINEAGE: dict[str, list[dict]] = {
         {"name": "Books",          "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False, "notes": "Qwen: 3T tokens, Chinese+English mix"},
     ],
     "bloom": [
-        {"name": "ROOTS",          "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "1.6TB in 46 languages, 59 datasets via BigScience"},
+        {"name": "ROOTS",          "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "1.6TB in 46 languages, 59 datasets via BigScience"},
     ],
     "opt": [
         {"name": "The Pile",       "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False},
@@ -166,7 +168,7 @@ _KNOWN_LINEAGE: dict[str, list[dict]] = {
         {"name": "CommonCrawl",    "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
     ],
     "mpt": [
-        {"name": "RedPajama",      "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "1T token subset"},
+        {"name": "RedPajama",      "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "1T token subset"},
         {"name": "C4",             "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False},
         {"name": "The Stack",      "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False},
     ],
@@ -206,18 +208,18 @@ _KNOWN_LINEAGE: dict[str, list[dict]] = {
         {"name": "BigQuery",       "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False, "notes": "Salesforce CodeGen: multi-turn program synthesis"},
     ],
     "clip": [
-        {"name": "LAION-400M",     "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "Image-text pairs scraped from the web"},
+        {"name": "LAION-400M",     "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "Image-text pairs scraped from the web"},
         {"name": "LAION-2B",       "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False},
     ],
     "stable-diffusion": [
-        {"name": "LAION-5B",       "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "5.85B image-text pairs"},
+        {"name": "LAION-5B",       "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "5.85B image-text pairs"},
         {"name": "LAION-Aesthetics", "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True, "lgpd_relevant": False},
     ],
     "whisper": [
-        {"name": "Web Crawl Audio","source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "notes": "680k hours of multilingual audio from the web"},
+        {"name": "Web Crawl Audio","source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True, "notes": "680k hours of multilingual audio from the web"},
     ],
     "granite": [
-        {"name": "RedPajama",      "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": False, "gdpr_risk": "HIGH",   "notes": "IBM Granite: primary web-crawl pretraining corpus"},
+        {"name": "RedPajama",      "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH",   "notes": "IBM Granite: primary web-crawl pretraining corpus"},
         {"name": "CommonCrawl",    "source_type": "web_scrape", "sensitivity": "PUBLIC", "gdpr_relevant": True,  "lgpd_relevant": True,  "gdpr_risk": "HIGH"},
         {"name": "Wikipedia",      "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW"},
         {"name": "GitHub",         "source_type": "licensed",   "sensitivity": "PUBLIC", "gdpr_relevant": False, "lgpd_relevant": False, "gdpr_risk": "LOW",    "notes": "Code data for Granite code models"},
@@ -385,32 +387,21 @@ def infer_from_model_lineage(
         name_lower = (getattr(model, "name", "") or "").lower()
         source_id_lower = (getattr(model, "source_id", "") or "").lower()
 
-        # Also check architecture from inspection
-        arch = ""
-        insp = getattr(model, "inspection", None)
-        if insp:
-            arch = (getattr(insp, "architecture", "") or "").lower()
+        # The model card already names the training data: do not add guesses to it
+        card = hub_cards.get(getattr(model, "source_id", None))
+        if card and card.training_datasets:
+            continue
 
+        # Only the model's own name counts. Its architecture and tags do not: SmolLM is
+        # tagged "llama" for its architecture, but was not trained on LLaMA's data.
         matched_family: str | None = None
         for family_key in _KNOWN_LINEAGE:
             if (
                 _matches_family(name_lower, family_key)
                 or _matches_family(source_id_lower, family_key)
-                or (arch and _matches_family(arch, family_key))
             ):
                 matched_family = family_key
                 break
-
-        if not matched_family:
-            # Try hub card tags/pipeline for additional signals
-            card = hub_cards.get(getattr(model, "source_id", None))
-            if card:
-                tag_text = " ".join(card.tags or []).lower()
-                pipeline_text = (card.pipeline_tag or "").lower()
-                for family_key in _KNOWN_LINEAGE:
-                    if _matches_family(tag_text, family_key) or _matches_family(pipeline_text, family_key):
-                        matched_family = family_key
-                        break
 
         if not matched_family:
             continue
@@ -659,10 +650,10 @@ _GDPR_KEYWORDS = {
     "phone", "address", "location", "ip_address", "passport",
 }
 
+# Only words about people: "cnpj" identifies a company and "brasil" a country.
 _LGPD_KEYWORDS = {
-    "cpf", "cnpj", "rg", "cnh", "sus", "titulo_eleitor",
-    "lgpd", "brazil", "brasil", "brasileiro", "dadospessoais",
-    "dados_pessoais", "saude", "financeiro", "banco", "pis", "pasep",
+    "cpf", "rg", "cnh", "sus", "titulo_eleitor", "lgpd", "dadospessoais", "dados_pessoais",
+    "saude", "paciente", "prontuario", "financeiro", "pis", "pasep",
 }
 
 # Datasets known to be privacy-safe — suppress false positives from keyword matching.

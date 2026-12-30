@@ -1,0 +1,461 @@
+"""
+Finds personal data in structured data files, from column names.
+
+Data values are never stored, logged or reported: findings hold only the column name,
+a category and counts. Values are looked at only when inspect_values=True.
+See docs/lgpd-design.md (ESC-3, ESC-4, SEG-1).
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import subprocess
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Optional
+
+_TABLE_SUFFIXES = {".csv", ".tsv"}
+_JSON_SUFFIXES = {".json", ".jsonl", ".ndjson"}
+_UNSUPPORTED_SUFFIXES = {".xlsx", ".xls", ".feather", ".arrow", ".avro", ".orc", ".sqlite", ".db"}
+DATA_SUFFIXES = _TABLE_SUFFIXES | _JSON_SUFFIXES | _UNSUPPORTED_SUFFIXES | {".parquet"}
+
+_SKIP_DIRS = {
+    ".git", ".hg", ".venv", "venv", "env", "node_modules", "__pycache__", "site-packages",
+    ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+}
+
+_SAMPLE_ROWS = 1000
+_MAX_LINE = 5 * 1024 * 1024
+_MAX_JSON_BYTES = 50 * 1024 * 1024
+_MAX_DEPTH = 4
+
+
+@dataclass(frozen=True)
+class Category:
+    id: str
+    label: str
+    sensitive: bool            # LGPD art. 5, II
+    terms: tuple[str, ...]     # words, or word sequences, of a normalised column name
+
+
+# Sensitive categories come first: "resultado_exame_paciente" is health data.
+CATEGORIES: tuple[Category, ...] = (
+    Category("health", "health data", True, (
+        "saude", "health", "medical", "clinical", "clinico", "doenca", "disease",
+        "diagnostico", "diagnosis", "cid", "cid10", "exame", "prontuario", "medicamento",
+        "medication", "alergia", "allergy", "sintoma", "symptom", "tipo sanguineo", "blood type",
+        "deficiencia", "disability", "necess esp", "necessidades especiais", "necessidade especial", "gestante", "pregnant", "hiv", "cns", "cartao sus",
+        "internacao", "laudo", "glicose", "glucose", "pressao arterial", "blood pressure",
+        "imc", "bmi", "fumante", "smoker", "vacina", "vaccine", "tratamento medico",
+        "gestant", "gestacao", "gravidez", "pregnancy", "febre", "fever", "diabetes", "diabetico",
+        "hipertensao", "hypertension", "epilepsia", "autismo", "cancer", "comorbidade",
+        "comorbidities", "medicacao", "remedio", "sintomas", "doencas", "exames", "alergias",
+        "baixa visao", "cegueira", "surdez", "pcd", "plano saude", "health plan", "anamnese",
+        "condicao saude", "historico medico", "internado", "receita medica", "crm paciente",
+        "psicologico", "psiquiatrico", "cirurgia", "surgery", "obito causa", "causa obito",
+    )),
+    Category("biometric", "biometric or genetic data", True, (
+        "biometria", "biometric", "biometrico", "fingerprint", "impressao digital", "digital hash",
+        "face embedding", "face id", "facial", "iris scan", "retina", "voiceprint",
+        "dna", "genoma", "genome", "genetico", "genetic",
+    )),
+    Category("race", "racial or ethnic origin", True, (
+        "raca", "race", "etnia", "ethnicity", "ethnic", "raca cor", "cor pele", "skin color",
+        "indigena", "quilombola",
+    )),
+    Category("religion", "religious belief", True, ("religiao", "religion", "religioso", "crenca", "igreja")),
+    Category("politics", "political opinion or union membership", True, (
+        "partido", "partido politico", "political party", "opiniao politica", "political opinion",
+        "sindicato", "sindicalizado", "union member", "filiacao partidaria", "filiacao sindical",
+    )),
+    Category("sex_life", "sex life", True, (
+        "orientacao sexual", "sexual orientation", "vida sexual", "sexualidade",
+    )),
+    Category("document", "personal document number", False, (
+        "cpf", "nr cpf", "rg", "cnh", "ssn", "passaporte", "passport", "titulo eleitor", "pis",
+        "pasep", "nis", "ctps", "rne", "documento", "document number", "identidade",
+        "certidao nascimento", "matricula", "national id", "tax id", "titulo eleitoral", "nit",
+        "inscricao", "num doc", "nr doc", "nr documento", "doc identidade", "ra aluno",
+    )),
+    Category("name", "person's name", False, (
+        "nome completo", "nm completo", "nome cliente", "nome paciente", "nome usuario", "nome aluno",
+        "nome mae", "nome pai", "nome social", "nome titular", "nome funcionario", "sobrenome",
+        "full name", "first name", "last name", "surname", "firstname", "lastname", "fullname",
+        "customer name", "patient name", "user name", "username", "employee name", "apelido",
+        "assinatura", "signature",
+    )),
+    Category("contact", "contact data", False, (
+        "email", "e mail", "mail", "telefone", "phone", "celular", "cellphone", "mobile",
+        "whatsapp", "fone", "tel", "ddd telefone", "contato", "cel", "telegram", "instagram",
+        "linkedin",
+    )),
+    Category("address", "address or location", False, (
+        "endereco", "address", "logradouro", "cep", "zip", "zipcode", "zip code", "postal code",
+        "bairro", "latitude", "longitude", "lat", "lon", "lng", "geolocalizacao", "geolocation",
+        "gps", "municipio residencia", "cidade residencia", "residencia", "residencial",
+    )),
+    Category("birth", "birth date or age", False, (
+        "nascimento", "data nascimento", "dt nascimento", "dt nasc", "nasc", "birth", "birthdate",
+        "birthday", "date birth", "dob", "idade", "age", "faixa etaria", "age group", "dtnasc",
+    )),
+    Category("online_id", "online identifier", False, (
+        "ip", "ip address", "endereco ip", "mac address", "device id", "imei", "cookie",
+        "cookie id", "advertising id", "user id", "id usuario", "id cliente", "customer id",
+        "patient id", "id paciente",
+    )),
+    Category("financial", "personal financial data", False, (
+        "salario", "salary", "renda", "income", "cartao credito", "credit card", "numero cartao",
+        "card number", "conta bancaria", "conta corrente", "bank account", "agencia conta",
+        "iban", "chave pix", "pix", "score credito", "credit score", "divida", "inadimplente",
+        "negativado", "serasa", "spc", "remuneracao", "wage",
+    )),
+    Category("employment", "job or education of a person", False, (
+        "cargo", "ocupacao", "occupation", "profissao", "profession", "job title", "admissao",
+        "hire date", "demissao", "empregador", "employer", "formacao academica", "curriculo",
+        "resume url", "escol", "nivel escolar",
+    )),
+    Category("demographic", "demographic data", False, (
+        "sexo", "sex", "genero", "gender", "gen", "estado civil", "marital status", "escolaridade",
+        "nacionalidade", "nationality", "naturalidade", "dependentes", "dependents", "filhos",
+    )),
+)
+_BY_ID = {c.id: c for c in CATEGORIES}
+
+# Columns that hold prose: their names say nothing about what people wrote in them.
+_FREE_TEXT = {
+    "text", "texto", "prompt", "completion", "messages", "content", "conteudo", "instruction",
+    "input", "output", "response", "resposta", "pergunta", "question", "answer", "message",
+    "mensagem", "comentario", "comment", "observacao", "observacoes", "conversation",
+    "conversations", "transcript", "transcricao", "chosen", "rejected",
+}
+
+# "endereco_ip" is an address term followed by "ip"; the longest match wins instead.
+_TERMS = sorted(
+    ((tuple(term.split()), c.id) for c in CATEGORIES for term in c.terms),
+    key=lambda t: -len(t[0]),
+)
+_NAME_WORDS = {"nome", "nm", "name"}
+_ID_WORDS = {"id", "cod", "codigo", "uuid", "login"}
+# "cliente_nome", "NM_CANDIDATO"; on their own, these words name a person too ("paciente")
+_PEOPLE = {
+    "cliente", "customer", "client", "paciente", "patient", "candidato", "candidate", "aluno",
+    "aluna", "student", "professor", "teacher", "funcionario", "employee", "colaborador",
+    "motorista", "driver", "passageiro", "passenger", "titular", "beneficiario", "beneficiary",
+    "segurado", "insured", "doador", "donor", "destinatario", "recipient", "remetente", "sender",
+    "responsavel", "guardian", "mae", "mother", "pai", "father", "conjuge", "spouse", "usuario",
+    "user", "medico", "dentista", "socio", "morador", "requerente", "devedor", "fiador",
+    # usual abbreviations
+    "cli", "pac", "alu", "resp", "benef", "cand", "func", "colab", "usr", "mot",
+}
+
+# Words that turn a personal term into something about a thing or a company
+_NOT_PERSONAL = {
+    "produto", "product", "arquivo", "file", "empresa", "company", "cnpj", "fornecedor",
+    "forn", "supplier", "modelo", "model", "loja", "store", "host", "server", "servidor", "template",
+}
+
+
+@dataclass
+class PersonalColumn:
+    column: str
+    category: str
+    label: str
+    sensitive: bool
+    evidence: str = "column name"      # "column name" | "values"
+
+
+@dataclass
+class DataFileReport:
+    path: str
+    status: str                        # "analyzed" | "not_analyzed"
+    reason: str = ""                   # why it was not analyzed
+    total_columns: int = 0
+    columns: list[PersonalColumn] = field(default_factory=list)
+    free_text_columns: list[str] = field(default_factory=list)
+    values_inspected: bool = False
+    tracked_by_git: Optional[bool] = None    # None: not a git repository, or unknown
+
+    def to_dict(self) -> dict:
+        return {
+            "path": self.path,
+            "status": self.status,
+            "reason": self.reason,
+            "totalColumns": self.total_columns,
+            "personalColumns": [
+                {"column": c.column, "category": c.category, "label": c.label,
+                 "sensitive": c.sensitive, "evidence": c.evidence}
+                for c in self.columns
+            ],
+            "freeTextColumns": self.free_text_columns,
+            "valuesInspected": self.values_inspected,
+            "trackedByGit": self.tracked_by_git,
+        }
+
+
+class _NotAnalyzed(Exception):
+    """The message is shown to the user, so it must never contain file contents."""
+
+
+def scan_personal_data(project_path: str, inspect_values: bool = False) -> list[DataFileReport]:
+    root = Path(project_path).resolve()
+    reports = []
+    for path in _data_files(root):
+        report = _scan_file(path, root, inspect_values)
+        if report:
+            reports.append(report)
+    tracked = _git_tracked(root) if reports else None
+    for r in reports:
+        r.tracked_by_git = None if tracked is None else r.path in tracked
+    return reports
+
+
+def _data_files(root: Path) -> Iterable[Path]:
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+        for name in sorted(files):
+            path = Path(folder) / name
+            if path.suffix.lower() in DATA_SUFFIXES and not path.is_symlink():
+                yield path
+
+
+def _scan_file(path: Path, root: Path, inspect_values: bool) -> Optional[DataFileReport]:
+    """Return a report, or None when the file is not a dataset (e.g. a JSON config)."""
+    report = DataFileReport(path=path.relative_to(root).as_posix(), status="analyzed")
+    try:
+        columns, rows = _read(path, _SAMPLE_ROWS if inspect_values else 0)
+        if columns is None:
+            return None
+    except _NotAnalyzed as exc:
+        report.status, report.reason = "not_analyzed", str(exc)
+        return report
+    except Exception as exc:
+        # Parser errors may quote the data: keep only the error type
+        report.status = "not_analyzed"
+        report.reason = f"could not be read ({type(exc).__name__})"
+        return report
+
+    report.total_columns = len(columns)
+    report.values_inspected = inspect_values
+    for column in columns:
+        category = classify_column(column)
+        if category:
+            report.columns.append(
+                PersonalColumn(column, category.id, category.label, category.sensitive))
+        elif _is_plausible_name(column) and set(_words(column)[-1:]) & _FREE_TEXT:
+            report.free_text_columns.append(column)
+    if report.columns:
+        # "nome" alone could name anything; next to a CPF or an e-mail it names a person
+        report.columns += [
+            PersonalColumn(c, "name", _BY_ID["name"].label, False)
+            for c in columns if _words(c) in (["nome"], ["name"])
+        ]
+    if inspect_values:
+        named = {c.column for c in report.columns}
+        for column in columns:
+            if column not in named:
+                for category_id in _classify_values(rows.get(column, [])):
+                    c = _BY_ID[category_id]
+                    report.columns.append(PersonalColumn(
+                        _safe_name(column), c.id, c.label, c.sensitive, "values"))
+    return report
+
+
+# ── column names ──────────────────────────────────────────────────────────────
+
+def _words(column: str) -> list[str]:
+    """"dataNascimento", "DATA_NASCIMENTO" and "Data de Nascimento" → data, nascimento."""
+    text = unicodedata.normalize("NFKD", column.rsplit(".", 1)[-1])
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+    words = re.split(r"[^a-z0-9]+", text.lower())
+    return [w for w in words if w and w not in {"de", "da", "do", "of", "the"}]
+
+
+def classify_column(column: str) -> Optional[Category]:
+    if not _is_plausible_name(column):
+        return None
+    words = _words(column)
+    if "cpf" in words:       # "cpf_cnpj" holds people's numbers too
+        return _BY_ID["document"]
+    if set(words) & _NOT_PERSONAL:
+        return None
+    for term, category_id in _TERMS:
+        n = len(term)
+        if any(tuple(words[i:i + n]) == term for i in range(len(words) - n + 1)):
+            return _BY_ID[category_id]
+    people = set(words) & _PEOPLE
+    if people and (set(words) & (_NAME_WORDS | _ID_WORDS) or len(words) == 1):
+        return _BY_ID["name" if set(words) & _NAME_WORDS or len(words) == 1 else "online_id"]
+    return None
+
+
+def _is_plausible_name(column: str) -> bool:
+    """False for text that looks like data, as in a CSV without a header row."""
+    return (
+        0 < len(column.strip()) <= 64
+        and "@" not in column
+        and not re.search(r"\d{4,}|\d{3}[.\-]\d{3}", column)
+        and len(column.split()) <= 6
+    )
+
+
+def _safe_name(column: str) -> str:
+    return column if _is_plausible_name(column) else "<unnamed column>"
+
+
+# ── values (opt-in) ───────────────────────────────────────────────────────────
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]*[A-Za-z]{2,}")
+_CPF_FORMATTED = re.compile(r"(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)")
+_CPF_PLAIN = re.compile(r"\d{11}")
+_PHONE = re.compile(r"(?<![\d.])(?:\+?55\s?)?\(?[1-9]\d\)?\s?9\d{4}[-\s]\d{4}(?!\d)")
+
+
+def is_valid_cpf(text: str) -> bool:
+    digits = [int(d) for d in re.sub(r"\D", "", text)]
+    if len(digits) != 11 or len(set(digits)) == 1:
+        return False
+    for n in (9, 10):
+        total = sum(d * (n + 1 - i) for i, d in enumerate(digits[:n]))
+        if digits[n] != (total * 10 % 11) % 10:
+            return False
+    return True
+
+
+def _classify_values(values: list[str]) -> list[str]:
+    values = [v for v in values if v.strip()]
+    if not values:
+        return []
+    found = []
+    plain = sum(1 for v in values if _CPF_PLAIN.fullmatch(v.strip()) and is_valid_cpf(v))
+    # One random 11-digit number in 100 passes the check digits, so require most of them to
+    if plain * 2 > len(values) or any(
+        is_valid_cpf(m) for v in values for m in _CPF_FORMATTED.findall(v)
+    ):
+        found.append("document")
+    if any(_EMAIL.search(v) or _PHONE.search(v) for v in values):
+        found.append("contact")
+    return found
+
+
+# ── readers: return ({column names}, {column: sample values}) ─────────────────
+
+Rows = dict[str, list[str]]
+
+
+def _read(path: Path, sample: int) -> tuple[Optional[list[str]], Rows]:
+    suffix = path.suffix.lower()
+    if suffix in _UNSUPPORTED_SUFFIXES:
+        raise _NotAnalyzed(f"{suffix} files are not supported")
+    if suffix in _TABLE_SUFFIXES:
+        return _read_table(path, sample)
+    if suffix == ".parquet":
+        return _read_parquet(path, sample)
+    return _read_json(path, sample)
+
+
+def _decode(path: Path) -> str:
+    """Brazilian exports are often in Windows-1252."""
+    with path.open("rb") as fh:
+        head = fh.read(65536)
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    try:
+        head[: head.rfind(b"\n") + 1 or None].decode("utf-8")
+        return "utf-8-sig"
+    except UnicodeDecodeError:
+        return "cp1252"
+
+
+def _read_table(path: Path, sample: int) -> tuple[list[str], Rows]:
+    with path.open(encoding=_decode(path), errors="replace", newline="") as fh:
+        first = fh.readline(_MAX_LINE)
+        if not first.strip():
+            raise _NotAnalyzed("file is empty")
+        delimiter = max("\t,;|", key=first.count)
+        fh.seek(0)
+        reader = csv.reader(fh, delimiter=delimiter)
+        header = [h.strip() for h in next(reader)]
+        if any(h and not _is_plausible_name(h) for h in header) or all(
+            re.fullmatch(r"[-\d.,\s]*", h) for h in header
+        ):
+            raise _NotAnalyzed("no header row found")
+        rows: Rows = {h: [] for h in header}
+        for i, record in enumerate(reader):
+            if i >= sample:
+                break
+            for h, value in zip(header, record):
+                rows[h].append(value)
+    return [h for h in header if h], rows
+
+
+def _read_parquet(path: Path, sample: int) -> tuple[list[str], Rows]:
+    try:
+        import pyarrow.parquet as pq
+    except ImportError:
+        raise _NotAnalyzed("reading .parquet needs the 'pyarrow' package") from None
+    rows: Rows = {}
+    with pq.ParquetFile(path) as pf:
+        columns = list(pf.schema_arrow.names)
+        if sample:
+            for batch in pf.iter_batches(batch_size=sample):
+                for record in batch.to_pylist():
+                    _flatten(record, rows)
+                break
+    return list(dict.fromkeys([*columns, *rows])), rows
+
+
+def _read_json(path: Path, sample: int) -> tuple[Optional[list[str]], Rows]:
+    rows: Rows = {}
+    if path.suffix.lower() == ".json":
+        if path.stat().st_size > _MAX_JSON_BYTES:
+            raise _NotAnalyzed("JSON file is larger than 50 MB")
+        data = json.loads(path.read_text(encoding=_decode(path)))
+        if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+            return None, {}      # a config or a single document, not a table
+        records = [r for r in data[: _SAMPLE_ROWS] if isinstance(r, dict)]
+    else:
+        records = []
+        with path.open(encoding=_decode(path), errors="replace") as fh:
+            while len(records) < _SAMPLE_ROWS and (line := fh.readline(_MAX_LINE)):
+                if line.strip():
+                    record = json.loads(line)
+                    if isinstance(record, dict):
+                        records.append(record)
+        if not records:
+            raise _NotAnalyzed("no JSON objects found")
+    for record in records:
+        _flatten(record, rows)
+    return list(rows), rows
+
+
+def _flatten(value: object, rows: Rows, prefix: str = "", depth: int = 0) -> None:
+    """Collect values under dotted column names: {"a": {"b": 1}} → "a.b"."""
+    if isinstance(value, dict) and depth < _MAX_DEPTH:
+        for key, item in value.items():
+            _flatten(item, rows, f"{prefix}.{key}" if prefix else str(key), depth + 1)
+    elif isinstance(value, list) and depth < _MAX_DEPTH:
+        for item in value:
+            _flatten(item, rows, prefix, depth + 1)
+        rows.setdefault(prefix, [])
+    elif prefix:
+        rows.setdefault(prefix, []).append("" if value is None else str(value))
+
+
+# ── git ───────────────────────────────────────────────────────────────────────
+
+def _git_tracked(root: Path) -> Optional[set[str]]:
+    try:
+        result = subprocess.run(
+            # fsmonitor could run a program named by the scanned repository's own config
+            ["git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z"],
+            capture_output=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return set(result.stdout.decode("utf-8", "surrogateescape").split("\0"))

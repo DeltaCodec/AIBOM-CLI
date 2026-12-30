@@ -17,12 +17,21 @@ from pathlib import Path, PurePosixPath
 from typing import Iterator, Optional
 from urllib.parse import urlparse
 
+from .origins import (
+    CHAT_LIBRARIES,
+    HTTP_PARTS,
+    REGISTERS_HANDLER,
+    UI_INPUTS,
+    call_origin,
+    handler_param,
+    named_origin,
+)
 from .personal_data import _SKIP_DIRS, DataFileReport, classify_column
 from .textfile import read_text
 from .vendor_resolver import resolve_model_id
 
 _MAX_FILE_BYTES = 50 * 1024 * 1024     # notebooks with embedded images get large
-_MAX_ROUNDS = 4      # how many wrapper functions deep a prompt is followed
+_MAX_ROUNDS = 6      # how many wrapper functions deep a prompt is followed
 
 
 # ── providers ─────────────────────────────────────────────────────────────────
@@ -160,6 +169,27 @@ _LITELLM_PREFIXES = {
     "perplexity": "Perplexity", "huggingface": "Hugging Face", "ollama": LOCAL,
     "ollama_chat": LOCAL, "hosted_vllm": LOCAL,
 }
+# Model classes of agent frameworks
+_AGENT_MODELS = {
+    "OpenAIChat": "OpenAI", "OpenAIModel": "OpenAI", "OpenAIChatModel": "OpenAI", "OpenAIResponses": "OpenAI",
+    "OpenAIServerModel": UNKNOWN, "Claude": "Anthropic", "AnthropicModel": "Anthropic", "Gemini": "Google",
+    "GeminiModel": "Google", "GoogleModel": "Google", "Groq": "Groq", "GroqModel": "Groq", "Ollama": LOCAL,
+    "MistralChat": "Mistral AI", "DeepSeek": "DeepSeek", "Cohere": "Cohere", "AwsBedrock": "AWS (Bedrock)",
+    "LiteLLMModel": UNKNOWN, "LiteLLM": UNKNOWN, "HfApiModel": "Hugging Face", "InferenceClientModel": "Hugging Face",
+    "TransformersModel": LOCAL, "OpenAI": "OpenAI", "Anthropic": "Anthropic", "LLM": UNKNOWN,
+}
+_FRAMEWORKS = {"langchain", "langchain_core", "langchain_community", "langgraph", "llama_index", "agno", "crewai",
+               "smolagents", "pydantic_ai", "langchain_openai", "langchain_groq", "langchain_google_genai"}
+_MODEL_LIKE = re.compile(r"(?i)(?:llm|chat_?model|chain|agent|runnable|assistant|query_engine|chat_engine)$")
+_STATE_KEYS = {"messages", "question", "query", "user_input", "input", "chat_history", "conversation", "user_query",
+               "user_message"}
+# Too common for their name to say whose method it is
+_COMMON_METHODS = {
+    "get", "set", "run", "call", "create", "add", "update", "delete", "send", "post", "put", "execute", "read",
+    "write", "open", "close", "start", "stop", "load", "save", "process", "handle", "invoke", "ainvoke", "stream",
+    "append", "extend", "format", "join", "split", "query", "search", "find", "filter", "list", "items", "keys",
+    "values", "build", "parse", "init", "setup", "reset", "main", "connect", "commit", "fetch", "render", "reply",
+}
 _HTTP_METHODS = {"post", "request", "stream", "urlopen", "Request"}
 _PACKAGES = re.compile(
     r"\b(openai|anthropic|google\.generativeai|google\.genai|google import genai|vertexai|"
@@ -267,6 +297,14 @@ class SentField:
     seen_at: str = ""      # file:line where the name appears
 
 
+@dataclass(frozen=True)
+class Origin:
+    """A place where content comes from people, whatever its variable is called."""
+    kind: str              # "typed" | "message" | "file" | "voice"
+    where: str             # file:line
+    proven: bool = True    # followed step by step, or only connected to the call
+
+
 @dataclass
 class LLMCall:
     file: str
@@ -276,8 +314,9 @@ class LLMCall:
     region: Optional[str] = None           # cloud region written in the code
     model: Optional[str] = None
     floating_alias: Optional[bool] = None
-    content: str = "undetermined"          # "personal" | "undetermined" | "fixed"
+    content: str = "undetermined"          # "personal" | "user_content" | "undetermined" | "fixed"
     fields: list[SentField] = field(default_factory=list)
+    origins: list[Origin] = field(default_factory=list)
     masked: bool = False                   # goes through a function that says it masks data
 
     def to_dict(self) -> dict:
@@ -290,6 +329,7 @@ class LLMCall:
                  "sensitive": f.sensitive, "source": f.source, "seenAt": f.seen_at}
                 for f in self.fields
             ],
+            "userContent": [{"kind": o.kind, "where": o.where, "proven": o.proven} for o in self.origins],
             "maskingFunction": self.masked,
         }
 
@@ -349,8 +389,18 @@ def scan_llm_apis(
     # A function that forwards its argument to an LLM is itself a place where data leaves.
     # Repeat until no new wrapper is found: ask() → send() → client.messages.create()
     functions = {k: v for m in modules for k, v in m.functions.items()}
+    methods: dict[str, list[tuple[str, str]]] = {}
+    for key in functions:
+        if "." in key[1]:
+            methods.setdefault(key[1].rpartition(".")[2], []).append(key)
+    by_path = {m.path: m for m in modules}
     for module in modules:
-        module.functions = functions
+        module.functions, module.methods, module.modules = functions, methods, by_path
+    state: dict[str, Origin] = {}
+    for module in modules:
+        state = module.find_state_origins() | state
+    for module in modules:
+        module.state_origins = state
 
     wrappers: dict[tuple[str, str], _Wrapper] = {}
     for _ in range(_MAX_ROUNDS):
@@ -374,7 +424,19 @@ def scan_llm_apis(
         shown = ", ".join(unseen[:3]) + (", ..." if len(unseen) > 3 else "")
         issues.append(f"{len(unseen)} Python file(s) import an LLM client, but no call to it was "
                       f"recognised ({shown})")
+    _name_unknown_providers(calls, modules)
     return sorted(calls, key=lambda c: (c.file, c.line))
+
+
+def _name_unknown_providers(calls: list[LLMCall], modules: list[_Module]) -> None:
+    """A model received as an argument is from the only provider of the project, when there is one."""
+    known = {c.provider for c in calls} | {u.provider for m in modules for u in m.sdk_providers()}
+    known -= {UNKNOWN}
+    if len(known) == 1:
+        provider = known.pop()
+        for c in calls:
+            if c.provider == UNKNOWN:
+                c.provider, c.country = provider, _COUNTRY.get(provider)
 
 
 def _source_files(root: Path) -> Iterator[Path]:
@@ -425,6 +487,8 @@ class _Wrapper:
 class _Flow:
     """What a value may contain."""
     fields: dict[tuple[str, str], SentField] = field(default_factory=dict)
+    origins: dict[str, Origin] = field(default_factory=dict)      # by kind, the first one found
+    state: bool = False           # what a LangGraph graph was given
     params: set[str] = field(default_factory=set)
     undetermined: bool = False
     masked: bool = False
@@ -472,7 +536,17 @@ class _Module:
         self.scopes: list[tuple[_Scope, list[ast.Call]]] = []
         # Every function in the project, by (file, name); shared by scan_llm_apis()
         self.functions: dict[tuple[str, str], tuple[_Module, _Scope]] = {}
-        self._collect(tree, _Scope(tree, None))
+        self.modules: dict[str, _Module] = {path: self}
+        self.methods: dict[str, list[tuple[str, str]]] = {}       # method name → its definitions
+        self.state_origins: dict[str, Origin] = {}
+        self.top: Optional[_Scope] = None
+        self.handlers: set[str] = set()       # functions given to a chat or web framework
+        self.top = _Scope(tree, None)
+        self._collect(tree, self.top)
+        roots = {v.lstrip(".").split(".")[0] for v in self.imports.values()}
+        self.chat_library = bool(roots & CHAT_LIBRARIES)
+        self.has_ui = any(isinstance(c.func, ast.Attribute) and c.func.attr in UI_INPUTS
+                          for _, calls in self.scopes for c in calls)
 
     # ── collection ────────────────────────────────────────────────────────────
 
@@ -510,6 +584,14 @@ class _Module:
             elif isinstance(child, ast.Call):
                 calls.append(child)
                 f = child.func
+                registered = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+                if registered in REGISTERS_HANDLER or isinstance(f, ast.Call):
+                    for value in (*child.args, *(k.value for k in child.keywords)):
+                        for item in value.elts if isinstance(value, ast.List) else [value]:
+                            if isinstance(item, ast.Name):
+                                self.handlers.add(item.id)
+                            elif isinstance(item, ast.Attribute) and _is_self(item):
+                                self.handlers.add(item.attr)
                 # messages.append({...}) adds to what "messages" holds
                 if (isinstance(f, ast.Attribute) and f.attr in {"append", "extend", "insert"}
                         and child.args):
@@ -574,6 +656,8 @@ class _Module:
         """The literal string a node stands for, when there is a single one."""
         if isinstance(node, ast.Constant):
             return node.value if isinstance(node.value, str) else None
+        if isinstance(node, ast.FormattedValue):
+            return self._text(node.value, scope, depth + 1)
         if isinstance(node, ast.JoinedStr):
             head = node.values[0] if node.values else None
             return self._text(head, scope, depth + 1)
@@ -618,6 +702,15 @@ class _Module:
             if cls == "GenerativeModel" and call.args:
                 model = self._text(call.args[0], scope)
             client = _Client(provider, self._argument(call, {"aws_region", "region"}, scope), model)
+        elif cls in _AGENT_MODELS and root in {"agno", "phi", "pydantic_ai", "smolagents", "llama_index", "crewai"}:
+            client = _Client(_AGENT_MODELS[cls], None, model or (self._text(call.args[0], scope) if call.args else None))
+            if client.provider == UNKNOWN:
+                client.provider = _litellm_provider(client.model)
+        elif re.match(r"[A-Z]|from_|create_|initialize_|load_\w*chain", cls or name):
+            given = [k.value for k in call.keywords if k.arg in {"llm", "model", "chat_model", "agent"}]
+            if cls.startswith(("from_", "create_", "initialize_", "load_")):
+                given += call.args[:2]
+            return next((c for v in given if not isinstance(v, ast.Constant) and (c := self._client(v, scope))), None)
         else:
             return None
 
@@ -626,13 +719,31 @@ class _Module:
                 client.provider = _provider_of_url(self._text(kw.value, scope))
         return client
 
+    def _imported(self, name: str) -> Optional[tuple[_Module, str]]:
+        """(module, name) of something imported from another file of the project."""
+        package, _, original = self.imports.get(name, "").rpartition(".")
+        tail = package.lstrip(".").replace(".", "/")
+        if not tail:
+            return None
+        found = [m for path, m in self.modules.items() if m is not self and (
+            path in (f"{tail}.py", f"{tail}/__init__.py") or path.endswith((f"/{tail}.py", f"/{tail}/__init__.py")))]
+        return (found[0], original) if len(found) == 1 else None
+
     def _client(self, node: ast.AST, scope: _Scope, seen: frozenset = frozenset()) -> Optional[_Client]:
         """The LLM client an expression refers to, following assignments and "a | b" chains."""
         if id(node) in seen or len(seen) > 60:
             return None
         seen = seen | {id(node)}
         if isinstance(node, ast.Call):
-            return self._constructor(node, scope) or self._client(node.func, scope, seen)
+            built = self._constructor(node, scope)
+            if built:
+                return built
+            function = self._resolve(node, scope, self.functions)      # get_llm()
+            if function:
+                module, inner = function
+                found = (module._client(v, inner, seen) for v in inner.returns)
+                return next((c for c in found if c), None)
+            return self._client(node.func, scope, seen)
         if isinstance(node, ast.Attribute):
             if _is_self(node):
                 found = (self._client(v, s, seen) for v, s in self.class_attrs.get(node.attr, []))
@@ -640,6 +751,10 @@ class _Module:
             return self._client(node.value, scope, seen)
         if isinstance(node, ast.Name):
             values, owner = scope.lookup(node.id)
+            if owner is None and (other := self._imported(node.id)):
+                module, name = other
+                found = (module._client(v, module.top, seen) for v in module.top.values.get(name, []))
+                return next((c for c in found if c), None)
             found = (self._client(v, owner, seen) for v in values)
             return next((c for c in found if c), None)
         if isinstance(node, ast.BinOp):
@@ -674,6 +789,10 @@ class _Module:
             bound.update({kw.arg: kw.value for kw in call.keywords if kw.arg})
             return wrapper.client, [v for p, v in bound.items() if p in wrapper.sent]
 
+        if isinstance(call.func, ast.Name):       # qa({"question": q})
+            values, owner = scope.lookup(call.func.id)
+            client = self._client(call.func, scope) if owner and values else None
+            return (client, content) if client else None
         if not isinstance(call.func, ast.Attribute):
             return None
         method = call.func.attr
@@ -708,6 +827,8 @@ class _Module:
                         imported or "twilio" not in roots)):
                     return None      # Twilio also sends SMS with client.messages.create()
                 return _Client(provider if imported else UNKNOWN, None, model), content
+        if method in _CHAIN_METHODS and roots & _FRAMEWORKS and _MODEL_LIKE.search(_last_name(call.func.value)):
+            return _Client(UNKNOWN, None, model), content + self._chain_content(call.func.value, scope)
         return None
 
     def _resolve(self, call: ast.Call, scope: _Scope, table: dict):
@@ -727,7 +848,15 @@ class _Module:
             if found:
                 return found
         owner = self._instance_of(func.value, scope)
-        return self._entry(*owner, "." + func.attr, table) if owner else None
+        found = self._entry(*owner, "." + func.attr, table) if owner else None
+        if found or func.attr in _COMMON_METHODS or func.attr.startswith("__"):
+            return found
+        # self.llm.chat_json(): whatever gave the object, few classes have such a method
+        if isinstance(func.value, ast.Name) and func.value.id in self.imports and not self._imported(func.value.id):
+            return None
+        defined = self.methods.get(func.attr, [])
+        known = [table[k] for k in defined if k in table]
+        return known[0] if known and len(defined) <= (4 if table is not self.functions else 1) else None
 
     def _entry(self, imported: str, local: str, suffix: str, table: dict):
         """Look up a local name, or an imported one: "app.llm.ask" → app/llm.py, "ask"."""
@@ -756,6 +885,10 @@ class _Module:
         if len(values) == 1:
             return self._instance_of(*values[0], depth + 1)
         return None
+
+    def _handles_people(self, scope: _Scope) -> bool:
+        """Whether a function is run by a web or chat framework with what a person sent."""
+        return getattr(scope.node, "name", "") in self.handlers
 
     def _chain_content(self, node: ast.AST, scope: _Scope, depth: int = 0) -> list[ast.AST]:
         """Parts of a LangChain "a | b | llm" chain other than the model itself."""
@@ -800,20 +933,25 @@ class _Module:
                     # On its own, an address may well be a shop's or a hotel's
                     flow.fields.clear()
                     flow.undetermined = True
+                if flow.state and self.state_origins:
+                    flow.origins = self.state_origins | flow.origins
                 is_wrapper_call = self._resolve(call, scope, wrappers) is not None
-                if is_wrapper_call and not flow.fields:
+                if is_wrapper_call and not flow.fields and not flow.origins:
                     continue     # the call inside the wrapper is already listed
                 result = LLMCall(
                     file=self.path, line=call.lineno, provider=client.provider,
                     country=_COUNTRY.get(client.provider), region=client.region,
                     model=client.model, fields=list(flow.fields.values()), masked=flow.masked,
+                    origins=list(flow.origins.values()),
                 )
                 if client.model:
                     resolved = resolve_model_id(client.model)
                     result.floating_alias = resolved.floating_alias if resolved.resolved else None
                 if flow.fields:
                     result.content = "personal"
-                elif not (flow.undetermined or flow.params):
+                elif flow.origins:
+                    result.content = "user_content"
+                elif not (flow.undetermined or flow.params or flow.state):
                     result.content = "fixed"
                 out.append(result)
         return out
@@ -872,9 +1010,16 @@ class _Module:
                 return
             values, owner = scope.lookup(node.id)
             if owner is None:
+                if re.fullmatch(r"(?:flask|quart|bottle)\.request", self.imports.get(node.id, "")):
+                    self._origin(flow, node, "typed")
+                    return
                 flow.undetermined = True          # imported, built-in or defined elsewhere
                 return
             if node.id in owner.params:
+                kind = handler_param(owner.node, node.id, self.chat_library, self._handles_people(owner))
+                if kind:
+                    self._origin(flow, node, kind)
+                    return
                 if owner is scope:
                     flow.params.add(node.id)
                 else:
@@ -884,6 +1029,16 @@ class _Module:
             return
         if isinstance(node, ast.Attribute):
             if self._add(flow, node, node.attr):
+                return
+            chain = _attribute_chain(node).split(".")
+            if node.attr in HTTP_PARTS and chain[-2:-1] and chain[-2] in {"request", "req"}:
+                self._origin(flow, node, "file" if "file" in node.attr.lower() else "typed")
+                return
+            if "session_state" in chain and self.has_ui:
+                self._origin(flow, node, "typed")
+                return
+            if node.attr == "messages" and chain[0] == "state":
+                flow.state = True
                 return
             if _is_self(node):
                 values = self.class_attrs.get(node.attr, [])
@@ -903,12 +1058,14 @@ class _Module:
             keys = [k.value for k in (index.elts if isinstance(index, (ast.List, ast.Tuple))
                                       else [index])
                     if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+            if keys and keys[0] in _STATE_KEYS and _last_name(node.value) == "state":
+                flow.state = True
+                return
             if keys:
                 if not any([self._add(flow, node, k, is_key=True) for k in keys]):
                     # state["raw_resumes"][-1]["content"]: the outer keys may still tell
                     flow.undetermined = True
-                    if isinstance(node.value, (ast.Subscript, ast.Attribute)):
-                        self._trace(node.value, scope, flow, seen)
+                    self._trace(node.value, scope, flow, seen)
                 return
             self._trace(node.value, scope, flow, seen)
             return
@@ -938,6 +1095,10 @@ class _Module:
     def _trace_call(self, node: ast.Call, scope: _Scope, flow: _Flow, seen: set[int]) -> None:
         name = self._dotted(node.func) or getattr(node.func, "attr", "")
         method = name.rpartition(".")[2]
+        kind = call_origin(name, method, self.has_ui, _attribute_chain(node.func))
+        if kind:
+            self._origin(flow, node, kind)
+            return
         if name in {"os.getenv", "os.environ.get"}:
             flow.undetermined = True       # a setting such as CLIENT_ID, not a person's data
             return
@@ -974,6 +1135,8 @@ class _Module:
                 seen.add(id(inner))
                 result = module._flow(inner.returns, inner, seen)
                 flow.fields.update(result.fields)
+                flow.origins = result.origins | flow.origins
+                flow.state |= result.state
                 flow.undetermined |= result.undetermined
                 flow.masked |= result.masked
                 bound = dict(zip(inner.call_params, node.args))
@@ -1003,6 +1166,20 @@ class _Module:
                 if flow.fields[key].category == "online_id":
                     del flow.fields[key]
 
+    def _origin(self, flow: _Flow, node: ast.AST, kind: str, proven: bool = True) -> None:
+        flow.origins.setdefault(kind, Origin(kind, f"{self.path}:{node.lineno}", proven))
+
+    def find_state_origins(self) -> dict[str, Origin]:
+        """What people sent that is given to a LangGraph graph, whose nodes read it as state."""
+        found: dict[str, Origin] = {}
+        if not any(v.startswith("langgraph") or self._imported(k) for k, v in self.imports.items()):
+            return found
+        for scope, calls in self.scopes:
+            for call in calls:
+                if isinstance(call.func, ast.Attribute) and call.func.attr in _CHAIN_METHODS and call.args:
+                    found = self._flow(call.args[:1], scope).origins | found
+        return found
+
     def _names_code(self, name: str, scope: _Scope) -> bool:
         """Whether a name is a class or function rather than a value."""
         if scope.lookup(name)[1] is not None:
@@ -1021,6 +1198,13 @@ class _Module:
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
+
+def _last_name(node: ast.AST) -> str:
+    """"llm" of self.llm, "chain" of chain."""
+    while isinstance(node, (ast.Call, ast.Subscript, ast.Await)):
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+
 
 def _is_self(node: ast.Attribute) -> bool:
     return isinstance(node.value, ast.Name) and node.value.id in {"self", "cls"}

@@ -1,0 +1,110 @@
+"""
+Places where a program receives what people type, say or upload, in Python code.
+
+The name of a variable does not matter here: request.json["x"] was sent by someone.
+"""
+from __future__ import annotations
+
+import ast
+import re
+from typing import Optional
+
+CHAT_LIBRARIES = {
+    "telegram", "telebot", "aiogram", "pyrogram", "telethon", "discord", "nextcord", "disnake", "slack_bolt",
+    "slack_sdk", "chainlit", "twilio", "neonize", "linebot", "botbuilder", "pywa", "lark_oapi", "itchat",
+}
+UI_INPUTS = {
+    "chat_input", "text_input", "text_area", "file_uploader", "audio_input", "camera_input", "ChatInterface",
+    "Chatbot", "Textbox", "MultimodalTextbox",
+}
+# Parts of a web request that the sender fills in
+HTTP_PARTS = {"json", "form", "data", "body", "values", "args", "files", "POST", "GET", "FILES", "query_params", "stream"}
+# Calls that receive functions to run when a person does something
+REGISTERS_HANDLER = {
+    "ChatInterface", "Interface", "click", "submit", "MessageHandler", "CommandHandler", "add_handler",
+    "add_message_handler", "register_message_handler", "register_next_step_handler", "add_url_rule", "add_api_route",
+    "add_event_handler",
+}
+_CALLS = {
+    "typed": {"chat_input", "text_input", "text_area", "get_json", "receive_text", "receive_json"},
+    "file": {"file_uploader", "camera_input", "download_as_bytearray", "download_to_drive", "download_to_memory"},
+    "voice": {"audio_input", "recognize_google", "recognize_whisper", "recognize_sphinx", "receive_bytes"},
+    "message": {"AskUserMessage", "AskFileMessage", "wait_for_message"},
+}
+_VOICE_RECORDING = re.compile(r"(?:^|\.)(?:sounddevice|sd)\.rec$|(?:^|\.)(?:recognizer|\w*recogni[sz]er|r)\.listen$")
+_ROUTES = {"post", "get", "put", "patch", "route", "api_route", "websocket", "api_view"}
+_CHAT_EVENTS = {
+    "on_message", "message", "message_handler", "event", "command", "listen", "on", "slash_command", "hybrid_command",
+    "app_mention", "chat", "shortcut", "action", "view", "handler", "hears", "on_audio_chunk", "on_audio_end",
+}
+_CHAT_FUNCTIONS = {"on_message", "on_message_edit", "on_mention", "on_chat_message", "handle_message", "receive"}
+_CHAT_PARAMS = {"message", "msg", "update", "event", "payload", "body", "interaction", "text_data"}
+# Parameters that the framework fills in, not the person
+_NOT_CONTENT = re.compile(
+    r"^(?:db|session|request|req|response|res|background_tasks?|settings|ctx|context|bot|client|say|ack|respond|logger|"
+    r"token|api_key|user|current_user|limit|offset|page|skip|model|temperature|config|state|self|cls|pk|slug|"
+    r"websocket|ws|service|repo|cache|redis)$|(?:^|_)id$|_ids?$|_service$|_repo$|_client$")
+_NOT_CONTENT_TYPE = re.compile(
+    r"(?:Session|Request|Response|BackgroundTasks|Service|Client|Settings|WebSocket|Repository|Database|Engine)\b"
+    r"|^(?:int|float|bool|UUID|datetime|date)$")
+
+
+def call_origin(name: str, method: str, has_ui: bool, chain: str) -> Optional[str]:
+    """Kind of content that a call receives from a person, or None."""
+    if name == "input" or name.endswith(("Prompt.ask", "click.prompt", "typer.prompt")):
+        return "typed"
+    if name == "sys.stdin.read" or name == "sys.stdin.readline":
+        return "typed"
+    for kind, methods in _CALLS.items():
+        if method in methods:
+            return kind
+    if _VOICE_RECORDING.search(name):
+        return "voice"
+    # request.form.get("x"), await request.json()
+    parts = chain.split(".")
+    for owner, part in zip(parts, parts[1:]):
+        if owner in {"request", "req"} and part in HTTP_PARTS:
+            return "file" if "file" in part.lower() else "typed"
+    return "typed" if "session_state" in parts and has_ui else None
+
+
+def handler_param(function: ast.AST, param: str, chat_library: bool, registered: bool) -> Optional[str]:
+    """Kind of content in a parameter that a web or chat framework fills with what a person sent."""
+    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    marks = {_decorator(d) for d in function.decorator_list}
+    routed, chat = marks & _ROUTES, marks & _CHAT_EVENTS
+    a = function.args
+    arguments = [*a.posonlyargs, *a.args, *a.kwonlyargs]
+    kind = ast.unparse(next((p.annotation for p in arguments if p.arg == param and p.annotation), ast.Constant("")))
+    if chat_library and param in _CHAT_PARAMS and (chat or registered or function.name in _CHAT_FUNCTIONS or re.search(
+            r"Message|Update|Interaction", kind) or param in {"update", "payload"}):
+        return "message"
+    if function.name == "receive" and param == "text_data":
+        return "message"
+    if not (routed or registered or chat and chat_library):
+        return None
+    if _NOT_CONTENT.search(param) or _NOT_CONTENT_TYPE.search(kind.strip("'\"")):
+        return None
+    defaults = dict(zip([p.arg for p in [*a.posonlyargs, *a.args]][::-1], a.defaults[::-1]))
+    defaults |= {p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d}
+    default = ast.unparse(defaults[param]) if param in defaults else ""
+    if re.match(r"(?:\w+\.)?(?:Depends|Security|Header|Cookie)\(", default) or "Depends(" in kind:
+        return None
+    return "file" if "UploadFile" in kind or "File(" in default else "typed"
+
+
+_NAMES = re.compile(
+    r"(?i)^(?:user_?(?:input|message|query|prompt|text|question|request|msg)|question|chat_?history|conversation"
+    r"(?:_?(?:history|text))?|message_?(?:text|body)|incoming_?(?:message|text)|transcript(?:ion)?|human_input|"
+    r"customer_?(?:message|query)|last_user_message|uploaded_files?|pdf_docs)$")
+
+
+def named_origin(name: str) -> bool:
+    """Whether a name says that people wrote the content: weaker than following it to its origin."""
+    return bool(_NAMES.search(name))
+
+
+def _decorator(node: ast.AST) -> str:
+    node = node.func if isinstance(node, ast.Call) else node
+    return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")

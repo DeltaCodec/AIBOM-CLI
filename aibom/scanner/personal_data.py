@@ -158,7 +158,7 @@ _PEOPLE = {
 # Words that turn a personal term into something about a thing or a company
 _NOT_PERSONAL = {
     "produto", "product", "arquivo", "file", "empresa", "company", "cnpj", "fornecedor",
-    "forn", "supplier", "modelo", "model", "loja", "store", "growth", "revenue", "host", "server", "servidor", "template",
+    "forn", "supplier", "modelo", "model", "loja", "store", "growth", "revenue", "statement", "comprehensive", "host", "server", "servidor", "template",
 }
 
 

@@ -440,3 +440,11 @@ def test_companies_seen_only_in_tests_are_not_asked_about():
     section = yaml.safe_load(draft_section(bom))["lgpd"]
     apply_declaration(bom, section, sdk_uses=[SdkUse("tests/a.test.ts", "Google", "x"), SdkUse("src/a.ts", "Groq", "x")])
     assert "Groq" in str(bom["lgpd"]["findings"]) and "Google" not in str(bom["lgpd"]["findings"])
+
+
+def test_declared_place_against_what_the_company_publishes():
+    def with_(processed, **call):
+        entry = {"quem": "Cohere", "pais": "CA", "processado_em": processed, "mecanismo": "clausulas_padrao"}
+        return found(app([sent_call(provider="Cohere", **call)], compartilhado_com=[entry]))
+    assert with_("CA") == {("TRA-1", "confirm")} and with_("US") == set()
+    assert with_("CA", region="ca", regionCountry="CA") == set()                    # the code chose it

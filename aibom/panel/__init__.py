@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from aibom.compliance.lgpd.catalog import country_name
@@ -14,6 +14,7 @@ from aibom.report import describe, gaps, text
 from aibom.scanner.ai_review import redact
 from aibom.scanner.llm_apis import LOCAL, UNKNOWN
 from aibom.scanner.origins import TEST_FILE
+from aibom.scanner.published_places import PUBLISHED
 
 _HERE = Path(__file__).parent
 _ASSETS = _HERE / "assets"
@@ -104,7 +105,7 @@ def _flows(bom: dict, project: Path | None) -> tuple[list[dict], list[dict]]:
     known = {e["provider"]: e.get("providerCountry") for e in services} | {c["provider"]: c.get("providerCountry") for c in calls if not c.get("guessed")}
     providers = [{"name": n, "country": known.get(n), "local": n == LOCAL,
                   "label": [{LOCAL: "Modelo local", UNKNOWN: "Não identificado"}.get(n, n), {LOCAL: "Local model", UNKNOWN: "Unidentified"}.get(n, n)],
-                  "place": list(_COUNTRY.get(known.get(n), ("", "")))} for n in names]
+                  "place": list(_COUNTRY.get(known.get(n), ("", ""))), "published": _published(n)} for n in names]
     flows = []
     for i, n in enumerate(names):
         mine = [c for c in calls if c["provider"] == n]
@@ -156,6 +157,14 @@ def _sent(c: dict, provider: int) -> dict:
 
 _ENGLISH = {"IE": "Ireland", "DE": "Germany", "NL": "Netherlands", "BE": "Belgium", "IT": "Italy", "ES": "Spain", "SE": "Sweden", "FI": "Finland",
             "PL": "Poland", "CH": "Switzerland", "JP": "Japan", "KR": "South Korea", "SG": "Singapore", "IN": "India", "AU": "Australia", "CL": "Chile", "MX": "Mexico"}
+
+
+def _published(provider: str) -> dict | None:
+    """What the company itself publishes about the place, with the page and the day it was read."""
+    p = PUBLISHED.get(provider)
+    return None if p is None else {
+        "kind": p.kind_on(date.today()), "in": list(_place(p.processed)), "stored": list(_place(p.stored)) if p.stored else None,
+        "note": list(p.note), "url": p.url, "read": [f"{p.read[8:]}/{p.read[5:7]}/{p.read[:4]}", p.read], "old": (date.today() - date.fromisoformat(p.read)).days > 180}
 
 
 def _place(code: str | None) -> tuple[str, str]:

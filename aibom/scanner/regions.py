@@ -30,10 +30,26 @@ _GOOGLE_REGION = re.compile(r"\b(?:us|europe|asia|southamerica|northamerica|aust
 _VERTEX = re.compile(r"(?i)vertex|aiplatform")
 _VERTEX_GLOBAL = re.compile(r"""["'`]global["'`]|https://aiplatform\.googleapis\.com""")
 _VERTEX_CHOSEN = re.compile(r"\}-aiplatform\.googleapis\.com")             # the address is put together from a setting
-_OPENAI_HOST = re.compile(r"https://([a-z]{2})\.api\.openai\.com")
+# (common address, address of a region): the code chooses a region by calling the second one
+_HOSTS = {
+    "OpenAI": (r"//api\.openai\.com", r"//([a-z]{2})\.api\.openai\.com"),
+    "Mistral AI": (r"//api\.mistral\.ai", r"//api\.([a-z]{2})\.mistral\.ai"),
+    "OpenRouter": (r"//openrouter\.ai/api", r"//([a-z]{2})\.openrouter\.ai"),
+    "Deepgram": (r"//api\.deepgram\.com", r"//api\.([a-z]{2})\.deepgram\.com"),
+    "AssemblyAI": (r"//api\.assemblyai\.com", r"//api\.([a-z]{2})\.assemblyai\.com"),
+    "ElevenLabs": (r"//api\.elevenlabs\.io", r"//api\.([a-z]{2})\.residency\.elevenlabs\.io"),
+    "Together AI": (r"//api\.together\.(?:ai|xyz)", r"//([a-z]{2})-api\.together\.ai"),
+    "Fireworks AI": (r"//api\.fireworks\.ai", r"//([a-z]{2})\.api\.fireworks\.ai"),
+    "xAI": (r"//api\.(?:x\.ai|grok\.com)", r"//([a-z]{2})\.api\.(?:x\.ai|grok\.com)"),
+}
+_HOSTS = {p: (re.compile(a), re.compile(b)) for p, (a, b) in _HOSTS.items()}
+_DASHSCOPE = re.compile(r"//dashscope(-intl|-us)?\.aliyuncs\.com")
+_ANTHROPIC_GEO = re.compile(r"""inference_geo["']?\s*[:=]\s*["'](us|global)["']""")
+_COMMON = "common address"      # it chooses no region, and says that another file's region is not the only one
 # "us.anthropic.claude-...": Bedrock routes the request among the regions of that part of the world
 _BEDROCK_PROFILE = re.compile(r"^(global|us|eu|apac|jp|au|ca)\.(?=[a-z0-9]+\.)")
-_PARTS = {"us": "US", "eu": "EU", "jp": "JP", "au": "AU", "ca": "CA", "gb": "GB", "in": "IN", "kr": "KR", "sg": "SG", "ae": "AE"}
+_PARTS = {"us": "US", "eu": "EU", "jp": "JP", "au": "AU", "ca": "CA", "gb": "GB", "in": "IN", "kr": "KR", "sg": "SG", "ae": "AE",
+          "cn": "CN", "br": "BR"}
 
 
 def place_of(region: Optional[str]) -> Optional[str]:
@@ -48,20 +64,23 @@ def place_of(region: Optional[str]) -> Optional[str]:
     return _AWS.get(region) or _GOOGLE.get(region) or ("US" if re.match(r"us-[a-z]", region) else None)
 
 
-_SIGN = {"AWS (Bedrock)": re.compile(r"(?i)bedrock"), "Google": _VERTEX, "OpenAI": _OPENAI_HOST}
+_SIGN = {"AWS (Bedrock)": re.compile(r"(?i)bedrock"), "Google": _VERTEX, "Anthropic": _ANTHROPIC_GEO}
 
 
 def may_use_project_region(provider: str, text: str) -> bool:
     """A Gemini call with a key of AI Studio has nothing to do with the region of Vertex in another file."""
-    return provider == "AWS (Bedrock)" or provider in _SIGN and bool(_SIGN[provider].search(text))
+    return provider == "AWS (Bedrock)" or provider in _HOSTS or provider in _SIGN and bool(_SIGN[provider].search(text))
 
 
 def project_region(provider: str, texts: dict[str, str]) -> Optional[str]:
     """The only region of the files about *provider*: it is often in a settings file, away from the calls."""
     sign = _SIGN.get(provider)
-    found = {_regions(provider, text) for text in texts.values() if sign and sign.search(text)} if sign else set()
-    found = {r for regions in found for r in regions}
-    return found.pop() if len(found) == 1 else None
+    return _only({r for text in texts.values() if not sign or sign.search(text) for r in _regions(provider, text)})
+
+
+def _only(found: set[str] | frozenset[str]) -> Optional[str]:
+    region = next(iter(found)) if len(found) == 1 else None
+    return None if region == _COMMON else region
 
 
 def written_region(provider: str, model: Optional[str], text: str) -> Optional[str]:
@@ -69,8 +88,9 @@ def written_region(provider: str, model: Optional[str], text: str) -> Optional[s
     profile = _BEDROCK_PROFILE.match(model or "") if provider == "AWS (Bedrock)" else None
     if profile:
         return profile[1]
-    found = _regions(provider, text)
-    return next(iter(found)) if len(found) == 1 else None
+    if provider == "Maritaca AI":
+        return "br" if (model or "").endswith("-br-sp") else None
+    return _only(_regions(provider, text))
 
 
 def _regions(provider: str, text: str) -> frozenset[str]:
@@ -81,4 +101,11 @@ def _regions(provider: str, text: str) -> frozenset[str]:
         if _VERTEX_CHOSEN.search(text) and not found:
             return frozenset()
         return found | {GLOBAL} if _VERTEX_GLOBAL.search(text) else found
-    return frozenset(_OPENAI_HOST.findall(text)) if provider == "OpenAI" else frozenset()
+    if provider == "Alibaba (Qwen)":
+        return frozenset({"": "cn", "-intl": "sg", "-us": "us"}[m] for m in _DASHSCOPE.findall(text))
+    if provider == "Anthropic":
+        return frozenset(_ANTHROPIC_GEO.findall(text))
+    if provider in _HOSTS:
+        common, regional = _HOSTS[provider]
+        return frozenset(r for r in regional.findall(text) if place_of(r)) | ({_COMMON} if common.search(text) else set())
+    return frozenset()

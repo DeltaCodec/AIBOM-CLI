@@ -87,6 +87,9 @@ _LGPD_EN = [         # Portuguese phrase → English
      r"Say where \1 processes the data (processado_em), according to the contract or the account."),
     (r" O código usa a região (.+)\.$", r" The code uses the region \1."),
     (r"Declarado que (.+) processa os dados em (.+), mas o código usa a região (.+)\.$", r"\1 is declared as processing the data in \2, but the code uses the region \3."),
+    (r" Página oficial da empresa sobre isso: (\S+)$", r" The company's official page about it: \1"),
+    (r"Declarado que (.+) processa os dados em (.+), mas o código não escolhe região e a empresa publica que, nesse caso, processa em (.+)\.$",
+     r"\1 is declared as processing the data in \2, but the code chooses no region and the company publishes that it then processes in \3."),
     (r"Declarado sem transferência, mas (.+) processa os dados fora do Brasil \((.+)\)\.", r"Declared without a transfer, but \1 processes the data outside Brazil (\2)."),
     (r"(.+) processa os dados fora do Brasil \((.+)\): informe o mecanismo da transferência\.", r"\1 processes the data outside Brazil (\2): say the transfer mechanism."),
     (r"(.+) é de fora, mesmo processando no Brasil: confirme no contrato se alguém tem acesso de outro país\. Se tiver, informe o mecanismo; se não, use "

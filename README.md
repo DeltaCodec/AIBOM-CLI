@@ -211,6 +211,7 @@ From then on, `veribom scan` compares the answers with the code and reports, in 
 Answers can be written naturally: `Execução de contrato`, `31/12/2028`, `EUA`, `ChatGPT`. What is not understood is asked
 again, never guessed. `pais` is the country of the company, and
 `processado_em` where the data is processed, according to the contract: the code shows at most the region it asks for.
+When it asks for none, veribom shows what the company publishes, with the link and the day it was read.
 When the code does not say which AI it calls, tell it with the file: `onde: src/llm/client.ts`.
 
 Declared files and calls no longer count as findings on their own. Fields flagged by mistake can

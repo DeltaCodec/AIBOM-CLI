@@ -6,6 +6,7 @@ from datetime import date
 from typing import Iterator
 
 from aibom.scanner.llm_apis import UNKNOWN
+from aibom.scanner.published_places import FIXED, PUBLISHED
 
 from .catalog import (
     ADEQUATE_COUNTRIES,
@@ -240,9 +241,11 @@ def _place(s: Sharing, calls: list[dict]) -> Iterator[Finding]:
     for c in calls:
         if c.get("regionCountry"):
             regions.setdefault(c["region"], []).append(f"{c['file']}:{c['line']}")
+    published = next((PUBLISHED[c["provider"]] for c in calls if c["provider"] in PUBLISHED), None)
     if not s.processed:
         if "processado_em" not in s.unclear and s.country != "BR":
-            hint = f" O código usa a região {', '.join(sorted(regions))}." if regions else ""
+            hint = f" O código usa a região {', '.join(sorted(regions))}." if regions else (
+                f" Página oficial da empresa sobre isso: {published.url}" if published else "")
             yield Finding("TRA-1", PENDING, f"Informe onde {s.who} processa os dados (processado_em), segundo o contrato ou a conta.{hint}")
     else:
         places = {c["region"]: c["regionCountry"] for c in calls if c.get("regionCountry")}
@@ -251,6 +254,10 @@ def _place(s: Sharing, calls: list[dict]) -> Iterator[Finding]:
             named = ", ".join(f"{r} ({country_name(p)})" for r, p in sorted(other.items()))
             yield Finding("TRA-1", CONFIRM, f"Declarado que {s.who} processa os dados em {', '.join(country_name(p) for p in s.processed)}, mas o código "
                                             f"usa a região {named}.", evidence=[e for r in sorted(other) for e in regions[r]][:5])
+        if published and published.kind_on(date.today()) == FIXED and any(not c.get("region") for c in calls) and not _covers(s.processed, published.processed):
+            yield Finding("TRA-1", CONFIRM, f"Declarado que {s.who} processa os dados em {', '.join(country_name(p) for p in s.processed)}, mas o código não "
+                                            f"escolhe região e a empresa publica que, nesse caso, processa em {country_name(published.processed)}.",
+                          evidence=[f"{published.url} ({published.read})"])
     yield from _transfer(s)
 
 

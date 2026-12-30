@@ -127,7 +127,7 @@ it means in your project. It is always listed, whatever you choose:
 user_input: review     # review (default) | personal (a clinic) | ignore (a tool for developers)
 ```
 
-What cannot be followed, which today includes JavaScript and TypeScript, is shown as unknown, and the
+This is done in Python, JavaScript and TypeScript. What cannot be followed is shown as unknown, and the
 verdict is then never `COMPLIANT`. A language model can read the rest:
 
 ```bash
@@ -173,12 +173,11 @@ written in prose.
 Hosted models are part of the supply chain too. `scan` lists each provider and model a project
 uses as a component of the BOM and of the SPDX export: who supplies it, where that company is
 based, who trained the model, whether the version is pinned, and whether personal data was found
-going to it. Python calls are analyzed in full. In JavaScript and TypeScript only the provider is
-identified, from the library or address used.
+going to it. Python, JavaScript and TypeScript are analyzed.
 
 #### Data sent to LLM APIs
 
-`scan` finds calls to LLM APIs in Python files and notebooks (OpenAI, Anthropic, Google,
+`scan` finds calls to LLM APIs in Python files and notebooks, JavaScript and TypeScript (OpenAI, Anthropic, Google,
 Bedrock, Azure, Mistral, LangChain, LiteLLM and OpenAI-compatible endpoints, among others)
 and follows what the code puts in them, including through your own helper functions. Each
 finding gives the file and line, the provider, the country where that company is based, the
@@ -186,9 +185,10 @@ model, and the personal data fields, judging by their names.
 
 - Calling an LLM is not a problem in itself. Only personal data that may be sent to an
   external provider changes the verdict to `NEEDS ATTENTION`.
-- Content that cannot be followed, such as whatever a user types, is "not determined".
+- Content that cannot be followed is "not determined".
 - The provider's country is not proof of where data is processed. Check your contract.
-- JavaScript and TypeScript are not analyzed; files that use an LLM SDK are listed as such.
+- When the code does not show the whole path, a finding is marked as likely. It may be wrong.
+- Bundled or minified JavaScript and other languages are not followed.
 
 ### `veribom lgpd init [PROJECT_PATH]`
 

@@ -191,6 +191,9 @@ class _File:
         self.about_videos = bool(re.search(r"(?i)youtube", text))
         self.chat_library = bool(_CHAT_LIBRARY.search(" ".join(_IMPORT.findall(text))))
         self.setters: dict[str, str] = {}                    # setInput → input
+        self.states: dict[str, _Function] = {}               # input → where it is declared
+        self.props: list[tuple[str, str]] = []               # (name given to a component, function)
+        self.default = ""                                    # export default run
         self.top = _Function(self, None, "", None)
         self._collect(self.tree.root_node, self.top)
 
@@ -227,6 +230,12 @@ class _File:
                 self._note_call(child, scope)
             elif kind == "member_expression":
                 scope.reads.append(child)
+            elif kind == "jsx_attribute" and len(child.named_children) == 2:          # onSend={handleSend}
+                given = child.named_children[1].named_children
+                if given and given[0].type == "identifier":
+                    self.props.append((_text(child.named_children[0]), _text(given[0])))
+            elif kind == "export_statement" and (d := child.child_by_field_name("value")) is not None and d.type == "identifier":
+                self.default = _text(d)
             elif kind == "public_field_definition" and child.child_by_field_name("value") is not None:
                 self.top.values.setdefault("this." + _text(child.child_by_field_name("name")), []).append(
                     (child.child_by_field_name("value"), ""))
@@ -281,6 +290,12 @@ class _File:
         if inner.name == "handler" and "exports" in _text(parent)[:20] and parent is not None \
                 and parent.type == "assignment_expression":
             inner.param_kind[0] = "typed"            # AWS Lambda
+        if inner.name == "handler" and parent is not None and parent.type == "pair" and "_generated/server" in self.text:
+            holder = parent.parent.parent if parent.parent is not None else None       # Convex: action({ args, handler })
+            called = _text(holder.parent.child_by_field_name("function")) if holder is not None and holder.parent else ""
+            if called in ("action", "mutation", "query"):
+                inner.param_kind[1] = "typed"
+            return
         if parent is None or parent.type != "arguments" or parent.parent is None:
             return
         call = parent.parent
@@ -328,6 +343,7 @@ class _File:
         if target.type == "array_pattern" and "useState" in _text(value)[:20] and len(target.named_children) == 2:
             state, setter = map(_text, target.named_children)
             self.setters[setter] = state
+            self.states[state] = scope
         if value.type in _FUNCTIONS:
             return
         self._bind(target, value, scope)
@@ -397,6 +413,27 @@ class _Project:
             for fn in f.functions:
                 if fn.name:
                     self.by_name.setdefault(fn.name, []).append(fn)
+        self.props: dict[str, list[_Function]] = {}
+        for f in files.values():
+            for prop, given in f.props:
+                known = [x for x in self.by_name.get(given, []) if x.file is f] or self.by_name.get(given, [])[:1]
+                self.props.setdefault(prop, []).extend(x for x in known if x not in self.props.get(prop, []))
+        # Set in one component, kept in another: setInput(e.target.value) with the state in a context
+        self.set_elsewhere: dict[tuple[str, str], list[tuple[Node, _Function]]] = {}
+        homes: dict[str, list[_File]] = {}
+        for f in files.values():
+            for setter in f.setters:
+                homes.setdefault(setter, []).append(f)
+        for f in files.values():
+            for fn in f.functions:
+                for call in fn.calls:
+                    setter = _text(call.child_by_field_name("function"))
+                    if setter in homes and setter not in f.setters and len(homes[setter]) == 1:
+                        given = call.child_by_field_name("arguments")
+                        if given is not None and given.named_children:
+                            home = homes[setter][0]
+                            self.set_elsewhere.setdefault((home.path, home.setters[setter]), []).append(
+                                (given.named_children[0], fn))
         self.langchain = any(re.match(r"@?langchain|llamaindex|@mastra|@openai/agents", m)
                              for f in files.values() for m, _ in f.imports.values())
         self.known = {p for f in files.values() for p in f.providers} - {LOCAL, UNKNOWN}
@@ -421,14 +458,17 @@ class _Project:
                 module, name = file.imports[method]
                 home = self.module(file, module)
                 if home:
-                    wanted = PurePosixPath(home.path).stem if name == "default" else name
+                    wanted = (home.default or PurePosixPath(home.path).stem) if name == "default" else name
                     found = [f for f in home.functions if f.name in (wanted, method)]
                     return found[:1] or [f for f in self.by_name.get(method, [])][:1]
                 return []
             here = [f for f in file.functions if f.name == method][:1]
             if not here and len(method) > 6 and method not in _COMMON and not method.startswith("set"):
                 elsewhere = self.by_name.get(method, [])          # <Form generateResponse={generateResponse} />
-                return elsewhere if len(elsewhere) == 1 else []
+                if len(elsewhere) == 1:
+                    return elsewhere
+            if not here and len(self.props.get(method, [])) <= 4:
+                return self.props.get(method, [])
             return here
         first = root.partition(".")[0]
         if first in file.imports and root == first:
@@ -523,6 +563,9 @@ class _Project:
             if not url.strip() and sent and method in _HTTP and hosts and re.search(r"\bbody\b", _text(sent[0])):
                 # An address chosen elsewhere, in a file that holds the addresses of AI services
                 return _Client(hosts[0] if len(hosts) == 1 else UNKNOWN, model), sent
+            by_key = re.search(r"(?i)env\.\w*(OPENAI|ANTHROPIC|GROQ|GEMINI|MISTRAL|DEEPSEEK|OPENROUTER)\w*(?:KEY|TOKEN)", file.text)
+            if by_key and not url.strip() and sent and method in _HTTP and re.search(r"\bbody\b", _text(sent[0])):
+                return _Client(UNKNOWN, model), sent       # fetch(process.env.API_URL, ...) with the key of an AI service
             if _ENDPOINT.search(url) or not url.strip().startswith("/") and self._looks_like_chat(sent, fn):
                 return _Client(UNKNOWN, model), sent
         if len(given) > 1 and _ENDPOINT.search(file.text):         # providerFetch(name, `${base}/chat/completions`, {...})
@@ -766,6 +809,9 @@ class _Project:
                 inner = self.trace(value, owner, taken or key)
                 for position, k in inner.params:
                     self._from_callers(out, owner, position, k)
+        if fn.file.states.get(name) is owner:
+            for value, setter in self.set_elsewhere.get((fn.file.path, name), [])[:6]:
+                out.add(self.trace(value, setter), with_params=False)
         if re.search(r"(?i)recogni", name):
             self._origin(out, node, "voice", fn)
         return out
@@ -787,7 +833,7 @@ class _Project:
     def _trace_member(self, node: Node, fn: _Function, key: str) -> _Value:
         out = _Value()
         name = _text(node.child_by_field_name("property"))
-        if named_origin(name, _text(fn.node)[:20_000]):
+        if name != "history" and named_origin(name, _text(fn.node)[:20_000]):
             out.named["typed"] = Origin("typed", f"{fn.file.path}:{node.start_point[0] + 1}", False)
         if self._field(out, node, name, fn):
             return out

@@ -47,6 +47,7 @@ _TEXT = {
 _CATEGORIES = {      # id: (Portuguese, English)
     "typed": ("o que as pessoas digitam", "what people type"), "message": ("mensagens", "messages"),
     "file": ("arquivos enviados", "uploaded files"), "voice": ("voz", "voice"),
+    "page": ("conteúdo da página aberta", "content of the open page"),
     "health": ("saúde", "health"), "biometric": ("biometria", "biometrics"), "religion": ("religião", "religion"),
     "race_or_ethnicity": ("raça ou etnia", "race or ethnicity"),
     "political_opinion": ("opinião política", "political opinion"), "sexual_life": ("vida sexual", "sexual life"),

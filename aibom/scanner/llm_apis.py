@@ -684,17 +684,22 @@ class _Module:
         self.defined_in: dict[str, list[str]] = {}                # function → files that define it
         self.state_origins: dict[str, Origin] = {}
         self.top: Optional[_Scope] = None
+        self.added: list[tuple[str, ast.AST, _Scope]] = []        # history.append(x) inside a function
         self._homes: dict[str, Optional[tuple[_Module, str]]] = {}
         self._clients: dict[tuple[int, int], Optional[_Client]] = {}
         self.registered: list[tuple[str, str]] = []       # (what receives it, function)
         self.looped: set[int] = set()         # calls inside "while": a conversation in the terminal
         self.from_github = any(isinstance(n, ast.Constant) and isinstance(n.value, str)
                                and n.value.lower() == "x-github-event" for n in ast.walk(tree))
-        self.about_videos = any(re.search("youtube|yt_dlp|pytube|moviepy|bilibili|feedparser", v) for v in self.imports.values()) or bool(
-            re.search(r"(?i)video|youtube|podcast|subtitle", path))
         self.frameworks = False               # whether the project uses an agent framework
         self.top = _Scope(tree, None)
         self._collect(tree, self.top)
+        self.about_videos = any(re.search("youtube|yt_dlp|pytube|moviepy|bilibili|feedparser", v) for v in self.imports.values()) or bool(
+            re.search(r"(?i)video|youtube|podcast|subtitle", path))
+        for name, value, scope in self.added:
+            if name in self.top.values and name not in scope.params and all(
+                    any(v is value for _, value, _ in self.added) for v in scope.values.get(name, [])):
+                self.top.values[name].append(value)
         roots = {v.lstrip(".").split(".")[0] for v in self.imports.values()}
         self.chat_library = bool(roots & CHAT_LIBRARIES)
         # Functions given to a chat or web framework. "submit" is also how threads are started
@@ -758,6 +763,8 @@ class _Module:
                 if (isinstance(f, ast.Attribute) and f.attr in {"append", "extend", "insert"}
                         and child.args):
                     self._bind(f.value, child.args[-1], scope)
+                    if isinstance(f.value, ast.Name) and scope is not self.top:
+                        self.added.append((f.value.id, child.args[-1], scope))
             if isinstance(child, ast.ClassDef):
                 cls = child.name
                 self.classes.add(cls)
@@ -1284,6 +1291,9 @@ class _Module:
                 self._trace(value, owner, flow, seen)
             return
         if isinstance(node, ast.Attribute):
+            if node.attr == "full_name" and "repo" in _full_chain(node.value).lower():
+                flow.undetermined = True
+                return
             if self._add(flow, node, node.attr):
                 return
             chain = _full_chain(node).split(".")
@@ -1314,6 +1324,9 @@ class _Module:
             keys = [k.value for k in (index.elts if isinstance(index, (ast.List, ast.Tuple))
                                       else [index])
                     if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+            if keys == ["full_name"] and "repo" in _full_chain(node.value) + str(ast.dump(node.value)).lower():
+                flow.undetermined = True      # payload["repository"]["full_name"]
+                return
             if keys and named_origin(keys[0], scope.code):
                 flow.named.setdefault("typed", Origin("typed", f"{self.path}:{node.lineno}", False))
             if keys and _last_name(node.value) == "state":
@@ -1483,6 +1496,8 @@ def personal_name(name: str, is_key: bool = False) -> Optional[Category]:
     if "age" in words and set(words) & {"max", "min", "ms", "days", "hours", "seconds", "minutes", "cache", "message"}:
         return None              # maxAgeMs: how old a file is
     category = classify_column(name)
+    if category is None and words[-1] in {"info", "details"} and len(words) > 1:
+        category = classify_column("_".join([*words[:-1], "data"]))      # resumeInfo
     if category is None:
         return None
     # "_client" is usually a connection and "User" a chat role: one word that names

@@ -145,6 +145,9 @@ def named_origin(name: str, around: str = "") -> bool:
     """
     if re.match(r"(?i)^user_?(?:message|msg|text)$", name) and _ROLE.search(around):
         return False
+    if name == "history" and re.search(r"\brole\b|(?i:messages|chat|conversation)", around) and not re.search(
+            r"(?i)\bgit|commit", around):
+        return True
     return bool(_NAMED.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower().lstrip("_")))
 
 

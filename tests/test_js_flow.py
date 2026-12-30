@@ -71,3 +71,34 @@ def test_code_that_never_ends_or_is_broken(tmp_path):
     calls = scan(tmp_path, {"src/ai.ts": AI, "src/a.js": "import { ask } from './ai';\n" + chain + "ask(f0(z));\nconst = ;\n",
                             "src/bundle.js": "import OpenAI from 'openai';" + "x" * 500_000})
     assert {c.content for c in calls} == {"undetermined"}
+
+
+@pytest.mark.parametrize("files", [
+    # a function handed to a component under another name
+    {"src/Chat.jsx": "import { ask } from './ai';\nimport { Box } from './Box';\nexport function Chat() { const go = async (c) => { await ask(c) };\n"
+                     "  return <Box onSend={go} />; }\n",
+     "src/Box.jsx": "export function Box({ onSend }) { const [z, setZ] = useState('');\n"
+                    "  return <form onSubmit={() => onSend(z)}><input onChange={(e) => setZ(e.target.value)} /></form>; }\n"},
+    # a default export imported under another name, and state kept in a context
+    {"src/run.js": "import { ask } from './ai';\nasync function run(x) { return ask(x); }\nexport default run;\n",
+     "src/Ctx.jsx": "import runChat from './run';\nexport const Ctx = () => { const [words, setWords] = useState('');\n"
+                    "  const go = () => runChat(words); return <C.Provider value={{ setWords, go }} />; }\n",
+     "src/App.jsx": "import { Ctx } from './Ctx';\nimport { Main } from './Main';\n",
+     "src/Main.jsx": "export const Main = () => { const { setWords } = useContext(C);\n"
+                     "  return <input onChange={(e) => setWords(e.target.value)} />; }\n"},
+])
+def test_content_is_followed_across_components(tmp_path, files):
+    assert "typed" in {k for k, _, _ in origins(scan(tmp_path, {"src/ai.ts": AI, **files}))}
+
+
+def test_address_in_a_setting_with_the_key_of_an_ai_service(tmp_path):
+    calls = scan(tmp_path, {"a.js": "const url = process.env.API_URL;\nexport const go = (p) => fetch(url, { method: 'POST',\n"
+                                    "  headers: { Authorization: `Bearer ${process.env.OPENAI_KEY}` }, body: JSON.stringify(p) });\n"})
+    assert [c.provider for c in calls] == ["unknown provider"]
+
+
+@pytest.mark.parametrize("code", ["git(['blame', '--line-porcelain']);\nconst email = blame();\nask(email);\n",
+                                  "const maxAgeMs = 5;\nask(`Files older than ${maxAgeMs}`);\n"])
+def test_names_that_are_not_about_users(tmp_path, code):
+    calls = scan(tmp_path, {"src/ai.ts": AI, "src/a.ts": "import { ask } from './ai';\n" + code})
+    assert not [f for c in calls for f in c.fields]

@@ -95,6 +95,12 @@ def _count(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
+def provider_name(provider: str, lang: str) -> str:
+    if provider == "unknown provider":
+        return "um fornecedor não identificado" if lang == "pt" else "an unidentified provider"
+    return provider
+
+
 def describe(a: dict, lang: str) -> Item:
     """One action of bom["firstActions"] in words."""
     pt = lang == "pt"
@@ -146,12 +152,12 @@ def describe(a: dict, lang: str) -> Item:
         if a.get("by"):
             fields += (". Quem apontou foi um LLM" if pt else ". Pointed out by a language model")
             fields += ("" if a["supported"] else ", sem prova no código" if pt else ", without evidence in the code")
-        return Item(a["level"], (f"Confira os dados pessoais enviados a {a['provider']}" if pt else
-                                 f"Check the personal data sent to {a['provider']}"), fields + sensitive,
+        return Item(a["level"], (f"Confira os dados pessoais enviados a {provider_name(a['provider'], lang)}" if pt else
+                                 f"Check the personal data sent to {provider_name(a['provider'], lang)}"), fields + sensitive,
                     (f"veja {a['where'] or 'o código'}; retire o que não for necessário ou declare" if pt else
                      f"see {a['where'] or 'the code'}; remove what is not needed, or declare it"))
     if kind == "user_content":
-        to = ", ".join(a["providers"][:3])
+        to = ", ".join(provider_name(p, lang) for p in a["providers"][:3])
         what = ", ".join(_in_words(a["origins"], lang))
         proof = ("" if a["proven"] else " (o caminho entre os dois não foi visto no código)" if pt and not a["linked"] else
                  " (the path between the two was not seen in the code)" if not a["linked"] else " (ligação provável, não provada)" if pt else " (likely connected, not proven)")
@@ -234,8 +240,8 @@ def ai_use(bom: dict, lang: str) -> list[str]:
             lines.append(f"{name}: {', '.join(_in_words(doubtful[provider]['categories'], lang))} "
                          + ("(a confirmar: sem prova no código)" if pt else "(to confirm: no evidence in the code)"))
         elif all(e["personalData"] == "none found" for e in services):
-            lines.append(f"{name}: " + ("nenhum dado pessoal visto nas chamadas" if pt else
-                                        "no personal data seen in the calls"))
+            lines.append(f"{name}: " + ("só texto fixo nas chamadas encontradas" if pt else
+                                        "only fixed text in the calls that were found"))
         else:
             lines.append(f"{name}: " + ("NÃO SEI que dados recebe" if pt else "UNKNOWN what data it receives"))
     for provider, f in doubtful.items():

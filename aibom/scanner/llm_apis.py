@@ -132,7 +132,7 @@ _CREATE_PARENTS = {
 _AMBIGUOUS_IN_CODE = {
     "cid", "rg", "race", "fingerprint", "zip", "ip", "address", "lat", "lon", "lng", "gen", "cel", "tel", "mail",
     "mobile", "signature", "assinatura", "iris", "cns", "imc", "spc", "nis", "nit", "pix",
-    "contato", "inscricao", "matricula", "documento", "digital", "facial", "cookie",
+    "contato", "inscricao", "matricula", "documento", "documentos", "digital", "facial", "cookie",
     "occupation", "retina", "title", "disease", "diseases", "doenca", "doencas", "igreja", "partido", "instagram", "linkedin", "telegram", "whatsapp", "exame", "laudo",
 }
 
@@ -484,6 +484,8 @@ def _same_project(calls: list[LLMCall], texts: dict[str, str]) -> None:
     if any(c.content in ("personal", "user_content") for c in out):
         return
     unknown = [c for c in out if c.content == "undetermined"]
+    # A project that talks to people and whose calls hold only fixed text most likely has a call that was missed
+    unknown = unknown or [c for c in out if c.content == "fixed"]
     found = conversations(texts) if unknown else {}
     for c in unknown if found else ():
         c.content = "user_content"
@@ -697,6 +699,7 @@ class _Scope:
 class _Module:
     def __init__(self, path: str, tree: ast.Module, data_files: list[DataFileReport]):
         self.path, self.tree = path, tree
+        self.openai_address: Optional[str] = None
         self.data_files = data_files
         self.imports: dict[str, str] = {}
         self.classes: set[str] = set()
@@ -872,6 +875,14 @@ class _Module:
             if self._dotted(node.func) in {"os.getenv", "os.environ.get"} and len(node.args) > 1:
                 return self._text(node.args[1], scope, depth + 1)
         return None
+
+    def _possible_texts(self, node: ast.AST, scope: _Scope) -> list[str]:
+        """The literal strings a node may stand for: a name can be given a value in several places."""
+        texts = [self._text(node, scope)]
+        if texts[0] is None and isinstance(node, ast.Name):
+            values, owner = scope.lookup(node.id)
+            texts = [self._text(v, owner, 1) for v in values[:10]] if owner else []
+        return [t for t in texts if t]
 
     def _written(self, node: ast.AST, scope: _Scope, depth: int = 0) -> str:
         """The parts of a string that are written in the code: f"{base}/chat/completions"."""
@@ -1049,17 +1060,16 @@ class _Module:
             client = self._client(call.func.value, scope)
             return (client, content) if client else None
         if method in _HTTP_METHODS:
-            urls = [self._text(a, scope) for a in call.args[:2]]
-            urls.append(self._argument(call, {"url"}, scope))
+            addresses = [*call.args[:2], *(k.value for k in call.keywords if k.arg == "url")]
+            urls = [u for a in addresses for u in self._possible_texts(a, scope)]
             provider = next((p for u in urls if u and (p := _known_host(u))), None)
             if not provider:
-                addresses = [*call.args[:2], *(k.value for k in call.keywords if k.arg == "url")]
                 if any(_ENDPOINT.search(self._written(a, scope)) for a in addresses):
                     provider = UNKNOWN
             if provider:
                 body = [a for a in call.args if not self._text(a, scope)]
                 body += [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
-                return _Client(provider), body
+                return (_Client(provider), body) if body else None      # asks for the list of models: nothing is sent
         if method == "prompt" and any(v.split(".")[0] == "llm" for v in self.imports.values()):
             return _Client(UNKNOWN), content          # the "llm" package: conversation.prompt(text)
         by_name = self.frameworks and method in _CHAIN_METHODS | {"acall", "arun", "kickoff", "query", "aquery", "chat", "achat",
@@ -1088,10 +1098,20 @@ class _Module:
                 if not (arguments & {"model", "max_tokens"} or None in arguments and (
                         imported or "twilio" not in roots)):
                     return None      # Twilio also sends SMS with client.messages.create()
+                if imported and provider == "OpenAI":
+                    provider = self._openai_address()
                 return _Client(provider if imported else UNKNOWN, None, model), content
         if by_name:
             return _Client(_BY_NAME, None, model), content + self._chain_content(call.func.value, scope)
         return None
+
+    def _openai_address(self) -> str:
+        """Who answers the OpenAI library in this file: its address can be of another company, or come from a setting."""
+        if self.openai_address is None:
+            built = {c.provider for scope, calls in self.scopes for call in calls
+                     if _last_name(call.func) in {"OpenAI", "AsyncOpenAI"} and (c := self._constructor(call, scope))}
+            self.openai_address = built.pop() if len(built) == 1 else UNKNOWN if built else "OpenAI"
+        return self.openai_address
 
     def _resolve(self, call: ast.Call, scope: _Scope, table: dict):
         """Entry of *table* for the project function or method that *call* runs, if known.

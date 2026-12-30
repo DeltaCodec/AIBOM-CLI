@@ -36,6 +36,20 @@ _COUNTRY = {"US": ("Estados Unidos", "United States"), "CN": ("China", "China"),
             "CA": ("Canadá", "Canada"), "BR": ("Brasil", "Brazil"), "GB": ("Reino Unido", "United Kingdom")}
 
 
+# Data that a name in the code stands for, in plain words
+_DATA = {
+    "health": ("dados de saúde", "health data"), "biometric": ("dados biométricos", "biometric data"), "race": ("raça ou etnia", "race or ethnicity"),
+    "religion": ("religião", "religion"), "politics": ("opinião política", "political opinion"), "sex_life": ("vida sexual", "sex life"),
+    "document": ("número de documento", "id number"), "person_document": ("currículo ou documento pessoal", "a résumé or personal document"),
+    "name": ("nome", "name"), "contact": ("contato", "contact details"), "address": ("endereço ou localização", "address or location"),
+    "birth": ("idade ou nascimento", "age or birth date"), "online_id": ("identificador da pessoa", "an online identifier"),
+    "financial": ("dados financeiros", "financial data"), "employment": ("trabalho ou estudo", "work or education"),
+    "demographic": ("dados demográficos", "demographic data"),
+}
+# Scripts and samples come after the product itself
+_INTERNAL = re.compile(r"(?i)(?:^|/)(?:scripts?|examples?|samples?|docs?|bench(?:marks?)?|notebooks?|handouts?|\w+_handout|playground)/|\.ipynb$|(?:^|/)(?:test_|teste_)")
+
+
 def render(bom: dict, lang: str = "en", project: Path | None = None) -> str:
     """The page. *project* is where the code is, to show the lines of each path; without it, no code is included."""
     data = json.dumps(build(bom, lang, project), ensure_ascii=False, separators=(",", ":"))
@@ -67,7 +81,7 @@ def build(bom: dict, lang: str = "en", project: Path | None = None) -> dict:
     name = bom.get("name", "").removeprefix("AI-BOM: ").removesuffix(" v0.0.0") or "—"
     return {
         "project": name, "created": bom.get("createdAt", "")[:16], "lang": lang, "providers": providers, "flows": flows[:_MAX_FLOWS],
-        "more": max(0, len(flows) - _MAX_FLOWS), "userInput": bom.get("summary", {}).get("userInput", "review"),
+        "more": max(0, len(flows) - _MAX_FLOWS), "calls": sum(len(f["at"]) for f in flows), "userInput": bom.get("summary", {}).get("userInput", "review"),
         "health": bool(bom.get("summary", {}).get("aboutHealth")), "verdict": evaluate(bom).overall, "packages": _packages(bom),
         "flawsUnchecked": rows.get("Vulnerabilities") == "unverified", "incomplete": "unverified" in rows.values(),
         "text": {x: _text(bom, x, name, providers, flows) for x in LANGS},
@@ -89,33 +103,59 @@ def _flows(bom: dict, project: Path | None) -> tuple[list[dict], list[dict]]:
     flows = []
     for i, n in enumerate(names):
         mine = [c for c in calls if c["provider"] == n]
-        sent = [c for c in mine if c["content"] in _SENT]
-        for c in sent:
-            origins = c.get("userContent", []) if c["content"] == "user_content" else []
-            state = "personal" if c["content"] == "personal" else "proven" if any(o["proven"] for o in origins) else (
-                "likely" if any(o.get("linked", True) for o in origins) else "unlinked")
-            flows.append({
-                "provider": i, "file": c["file"], "line": c["line"], "model": c.get("model") or "", "state": state,
-                "kinds": list(dict.fromkeys(o["kind"] for o in origins)), "name": _flow_name(c),
-                "fields": [f["field"] for f in c["personalFields"]][:6] if state == "personal" else [],
-                "sensitive": any(f["sensitive"] for f in c["personalFields"]) if state == "personal" else False,
-                "from": list(dict.fromkeys(o["where"] for o in origins if o["proven"] or state != "proven"))[:3],
-            })
-        if not sent:
+        merged: dict[tuple, dict] = {}
+        for c in mine:
+            if c["content"] in _SENT:
+                f = _sent(c, i)
+                same = merged.setdefault((f["file"], f["state"] in ("personal", "proven"), f["state"] == "unlinked"), f)
+                if same is not f:
+                    _merge(same, f)
+        flows += merged.values()
+        if not merged:
             where = [f"{c['file']}:{c['line']}" for c in mine] or [w for e in services if e["provider"] == n for w in e.get("detectedIn", [])]
             if not where:
                 continue
             fixed = bool(mine) and all(c["content"] == "fixed" for c in mine)
             file, _, line = where[0].rpartition(":")
-            flows.append({"provider": i, "file": file or where[0], "line": int(line) if line.isdigit() and file else None,
-                          "model": next((c["model"] for c in mine if c.get("model")), ""), "state": "fixed" if fixed else "unknown",
-                          "kinds": [] if fixed else ["unknown"], "fields": [], "sensitive": False, "from": [], "places": len(where),
-                          "name": _flow_name(mine[0]) if mine else ["Uso no projeto", "Use in the project"]})
-    order = {"personal": 0, "proven": 1, "likely": 2, "unlinked": 3, "unknown": 4, "fixed": 5}
-    flows.sort(key=lambda f: order[f["state"]])
+            file, line = (file, int(line)) if file and line.isdigit() else (where[0], None)
+            here = [w for w in where if w == file or w.startswith(file + ":")]
+            flows.append({"provider": i, "file": file, "line": line, "at": here, "models": [c["model"] for c in mine if c.get("model")][:1],
+                          "state": "fixed" if fixed else "unknown", "kinds": [] if fixed else ["unknown"], "fields": [], "sensitive": False,
+                          "from": [], "name": _flow_name(mine[0]) if mine else ["Uso no projeto", "Use in the project"]})
+    order = {"personal": 0, "proven": 0, "likely": 1, "unlinked": 2, "unknown": 3, "fixed": 4}
+    for f in flows:
+        f["internal"] = bool(_INTERNAL.search(f["file"]))
+    flows.sort(key=lambda f: (f["internal"], order[f["state"]]))
     for f in flows[:_MAX_FLOWS]:
         f["code"] = _code(f, project, bom.get("createdAt", "")) if project else []
     return providers, flows
+
+
+def _sent(c: dict, provider: int) -> dict:
+    """One call that sends something, as a path of the page."""
+    origins = c.get("userContent", [])
+    personal = c["content"] == "personal"
+    state = "personal" if personal else "proven" if any(o["proven"] for o in origins) else (
+        "likely" if any(o.get("linked", True) for o in origins) else "unlinked")
+    if state in ("personal", "proven"):
+        origins = [o for o in origins if o["proven"]]
+    return {
+        "provider": provider, "file": c["file"], "line": c["line"], "at": [f"{c['file']}:{c['line']}"], "models": [c["model"]] if c.get("model") else [],
+        "state": state, "kinds": list(dict.fromkeys(o["kind"] for o in origins)), "name": _flow_name(c),
+        "fields": [[f["field"], *_DATA.get(f["category"], (f["label"], f["label"]))] for f in c["personalFields"]] if personal else [],
+        "sensitive": personal and any(f["sensitive"] for f in c["personalFields"]), "from": list(dict.fromkeys(o["where"] for o in origins)),
+    }
+
+
+def _merge(kept: dict, other: dict) -> None:
+    """Calls of the same file to the same company are one path."""
+    for key in ("at", "models", "kinds", "fields", "from"):
+        kept[key] += [x for x in other[key] if x not in kept[key]]
+    kept["sensitive"] |= other["sensitive"]
+    if other["state"] == "personal":
+        kept["state"] = "personal"
+    if other["name"] != kept["name"]:
+        kept["name"] = _flow_name({"file": kept["file"]})
 
 
 def _flow_name(call: dict) -> list[str]:
@@ -134,12 +174,12 @@ def _flow_name(call: dict) -> list[str]:
 def _code(flow: dict, project: Path, created: str) -> list[dict]:
     """The lines where the content comes in and goes out, if the files are as they were in the scan."""
     marks: dict[str, dict[int, str]] = {}
-    for where in flow["from"]:
+    for where in flow["from"][:3]:
         file, _, line = where.rpartition(":")
         if line.isdigit():
             marks.setdefault(file, {})[int(line)] = "in"
-    if flow["line"]:
-        marks.setdefault(flow["file"], {}).setdefault(flow["line"], "out")
+    for where in flow["at"][:3] if flow["line"] else ():
+        marks.setdefault(flow["file"], {}).setdefault(int(where.rpartition(":")[2]), "out")
     blocks = []
     root = project.resolve()
     for file, lines in marks.items():
@@ -170,7 +210,7 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
         command = a.get("command") or ""
         if command and lines:
             lines = [re.sub(r"^\((.*)\)$", r"\1", lines[0].removeprefix(command).strip()), *lines[1:]]
-        flow = next((i for i, f in enumerate(flows) if f"{f['file']}:{f['line']}" == a.get("where")), None)
+        flow = next((i for i, f in enumerate(flows) if a.get("where") in f["at"]), None)
         if flow is None and a["kind"] in ("user_content", "personal_sent"):
             wanted = a.get("providers") or [a.get("provider")]
             flow = next((i for i, f in enumerate(flows) if providers[f["provider"]]["name"] in wanted), None)
@@ -185,7 +225,7 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
     models = [m for m in bom.get("elements", []) if m.get("type") == "ai_model" and not m.get("isTrainingScript")]
     integrity = {True: "TAMPERED", False: "OK"}
     return {
-        "headline": _headline(name, providers, flows, pt), "verdict": text(evaluate(bom).overall, lang).capitalize(), "actions": actions,
+        "headline": _headline(name, providers, flows, pt), "also": _also(providers, flows, pt), "verdict": text(evaluate(bom).overall, lang).capitalize(), "actions": actions,
         "gaps": gaps(bom, lang), "checks": [[row.status, page(row.label, lang), verdict_text(row.text, lang)]
                                              for row in evaluate(bom).rows if row.label not in empty],
         "declared": bool(lgpd), "lgpd": [[f["status"], page(status[f["status"]], lang), f["treatment"] or "", lgpd_text(f["message"], lang),
@@ -199,63 +239,108 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
     }
 
 
-def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool) -> list[list]:
-    """[[text, marked]]: what the project does with people's content, in one sentence."""
-    i = 0 if pt else 1
+def _outside(providers: list[dict], flows: list[dict]) -> list[dict]:
+    """The paths that leave for a company. Scripts and samples count only when there is nothing else."""
     outside = [f for f in flows if not providers[f["provider"]]["local"]]
-    sent = [f for f in outside if f["state"] in ("personal", "proven", "likely")]
+    return [f for f in outside if not f["internal"]] or outside
+
+
+def _joined(parts: list[list[list]], pt: bool) -> list[list]:
+    out: list[list] = []
+    for n, part in enumerate(parts):
+        if n:
+            out.append([(" e " if pt else " and ") if n == len(parts) - 1 else ", ", False])
+        out += part
+    return out
+
+
+def _companies(providers: list[dict], found: list[int], pt: bool) -> list[list]:
+    """The companies of *found*, by name up to three."""
+    if len(found) > 3:
+        return [[f"{len(found)} empresas de IA" if pt else f"{len(found)} AI companies", True]]
+    parts = []
+    for p in sorted(found, key=lambda p: providers[p]["name"] == UNKNOWN):
+        name = providers[p]["name"]
+        if name == UNKNOWN:
+            parts.append([["uma empresa de IA que não identifiquei" if pt else "an AI company that was not identified", True]])
+        else:
+            article = [["o " if name == "Google" else "a ", False]] if pt else []
+            parts.append([*article, [re.sub(r" \(.*\)", "", name), True]])
+    return _joined(parts, pt)
+
+
+def _content(flows: list[dict], pt: bool) -> list[list]:
+    kinds = list(dict.fromkeys(k for f in flows for k in f["kinds"]))
+    data = list(dict.fromkeys(x[1 if pt else 2] for f in flows for x in f["fields"]))[:3]
+    words = {"typed": (["o que as pessoas ", "digitam"], ["what people ", "type"]), "message": (["as ", "mensagens"], ["the ", "messages"]),
+             "file": (["os ", "arquivos"], ["the ", "files"]), "voice": (["a ", "voz"], ["the ", "voice"]),
+             "page": (["o conteúdo da ", "página aberta"], ["the ", "open page"])}
+    parts = [[[words[k][not pt][0], False], [words[k][not pt][1], True]] for k in kinds if k in words] + [[[d, True]] for d in data]
+    return _joined(parts[:4], pt)
+
+
+def _by(flows: list[dict]) -> list[int]:
+    return list(dict.fromkeys(f["provider"] for f in flows))
+
+
+def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool) -> list[list]:
+    """[[text, marked]]: what the project does with people's content, in one sentence. Only what was seen."""
+    outside = _outside(providers, flows)
+    sure = [f for f in outside if f["state"] in ("personal", "proven")]
+    likely = [f for f in outside if f["state"] == "likely"]
     together = [f for f in outside if f["state"] == "unlinked"]
+    unknown = [f for f in outside if f["state"] == "unknown"]
 
     def companies(some: list[dict]) -> list[list]:
-        found = list(dict.fromkeys(f["provider"] for f in some))
-        if len(found) > 3:
-            return [[f"{len(found)} empresas de IA" if pt else f"{len(found)} AI companies", True]]
-        out: list[list] = []
-        for n, p in enumerate(found):
-            if n:
-                out.append([(" e " if pt else " and ") if n == len(found) - 1 else ", ", False])
-            if providers[p]["name"] == UNKNOWN:
-                out.append(["uma empresa de IA que não identifiquei" if pt else "an AI company that was not identified", True])
-            else:
-                out += [["o " if providers[p]["name"] == "Google" else "a ", False]] if pt else []
-                out.append([re.sub(r" \(.*\)", "", providers[p]["name"]), True])
+        found = _by(some)
         only = providers[found[0]]["country"] if len(found) == 1 else None
-        return out + ([[", " + _COMPANY_OF[only][i], False]] if only in _COMPANY_OF else [])
-
-    def content(some: list[dict]) -> list[list]:
-        kinds = list(dict.fromkeys(k for f in some for k in f["kinds"]))
-        fields = list(dict.fromkeys(x for f in some for x in f["fields"]))[:3]
-        words = {"typed": (["o que as pessoas ", "digitam"], ["what people ", "type"]), "message": (["as ", "mensagens"], ["the ", "messages"]),
-                 "file": (["os ", "arquivos"], ["the ", "files"]), "voice": (["a ", "voz"], ["the ", "voice"]),
-                 "page": (["o conteúdo da ", "página aberta"], ["the ", "open page"])}
-        parts = [[[words[k][i][0], False], [words[k][i][1], True]] for k in kinds if k in words] + [[[f, True]] for f in fields]
-        out: list[list] = []
-        for n, p in enumerate(parts[:4]):
-            if n:
-                out.append([(" e " if pt else " and ") if n == len(parts[:4]) - 1 else ", ", False])
-            out += p
-        return out
+        return _companies(providers, found, pt) + ([[", " + _COMPANY_OF[only][not pt], False]] if only in _COMPANY_OF else [])
 
     start = [[("O " if pt else "") + name, False]]
-    if sent:
-        sure = any(f["state"] != "likely" for f in sent)
-        sent = [f for f in sent if f["state"] != "likely"] if sure else sent
+    if sure or likely:
         verb = (" envia " if pt else " sends ") if sure else (" provavelmente envia " if pt else " probably sends ")
-        return [*start, [verb, False], *content(sent), [" para " if pt else " to ", False], *companies(sent), [".", False]]
+        return [*start, [verb, False], *_content(sure or likely, pt), [" para " if pt else " to ", False], *companies(sure or likely), [".", False]]
     if together:
-        return [*start, [" recebe " if pt else " receives ", False], *content(together), [" e usa " if pt else " and uses ", False], *companies(together),
+        return [*start, [" recebe " if pt else " receives ", False], *_content(together, pt), [" e usa " if pt else " and uses ", False], *companies(together),
                 [". Não vi se uma coisa vai para a outra." if pt else ". Whether one goes to the other was not seen.", False]]
-    unknown = [f for f in outside if f["state"] == "unknown"]
     if unknown:
         return [*start, [" usa " if pt else " uses ", False], *companies(unknown),
                 [". Não sei que dados são enviados." if pt else ". What data is sent is unknown.", False]]
     if outside:
         return [*start, [" usa " if pt else " uses ", False], *companies(outside),
-                [". Não vi dado pessoal nas chamadas." if pt else ". No personal data was seen in the calls.", False]]
+                [". Nas chamadas que encontrei, só há texto fixo." if pt else ". The calls that were found hold only fixed text.", False]]
     if flows:
         return [*start, [" usa um " if pt else " uses a ", False], ["modelo local" if pt else "local model", True],
                 [". Os dados não saem para um fornecedor." if pt else ". The data does not go to a provider.", False]]
     return [["Não há sinal de uso de IA no código do " if pt else "There is no sign of AI use in the code of ", False], [name, True], [".", False]]
+
+
+def _also(providers: list[dict], flows: list[dict], pt: bool) -> list[list]:
+    """What the headline leaves out: the likely paths, and the companies of which nothing is known."""
+    outside = _outside(providers, flows)
+    sure = [f for f in outside if f["state"] in ("personal", "proven")]
+    likely = [f for f in outside if f["state"] == "likely"]
+    out: list[list] = []
+    if sure:
+        seen = {(f["provider"], k) for f in sure for k in f["kinds"]}
+        kinds = {k for f in sure for k in f["kinds"]}
+        extra = [f | {"kinds": [k for k in f["kinds"] if (f["provider"], k) not in seen]} for f in likely]
+        extra = [f for f in extra if f["kinds"]]
+        if extra:
+            new = {k for f in extra for k in f["kinds"]} - kinds or not set(_by(extra)) - set(_by(sure))
+            out += [["Provavelmente também envia " if pt else "It probably also sends ", False],
+                    *(_content(extra, pt) if new else [["isso" if pt else "this", False]]), [" para " if pt else " to ", False],
+                    *_companies(providers, _by(extra), pt), [". ", False]]
+        told = set(_by(sure + likely))
+    else:
+        told = set(_by(likely)) or set(_by([f for f in outside if f["state"] == "unlinked"])) or set(_by([f for f in outside if f["state"] == "unknown"]))
+    rest = [p for p in _by([f for f in outside if f["state"] in ("unlinked", "unknown")]) if p not in told]
+    if rest and (sure or likely or told):
+        one = len(rest) == 1
+        out += [["Também usa " if pt else "It also uses ", False], *_companies(providers, rest, pt),
+                [(". Não sei o que recebe." if one else ". Não sei o que recebem.") if pt else
+                 (". What it receives is unknown." if one else ". What they receive is unknown."), False]]
+    return out
 
 
 def _packages(bom: dict) -> list[list]:

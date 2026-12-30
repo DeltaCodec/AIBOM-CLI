@@ -177,7 +177,7 @@ def _llm_apis(bom: dict) -> Row:
     if people:
         return Row("LLM APIs", "green", f"what people send goes to {names(people)}; not reviewed, by configuration "
                                         "(user_input: ignore)")
-    return Row("LLM APIs", "green", "No personal data found in calls")
+    return Row("LLM APIs", "green", "Only fixed text in the calls that were found")
 
 
 def _lgpd(lgpd: dict) -> Row:

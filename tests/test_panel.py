@@ -58,6 +58,53 @@ def test_headline(minimal_bom):
     assert "no sign of AI" in headline(minimal_bom)
 
 
+def also(bom, lang="en"):
+    return "".join(text for text, _ in build(bom)["text"][lang]["also"])
+
+
+def test_fixed_text_is_no_reassurance(minimal_bom):
+    fixed = minimal_bom | {"llmApiCalls": [call(content="fixed", userContent=[])]}
+    assert headline(fixed).endswith("The calls that were found hold only fixed text.") and "personal" not in headline(fixed)
+
+
+def test_the_top_names_every_company(minimal_bom):
+    likely = [{"kind": "typed", "where": "a.py:1", "proven": False}]
+    bom = minimal_bom | {"llmApiCalls": [call(), call(provider="Groq", file="b.py", userContent=likely),
+                                         call(provider="Mistral AI", providerCountry="FR", file="c.py", content="undetermined", userContent=[])]}
+    assert "to OpenAI, a US company." in headline(bom)
+    assert also(bom) == "It probably also sends this to Groq. It also uses Mistral AI. What it receives is unknown."
+    assert also(bom, "pt") == "Provavelmente também envia isso para a Groq. Também usa a Mistral AI. Não sei o que recebe."
+    voice = minimal_bom | {"llmApiCalls": [call(), call(file="b.py", userContent=[likely[0] | {"kind": "voice"}])]}
+    assert also(voice) == "It probably also sends the voice to OpenAI. "
+
+
+def test_names_of_the_code_become_plain_words(minimal_bom):
+    fields = [{"field": "firstName", "category": "name", "label": "person's name", "sensitive": False, "source": "", "seenAt": "a.py:1"}]
+    bom = minimal_bom | {"name": "AI-BOM: x v0.0.0", "llmApiCalls": [call(content="personal", personalFields=fields, userContent=[])]}
+    assert headline(bom, "pt") == "O x envia nome para a OpenAI, empresa dos Estados Unidos."
+    assert build(bom)["flows"][0]["fields"] == [["firstName", "nome", "name"]]
+
+
+def test_every_category_of_data_has_plain_words():
+    from aibom.panel import _DATA
+    from aibom.scanner.personal_data import CATEGORIES
+    assert {c.id for c in CATEGORIES} == set(_DATA)
+
+
+def test_calls_of_one_file_are_one_path_and_scripts_come_last(minimal_bom):
+    bom = minimal_bom | {"llmApiCalls": [call(file="scripts/audit.py", provider="Groq"), call(line=3), call(line=9), call(line=12)]}
+    flows = build(bom)["flows"]
+    assert [(f["file"], len(f["at"])) for f in flows] == [("app/chat.py", 3), ("scripts/audit.py", 1)]
+    assert "Groq" not in headline(bom) + also(bom)
+
+
+def test_unknown_company_is_in_words(minimal_bom):
+    from aibom.report import describe
+    action = {"level": "review", "kind": "user_content", "origins": ["typed"], "proven": True, "linked": True, "from": "a.py:1",
+              "providers": ["unknown provider"], "where": "a.py:2"}
+    assert describe(action, "pt").title.endswith("um fornecedor não identificado") and "unidentified" in describe(action, "en").title
+
+
 def test_calls_in_tests_are_left_out(minimal_bom):
     assert build(minimal_bom | {"llmApiCalls": [call(file="tests/test_chat.py")]})["flows"] == []
 

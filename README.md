@@ -205,8 +205,11 @@ From then on, `veribom scan` compares the answers with the code and reports, in 
 | Status | Example | Verdict |
 |---|---|---|
 | Contradição | Health data declared under legitimate interest, which art. 11 does not allow | `ACTION REQUIRED` |
-| A confirmar | The code sends data to a provider that is not declared | `NEEDS ATTENTION` |
+| A confirmar | The code sends data to a provider that is not declared, or what people type to one declared as receiving no personal data | `NEEDS ATTENTION` |
 | Pendente | No legal basis given | `NEEDS ATTENTION` |
+
+Answers can be written naturally: `Execução de contrato`, `31/12/2028`, `EUA`, `ChatGPT`. What is not understood is asked
+again, never guessed. When the code does not say which AI it calls, tell it with the file: `onde: src/llm/client.ts`.
 
 Declared files and calls no longer count as findings on their own. Fields flagged by mistake can
 be listed under `nao_pessoais`, with a reason that is kept in the BOM.

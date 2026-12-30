@@ -62,6 +62,13 @@ ADEQUATE_COUNTRIES = frozenset({
     "EU", "UE",
 })
 
+_COUNTRY_NAMES = {"US": "Estados Unidos", "CN": "China", "FR": "França", "CA": "Canadá", "GB": "Reino Unido", "BR": "Brasil"}
+
+
+def country_name(code: str) -> str:
+    return _COUNTRY_NAMES.get(code, code)
+
+
 # Name in the declaration → category ids of the detector
 CATEGORIES: dict[str, frozenset[str]] = {
     "saude": frozenset({"health"}),

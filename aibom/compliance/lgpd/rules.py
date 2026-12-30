@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Iterator
 
+from aibom.scanner.llm_apis import UNKNOWN
+
 from .catalog import (
     ADEQUATE_COUNTRIES,
     BASES_ART_7,
@@ -13,13 +15,22 @@ from .catalog import (
     IDENTIFYING,
     REQUIREMENTS,
     SENSITIVE_CATEGORIES,
+    country_name,
 )
-from .declaration import Declaration, Sharing, Treatment, normalize
+from .declaration import Declaration, Sharing, Treatment
+from .wording import company_words, normalize
 
 CONTRADICTION = "contradiction"   # the declaration contradicts itself, the law's list or a file
 CONFIRM = "confirm"               # the code suggests something a person has to check
 PENDING = "pending"               # an answer is missing
 
+# Words that say nothing about the purpose: "melhorar os nossos serviços"
+_VAGUE = set("""a ao aos as o os e ou de do da dos das em no na nos nas para por com um uma nosso nossa nossos nossas meu minha seu sua seus suas
+    melhorar melhoria melhorias aprimorar otimizar oferecer prestar uso usar utilizar utilizacao analisar analise analises dados dado informacoes
+    informacao servico servicos produto produtos experiencia usuario usuarios cliente clientes negocio negocios empresa empresas sistema sistemas
+    aplicativo app plataforma site interno interna internos internas geral gerais diversos diversas outros outras fins finalidade finalidades treinar
+    treinamento treino ia ai modelo modelos teste testes atividade atividades necessario necessarios legitimo legitimos interesse interesses
+    comercial comerciais the to our and of for improve services service data business purposes use users customers product products""".split())
 _GENERIC_PURPOSES = {
     "ia", "ai", "treinar_ia", "treinar_modelo", "treinamento", "treinar_modelos", "analise",
     "uso_interno", "negocio", "melhorar_o_servico", "melhorar_servicos", "diversos", "testes",
@@ -53,6 +64,9 @@ class Facts:
     calls: list[dict]                         # calls to external LLM providers
     today: date
     seen_only: dict[str, list[str]] = field(default_factory=dict)   # provider → files using it
+    user_input: str = "review"                # what people type: "review", "personal" or "ignore"
+    about_health: bool = False
+    dismissed: frozenset[str] = frozenset()
 
 
 def evaluate_rules(d: Declaration, facts: Facts) -> list[Finding]:
@@ -65,6 +79,7 @@ def evaluate_rules(d: Declaration, facts: Facts) -> list[Finding]:
                       for f in rule(t, facts)]
     found += _coverage(d, facts)
     found += _providers(d, facts)
+    found += _what_is_sent(d, facts)
     found += _small_agent(d, facts)
     order = {CONTRADICTION: 0, CONFIRM: 1, PENDING: 2}
     return sorted(found, key=lambda f: order[f.status])
@@ -88,7 +103,7 @@ def _evidence(t: Treatment, facts: Facts, categories=None, sensitive: bool = Fal
 
 def same_party(declared: str, provider: str) -> bool:
     """"openai" or "OpenAI, Inc." match "OpenAI"; "AWS" matches "AWS (Bedrock)"."""
-    a, b = set(normalize(declared).split("_")), set(normalize(provider).split("_"))
+    a, b = company_words(declared), company_words(provider)
     a -= {"inc", "llc", "ltda", "sa", "api", "ai"}
     b -= {"ai", "api"}
     for names in (a, b):
@@ -102,7 +117,8 @@ def same_party(declared: str, provider: str) -> bool:
 def _purpose(t: Treatment, facts: Facts) -> Iterator[Finding]:
     if not t.purpose:
         yield Finding("PRI-1", PENDING, "Falta a finalidade.")
-    elif normalize(t.purpose) in _GENERIC_PURPOSES or len(t.purpose.split()) < 3:
+    elif normalize(t.purpose) in _GENERIC_PURPOSES or len(t.purpose.split()) < 3 or len(
+            set(normalize(t.purpose).split("_")) - _VAGUE) < 1:
         yield Finding("PRI-1", PENDING, f"A finalidade \"{t.purpose[:60]}\" é genérica demais. "
                                         "Diga para quê, com quais dados e para quem.")
 
@@ -112,14 +128,15 @@ def _basis(t: Treatment, facts: Facts) -> Iterator[Finding]:
     if t.anonymized:
         return
     if not t.basis:
-        yield Finding("BAS-1", PENDING, "Falta a base legal.")
+        if "base_legal" not in t.unclear:
+            yield Finding("BAS-1", PENDING, "Falta a base legal.")
     elif t.basis not in BASES_ART_7 and not sensitive:
         yield Finding("BAS-1", CONTRADICTION,
                       f"A base {t.basis} só existe para dados sensíveis (art. 11), e nenhum foi "
                       "encontrado ou declarado.")
     if sensitive:
         basis = t.sensitive_basis or t.basis
-        if basis and basis not in BASES_ART_11:
+        if basis and basis not in BASES_ART_11 and "base_legal_sensiveis" not in t.unclear:
             hint = " No art. 11, o contrato entra em exercicio_direitos." if basis == "contrato" else ""
             yield Finding("BAS-2", CONTRADICTION,
                           f"Há dado sensível, mas {basis} não está entre as bases do art. 11.{hint}",
@@ -148,6 +165,8 @@ def _anonymized(t: Treatment, facts: Facts) -> Iterator[Finding]:
 
 def _minors(t: Treatment, facts: Facts) -> Iterator[Finding]:
     if t.minors is None:
+        if "ha_menores" in t.unclear:
+            return
         found = _evidence(t, facts, {"birth"})
         if found:
             yield Finding("CRI-1", PENDING, "Há idade ou data de nascimento. Informe se há "
@@ -164,6 +183,8 @@ def _minors(t: Treatment, facts: Facts) -> Iterator[Finding]:
 def _retention(t: Treatment, facts: Facts) -> Iterator[Finding]:
     if t.anonymized:
         return
+    if t.keep_until is None and not t.keep_rule and "retencao_ate" in t.unclear:
+        return
     if t.keep_until is None and not t.keep_rule:
         yield Finding("RET-1", PENDING, "Falta até quando os dados serão guardados (retencao_ate) "
                                         "ou o critério (retencao_criterio).")
@@ -178,7 +199,7 @@ def _retention(t: Treatment, facts: Facts) -> Iterator[Finding]:
 
 
 def _automated(t: Treatment, facts: Facts) -> Iterator[Finding]:
-    if t.automated is None and not t.anonymized:
+    if t.automated is None and not t.anonymized and "decisao_automatizada" not in t.unclear:
         yield Finding("DIR-11", PENDING, "Informe se o modelo decide algo sobre a pessoa sem "
                                          "revisão humana (decisao_automatizada).")
     if t.automated and not t.review_channel:
@@ -199,6 +220,8 @@ def _sharing(t: Treatment, facts: Facts) -> Iterator[Finding]:
                       f"O código envia estes dados a {provider}, que não está em "
                       "compartilhado_com deste tratamento.", evidence=evidence)
     for s in t.sharing:
+        if not s.country and "pais" in s.unclear:
+            continue
         if not s.country:
             yield Finding("TRA-1", PENDING, f"Informe o país de {s.who}.")
         elif s.country != "BR":
@@ -207,11 +230,13 @@ def _sharing(t: Treatment, facts: Facts) -> Iterator[Finding]:
                  if same_party(s.who, c["provider"]) and c["providerCountry"]}
         if s.country == "BR" and based - {"BR"}:
             yield Finding("TRA-1", CONFIRM, f"{s.who} foi declarado no Brasil, mas a empresa é "
-                                            f"sediada em {', '.join(sorted(based))}. Confirme no "
+                                            f"sediada em {', '.join(country_name(x) for x in sorted(based))}. Confirme no "
                                             "contrato onde os dados são processados.")
 
 
 def _transfer(s: Sharing) -> Iterator[Finding]:
+    if not s.mechanism and "mecanismo" in s.unclear:
+        return
     if not s.mechanism:
         yield Finding("TRA-1", PENDING, f"{s.who} fica fora do Brasil ({s.country}): informe o "
                                         "mecanismo da transferência.")
@@ -236,7 +261,7 @@ def _security(t: Treatment, facts: Facts) -> Iterator[Finding]:
 # ── rules for the whole project ───────────────────────────────────────────────
 
 def _organization(d: Declaration) -> Iterator[Finding]:
-    if not d.role:
+    if not d.role and "papel" not in d.unclear:
         yield Finding("GOV-0", PENDING, "Informe o papel: controlador ou operador.")
     if not d.officer:
         if not d.small:
@@ -260,6 +285,12 @@ def _providers(d: Declaration, facts: Facts) -> Iterator[Finding]:
     for c in facts.calls:
         by_provider.setdefault(c["provider"], []).append(c)
     for provider, calls in sorted(by_provider.items()):
+        if provider == UNKNOWN:
+            open_ones = [c for c in calls if c["content"] != "fixed" and "declaredBy" not in c]
+            if open_ones:
+                yield Finding("DIR-7", CONFIRM, "O código envia conteúdo a uma IA que o veribom não identificou. Diga qual é em "
+                              "compartilhado_com, com o arquivo em onde.", evidence=[f"{c['file']}:{c['line']}" for c in open_ones[:5]])
+            continue
         personal = [c for c in calls if c["content"] == "personal"]
         evidence = [f"{c['file']}:{c['line']}" + (
             f" ({', '.join(f['field'] for f in c['personalFields'][:4])})" if c["personalFields"] else "")
@@ -269,6 +300,10 @@ def _providers(d: Declaration, facts: Facts) -> Iterator[Finding]:
         if denied and personal:
             yield Finding("DIR-7", CONFIRM, f"Declarado que {provider} não recebe dados pessoais, "
                                             "mas o código parece enviar.", evidence=evidence)
+        elif denied and facts.user_input != "ignore" and (people := [c for c in calls if c["content"] == "user_content" and _linked(c)]):
+            yield Finding("DIR-7", CONFIRM, f"Declarado que {provider} não recebe dados pessoais, mas o código envia o que as pessoas "
+                          "digitam, falam ou mandam, e ali pode haver. Se elas não mandam, responda user_input: ignore no aibom.yaml.",
+                          evidence=[f"{c['file']}:{c['line']}" for c in people[:5]])
         elif not shared and not denied:
             if all(c["content"] == "fixed" for c in calls):
                 continue
@@ -276,14 +311,57 @@ def _providers(d: Declaration, facts: Facts) -> Iterator[Finding]:
             what = "parece enviar dados pessoais" if personal else "envia conteúdo"
             yield Finding("TRA-1" if abroad else "DIR-7", CONFIRM,
                           f"O código {what} a {provider}"
-                          + (f", empresa sediada em {calls[0]['providerCountry']}" if abroad else "")
+                          + (f", empresa sediada em {country_name(calls[0]['providerCountry'])}" if abroad else "")
                           + ", e isso não foi declarado. Inclua em compartilhado_com ou em "
                             "apis_sem_dados_pessoais.", evidence=evidence)
     for provider, files in sorted(facts.seen_only.items()):
+        if provider == UNKNOWN:
+            continue             # nothing to declare: neither who it is nor what it gets
         if not any(same_party(s.who, provider) for t in d.treatments for s in t.sharing) and not any(
                 same_party(who, provider) for who in d.no_personal_data):
             yield Finding("DIR-7", CONFIRM, f"O projeto usa {provider}, e isso não foi declarado. O "
                                             "que é enviado não pôde ser analisado.", evidence=files[:5])
+
+
+def _linked(call: dict) -> bool:
+    return any(o.get("linked", True) for o in call.get("userContent", [])) or not call.get("userContent")
+
+
+def _what_is_sent(d: Declaration, facts: Facts) -> Iterator[Finding]:
+    """What the code sends to each company, against the kinds of data of the treatments that share with it."""
+    companies = sorted({c["provider"] for c in facts.calls if c["provider"] != UNKNOWN})
+    for provider in companies:
+        sharing = [t for t in d.treatments if any(same_party(s.who, provider) for s in t.sharing)]
+        if not sharing:
+            continue
+        calls = [c for c in facts.calls if c["provider"] == provider]
+        # Data that comes from a declared file is in the declaration already
+        known = {c["category"] for t in sharing for _, c in _columns(t, facts)} | {
+            i for t in sharing for name in t.categories for i in CATEGORIES[name]}
+        sent: dict[str, list[str]] = {}
+        for c in calls:
+            for f in c["personalFields"]:
+                if f["category"] not in known:
+                    sent.setdefault(f["category"], []).append(f"{c['file']}:{c['line']} ({f['field']})")
+        for sensitive in (True, False):
+            names = {name: ids for name, ids in CATEGORIES.items() if (name in SENSITIVE_CATEGORIES) == sensitive and ids & set(sent)}
+            if names:
+                evidence = list(dict.fromkeys(e for ids in names.values() for i in ids for e in sent.get(i, [])))[:5]
+                extra = " É dado sensível: a base precisa estar no art. 11." if sensitive else ""
+                yield Finding("BAS-2" if sensitive else "ESC-3", CONFIRM, f"O código parece enviar {', '.join(sorted(names))} a {provider}, e "
+                              f"nenhum tratamento declara isso em categorias.{extra}", evidence=evidence)
+        people = [c for c in calls if c["content"] in ("user_content", "personal") and c.get("userContent") and _linked(c)]
+        where = [f"{c['file']}:{c['line']}" for c in people[:5]]
+        if not people or facts.user_input == "ignore":
+            continue
+        if facts.about_health and "health" not in known | set(sent) and "saude" not in facts.dismissed:
+            yield Finding("BAS-2", CONFIRM, f"O projeto parece ser da área de saúde e envia a {provider} o que as pessoas digitam, falam ou mandam. "
+                          "Se houver dado de saúde, declare a categoria saude e uma base do art. 11. Se não houver, explique em nao_pessoais "
+                          "(campo: saude).", evidence=where)
+        for t in sharing:
+            if t.anonymized and len(sharing) == 1:
+                yield Finding("ESC-6", CONFIRM, f"Declarado como anonimizado, mas o código envia a {provider} o que as pessoas digitam, falam ou "
+                              "mandam, e ali pode haver algo que as identifique.", t.name, where)
 
 
 def _small_agent(d: Declaration, facts: Facts) -> Iterator[Finding]:

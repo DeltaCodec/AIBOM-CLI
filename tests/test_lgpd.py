@@ -66,7 +66,7 @@ def test_complete_declaration_has_no_findings():
 
 @pytest.mark.parametrize("basis,ok", [
     ("legitimo_interesse", False), ("protecao_credito", False), ("contrato", False),
-    ("consentimento", True), ("tutela_saude", True), ("Tutela da Saúde", False),
+    ("consentimento", True), ("tutela_saude", True), ("Tutela da Saúde", True),
 ])
 def test_sensitive_data_needs_a_basis_from_article_11(basis, ok):
     bom = run({"personalData": [data_file("data/clientes.csv", column("diagnostico", "health", True))]},
@@ -312,3 +312,92 @@ def test_foreign_company_declared_in_brazil():
 def test_empty_section_asks_the_basic_questions():
     bom = run({}, "tratamentos: []")
     assert found(bom) == {("GOV-0", "pending"), ("GOV-4", "pending"), ("ESC-3", "pending")}
+
+
+def sent_call(content="user_content", provider="OpenAI", fields=(), linked=True, **extra):
+    return {"provider": provider, "providerCountry": "US", "file": "app.py", "line": 3, "content": content,
+            "personalFields": [{"field": n, "category": c, "label": c, "sensitive": s, "source": "", "seenAt": "app.py:3"} for n, c, s in fields],
+            "userContent": [{"kind": "typed", "where": "app.py:1", "proven": linked, "linked": linked}]} | extra
+
+
+def app(calls, summary=None, denied=False, **treatment):
+    """A project without data files, whose only treatment shares with OpenAI."""
+    section = {"papel": "controlador", "encarregado": {"nome": "Ana", "contato": "dpo@x.br"}, "tratamentos": [{
+        "nome": "atendimento", "categorias": ["nome", "contato"], "finalidade": "Responder às perguntas dos clientes no atendimento",
+        "base_legal": "contrato", "retencao_ate": "31/12/2099", "decisao_automatizada": "Não",
+        "compartilhado_com": [{"quem": "ChatGPT", "pais": "EUA", "mecanismo": "cláusulas-padrão contratuais"}], **treatment}]}
+    if denied:
+        section["tratamentos"][0].pop("compartilhado_com")
+        section["apis_sem_dados_pessoais"] = [{"quem": "OpenAI", "motivo": "só perguntas gerais"}]
+    bom = {"personalData": [], "llmApiCalls": calls, "summary": summary or {}}
+    apply_declaration(bom, section)
+    return bom
+
+
+def test_free_text_sent_to_a_company_declared_as_receiving_nothing():
+    bom = app([sent_call()], denied=True)
+    assert found(bom) == {("DIR-7", "confirm")} and "declaredBy" not in bom["llmApiCalls"][0]
+    assert found(app([sent_call()], {"userInput": "ignore"}, denied=True)) == set()          # the person said that they send none
+    assert found(app([sent_call(linked=False)], denied=True)) == set()                       # not seen: no accusation
+
+
+def test_kinds_of_data_that_the_code_sends_and_nobody_declared():
+    sent = [sent_call("personal", fields=[("symptoms", "health", True), ("resume", "person_document", False)])]
+    bom = app(sent)
+    assert found(bom) == {("BAS-2", "confirm"), ("ESC-3", "confirm")}
+    assert "app.py:3 (symptoms)" in str(bom["lgpd"]["findings"])
+    declared = {"categorias": ["saúde", "currículo", "nome"], "base_legal_sensiveis": "tutela da saúde"}
+    assert found(app(sent, **declared)) == set()
+
+
+def test_health_project_that_sends_what_people_type():
+    assert found(app([sent_call()], {"aboutHealth": True})) == {("BAS-2", "confirm")}
+    assert found(app([sent_call()])) == set()
+
+
+def test_anonymized_is_doubtful_when_people_write_freely():
+    assert found(app([sent_call()], anonimizado=True, categorias=[])) == {("ESC-6", "confirm")}
+
+
+def test_calls_of_the_tests_are_not_the_product():
+    assert found(app([sent_call("personal", fields=[("symptoms", "health", True)], file="tests/test_live.py")])) == set()
+
+
+def test_ai_that_was_not_identified_can_be_declared():
+    calls = [sent_call(provider="unknown provider", providerCountry=None)]
+    bom = app(calls)
+    assert found(bom) == {("DIR-7", "confirm")} and "unknown provider" not in str(bom["lgpd"]["findings"])
+    shared = [{"quem": "Groq", "pais": "US", "mecanismo": "clausulas_padrao", "onde": "app.py"}]
+    assert found(app(calls, compartilhado_com=shared)) == set()
+    assert found(app([calls[0] | {"likelyProvider": "OpenAI"}])) == set()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("base_legal", "Execução de contrato"), ("base_legal", "cumprimento de obrigação legal"), ("base_legal", "art. 7º, V"),
+    ("retencao_ate", "31/12/2099"), ("decisao_automatizada", "não, sempre há revisão humana"), ("ha_menores", "n"),
+])
+def test_answers_as_people_write_them(key, value):
+    assert found(app([sent_call()], **{key: value})) == set()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("base_legal", "consentimento ou contrato"), ("base_legal", "sem consentimento"), ("base_legal", "não sei"), ("base_legal_sensiveis", "talvez"),
+    ("retencao_ate", "5 anos"), ("retencao_ate", "31/02/2099"), ("ha_menores", "não sei"), ("ha_menores", "talvez"),
+])
+def test_an_unclear_answer_is_asked_again_and_not_guessed(key, value):
+    """And it is said once: an answer that was not understood is not a missing one."""
+    assert [f["requirement"] for f in app([sent_call()], **{key: value})["lgpd"]["findings"]] == ["DEC"]
+
+
+def test_company_names():
+    from aibom.compliance.lgpd.rules import same_party
+    for declared, provider in (("ChatGPT", "OpenAI"), ("Open AI", "OpenAI"), ("Claude", "Anthropic"), ("Gemini", "Google"), ("Amazon", "AWS (Bedrock)"),
+                               ("Azure OpenAI", "Microsoft (Azure OpenAI)")):
+        assert same_party(declared, provider), declared
+    for declared, provider in (("OpenAI", "Microsoft (Azure OpenAI)"), ("Claude na AWS", "Anthropic"), ("AI", "OpenAI"), ("OpenRouter", "OpenAI")):
+        assert not same_party(declared, provider), declared
+
+
+@pytest.mark.parametrize("purpose,ok", [("melhorar os nossos serviços", False), ("uso interno da empresa", False), ("Prever cancelamento de assinaturas", True)])
+def test_vague_purpose(purpose, ok):
+    assert (("PRI-1", "pending") not in found(app([sent_call()], finalidade=purpose))) == ok

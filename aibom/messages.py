@@ -98,6 +98,26 @@ _LGPD_EN = [         # Portuguese phrase → English
     (r"Arquivo com dados pessoais fora da declaração\.", "File with personal data left out of the declaration."),
     (r"Declarado que (.+) não recebe dados pessoais, mas o código parece enviar\.",
      r"\1 is declared as receiving no personal data, but the code seems to send some."),
+    (r"Declarado que (.+) não recebe dados pessoais, mas o código envia o que as pessoas digitam, falam ou mandam, e ali pode haver\. "
+     r"Se elas não mandam, responda user_input: ignore no aibom\.yaml\.",
+     r"\1 is declared as receiving no personal data, but the code sends what people type, say or upload, and there may be some there. "
+     r"If they send none, answer user_input: ignore in aibom.yaml."),
+    (r"O código envia conteúdo a uma IA que o veribom não identificou\. Diga qual é em compartilhado_com, com o arquivo em onde\.",
+     "The code sends content to an AI that veribom did not identify. Say which one in compartilhado_com, with the file in onde."),
+    (r"O código parece enviar (.+) a (.+), e nenhum tratamento declara isso em categorias\.",
+     r"The code seems to send \1 to \2, and no treatment declares it in categorias."),
+    (r" É dado sensível: a base precisa estar no art\. 11\.", " It is sensitive data: the legal basis has to be in art. 11."),
+    (r"O projeto parece ser da área de saúde e envia a (.+) o que as pessoas digitam, falam ou mandam\. Se houver dado de saúde, declare a "
+     r"categoria saude e uma base do art\. 11\. Se não houver, explique em nao_pessoais \(campo: saude\)\.",
+     r"The project seems to be about health and sends \1 what people type, say or upload. If there is health data, declare the category saude and "
+     r"a basis of art. 11. If there is none, explain it in nao_pessoais (campo: saude)."),
+    (r"Declarado como anonimizado, mas o código envia a (.+) o que as pessoas digitam, falam ou mandam, e ali pode haver algo que as identifique\.",
+     r"Declared as anonymized, but the code sends \1 what people type, say or upload, and there may be something there that identifies them."),
+    (r"\bEstados Unidos\b", "the United States"), (r"\bFrança\b", "France"), (r"\bCanadá\b", "Canada"), (r"\bReino Unido\b", "the United Kingdom"),
+    (r": campo desconhecido ", ": unknown field "), (r"precisa ser uma data como 2027-12-31 ou 31/12/2027", "has to be a date like 2027-12-31"),
+    (r"precisa ser true ou false", "has to be true or false"), (r"não existe; opções: ", "does not exist; options: "),
+    (r"use o país com duas letras, como BR ou US", "use the country in two letters, like BR or US"),
+    (r"compartilhado_com precisa dizer quem recebe os dados", "compartilhado_com has to say who receives the data"),
     (r"O código parece enviar dados pessoais a ", "The code seems to send personal data to "), (r"O código envia conteúdo a ", "The code sends content to "),
     (r", empresa sediada em ", ", a company based in "),
     (r", e isso não foi declarado\. Inclua em compartilhado_com ou em apis_sem_dados_pessoais\.",

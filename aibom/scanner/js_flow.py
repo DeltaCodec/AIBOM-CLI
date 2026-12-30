@@ -53,7 +53,7 @@ _AI_SDK = {"generateText", "streamText", "generateObject", "streamObject", "embe
 _BEDROCK = re.compile(r"^(?:InvokeModel(?:WithResponseStream)?|Converse(?:Stream)?)Command$")
 _CHAIN = {"invoke", "stream", "call", "predict", "batch", "run", "streamEvents", "generate", "sendMessage", "send",
           "sendMessageStream", "embedQuery", "embedDocuments", "similaritySearch", "query", "chat", "prompt"}
-_MODEL_LIKE = re.compile(r"(?i)(?:llm|model|chain|agent|runnable|chat|assistant|embeddings?|openai|genai|gemini|"
+_MODEL_LIKE = re.compile(r"(?i)(?:llm|model|chain|agent|executor|runnable|chat|assistant|embeddings?|openai|genai|gemini|"
                          r"claude|gpt|graph|workflow|conversation|replicate|ollama|vector_?store)$")
 _HTTP = {"fetch", "axios", "got", "ky", "request", "$fetch", "ofetch", "superagent", "fetchWithTimeout", "fetchWithRetry"}
 _NOT_CONTENT = {
@@ -302,7 +302,9 @@ class _File:
         chain = _chain(call.child_by_field_name("function"))
         method = chain.rpartition(".")[2]
         first = _string(parent.named_children[0]) if parent.named_children else ""
-        if method in _CHAT_METHODS and "." in chain and (
+        if chain in ("ipcMain.handle", "ipcMain.on"):
+            inner.param_kind[1] = "typed"            # from the window of a desktop app
+        elif method in _CHAT_METHODS and "." in chain and (
                 method in ("on", "once", "addEventListener", "onText", "onCall", "onMessage") or self.chat_library):
             named_event = first if parent.named_children and parent.named_children[0].type == "string" else ""
             if method in ("on", "once", "addEventListener", "event", "handle"):
@@ -316,8 +318,6 @@ class _File:
             inner.param_kind[0] = "typed"            # tRPC: ({ input }) => ...
         elif chain.endswith(("onMessage.addListener", "onMessageExternal.addListener", "onConnect.addListener")):
             inner.param_kind[0] = "typed"            # from the page or popup of a browser extension
-        elif chain in ("ipcMain.handle", "ipcMain.on"):
-            inner.param_kind[1] = "typed"            # from the window of a desktop app
         elif method == "action" and "Client" in chain:
             inner.param_kind[0] = "typed"
 

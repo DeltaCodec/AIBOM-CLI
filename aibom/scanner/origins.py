@@ -154,3 +154,37 @@ def named_origin(name: str, around: str = "") -> bool:
 def _decorator(node: ast.AST) -> str:
     node = node.func if isinstance(node, ast.Call) else node
     return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+
+
+# Signs that a project holds a conversation with people. Measured on projects never used to
+# write the rules, they are rare in tools that send only code or articles to a model.
+_CONVERSATION = {
+    "message": re.compile(
+        r"@\w+\.message_handler|\bMessageHandler\(|['\"]messages?\.upsert['\"]|['\"]messageCreate['\"]|\bdef on_message\(|"
+        r"\b(?:bot|app)\.(?:on|message|hears)\(\s*['\"](?:message|text)|"
+        r"(?m:^\s*(?:from|import)\s+(?:slack_bolt|aiogram|telebot|telegram\.ext|discord\.ext|linebot|botbuilder)\b)|"
+        r"['\"](?:@slack/bolt|whatsapp-web\.js|@whiskeysockets/baileys|telegraf|grammy|@line/bot-sdk|botbuilder)['\"]"),
+    "voice": re.compile(r"\bsr\.Microphone|\blivekit\.agents|\bMediaRecorder\(|\b(?:webkit)?SpeechRecognition\b"),
+    "typed": re.compile(
+        r"\bchat_input\(|\bclass (?:Chat|Question|Query|Message|Ask|Prompt)\w*Request\b|"
+        r"\bset(?:User)?(?:Message|Prompt|Question)\(\s*\w+\.target\.value|"
+        r"\b(?:req|request|ctx\.req|event)\.(?:body|json\(\)|get_json\(\)|form|args|query)[^\n]{0,20}"
+        r"\b(?:messages?|prompt|question|userInput|user_input|user_message|chat)\b|"
+        r"\{[^{}\n]{0,60}\b(?:messages?|prompt|question|query|userInput)\b[^{}\n]{0,60}\}\s*=\s*"
+        r"(?:await\s+)?\(?(?:await\s+)?(?:req|request|c\.req)\.(?:body|json)|"
+        r"\binput\(\s*f?['\"][^'\"\n]*(?:You:|User:|question|Ask )"),
+}
+_CODE_HOST = re.compile(r"(?i)x[-_](?:github|gitlab|gitea)[-_](?:event|token)")
+
+
+def conversations(texts: dict[str, str]) -> dict[str, str]:
+    """{kind: "file:line"} of the signs of a conversation with people in the code."""
+    found: dict[str, str] = {}
+    for path in sorted(texts):
+        text = texts[path]
+        if TEST_FILE.search(path) or len(text) > 400_000 or _CODE_HOST.search(text):
+            continue
+        for kind, sign in _CONVERSATION.items():
+            if kind not in found and (m := sign.search(text)):
+                found[kind] = f"{path}:{text.count(chr(10), 0, m.start()) + 1}"
+    return found

@@ -26,6 +26,7 @@ from .origins import (
     TEST_FILE,
     UI_INPUTS,
     call_origin,
+    conversations,
     handler_param,
     named_origin,
     says_something,
@@ -321,6 +322,7 @@ class Origin:
     kind: str              # "typed" | "message" | "file" | "voice"
     where: str             # file:line
     proven: bool = True    # followed step by step, or only connected to the call
+    linked: bool = True    # False: both are in the project, and the path between them was not seen
 
 
 @dataclass
@@ -348,7 +350,7 @@ class LLMCall:
                  "sensitive": f.sensitive, "source": f.source, "seenAt": f.seen_at}
                 for f in self.fields
             ],
-            "userContent": [{"kind": o.kind, "where": o.where, "proven": o.proven} for o in self.origins],
+            "userContent": [{"kind": o.kind, "where": o.where, "proven": o.proven, "linked": o.linked} for o in self.origins],
             "maskingFunction": self.masked,
         }
 
@@ -378,6 +380,7 @@ def scan_llm_apis(
     modules: list[_Module] = []
     js_files: list[str] = []
     js_texts: dict[str, str] = {}
+    py_texts: dict[str, str] = {}
     from .ai_traces import shows_ai  # they use the tables of this module
     from .js_flow import scan_js
     for path in _source_files(root):
@@ -401,6 +404,7 @@ def scan_llm_apis(
         try:
             module = _Module(rel, _parse(text, path.suffix), data_files or [])
             modules.append(module)
+            py_texts[rel] = text
         except (SyntaxError, ValueError, RecursionError):
             if _PACKAGES.search(text):
                 issues.append(f"{rel}: uses an LLM API but could not be parsed")
@@ -466,7 +470,24 @@ def scan_llm_apis(
                       f"recognised ({shown})")
     _connect(calls, modules)
     _name_unknown_providers(calls, modules)
+    _same_project(calls, py_texts | js_texts)
     return sorted(calls, key=lambda c: (c.file, c.line))
+
+
+def _same_project(calls: list[LLMCall], texts: dict[str, str]) -> None:
+    """When nothing sent was recognised, look for a conversation with people in the project.
+
+    A chat with people next to an AI call whose content is unknown is worth saying, and it is
+    said as what it is: the path between the two was not seen.
+    """
+    out = [c for c in calls if c.provider != LOCAL and not TEST_FILE.search(c.file)]
+    if any(c.content in ("personal", "user_content") for c in out):
+        return
+    unknown = [c for c in out if c.content == "undetermined"]
+    found = conversations(texts) if unknown else {}
+    for c in unknown if found else ():
+        c.content = "user_content"
+        c.origins = [Origin(kind, where, proven=False, linked=False) for kind, where in found.items()]
 
 
 def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
@@ -1039,9 +1060,12 @@ class _Module:
                 body = [a for a in call.args if not self._text(a, scope)]
                 body += [kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
                 return _Client(provider), body
+        if method == "prompt" and any(v.split(".")[0] == "llm" for v in self.imports.values()):
+            return _Client(UNKNOWN), content          # the "llm" package: conversation.prompt(text)
         by_name = self.frameworks and method in _CHAIN_METHODS | {"acall", "arun", "kickoff", "query", "aquery", "chat", "achat",
-                                                                 "stream_chat", "astream_chat"} and _MODEL_LIKE.search(
-            _last_name(call.func.value))
+                                                                 "stream_chat", "astream_chat"} and (_MODEL_LIKE.search(
+            _last_name(call.func.value)) or _last_name(call.func.value) == "provider" and bool(call.args) and re.search(
+            r"(?i)prompt|messages", _last_name(call.args[0])) is not None)
         if method not in _SEND_METHODS and not by_name:
             return None
         parent = call.func.value.attr if isinstance(call.func.value, ast.Attribute) else ""
@@ -1227,11 +1251,11 @@ class _Module:
                     resolved = resolve_model_id(client.model)
                     result.floating_alias = resolved.floating_alias if resolved.resolved else None
                 result.named = list(flow.named.values())
-                if flow.fields:
+                if flow.fields and any(f.category not in ("online_id", "address") for f in flow.fields.values()):
                     result.content = "personal"
                 elif flow.origins:
                     result.content = "user_content"
-                elif not (flow.undetermined or flow.params or flow.state):
+                elif not (flow.fields or flow.undetermined or flow.params or flow.state):
                     result.content = "fixed"
                 out.append(result)
         return out

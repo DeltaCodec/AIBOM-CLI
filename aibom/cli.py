@@ -1280,7 +1280,7 @@ def _print_llm_calls(bom: dict) -> None:
             for o in c.get("userContent", []) if c["content"] == "user_content" else []:
                 what = {"typed": "what people type", "message": "messages", "file": "uploaded files",
                         "voice": "voice", "page": "content of the open page"}.get(o["kind"], o["kind"])
-                how = "" if o["proven"] else ", likely connected, not proven"
+                how = "" if o["proven"] else ", path to this call not seen" if not o.get("linked", True) else ", likely connected, not proven"
                 console.print(f"      [#f0c070]from people[/]  {what}, comes in at {escape(o['where'])}{how}")
             if c["content"] == "undetermined":
                 console.print("      [#78b4f0]?[/] content not determined"

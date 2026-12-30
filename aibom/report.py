@@ -147,7 +147,8 @@ def describe(a: dict, lang: str) -> Item:
     if kind == "user_content":
         to = ", ".join(a["providers"][:3])
         what = ", ".join(_in_words(a["origins"], lang))
-        proof = ("" if a["proven"] else " (ligação provável, não provada)" if pt else " (likely connected, not proven)")
+        proof = ("" if a["proven"] else " (o caminho entre os dois não foi visto no código)" if pt and not a["linked"] else
+                 " (the path between the two was not seen in the code)" if not a["linked"] else " (ligação provável, não provada)" if pt else " (likely connected, not proven)")
         return Item(a["level"], f"Confira o que as pessoas enviam a {to}" if pt else f"Check what people send to {to}",
                     (f"{what}: pode conter dado pessoal{proof}" if pt else f"{what}: may hold personal data{proof}"),
                     (f"entra em {a['from']} e sai em {a['where']}; avise as pessoas, retire o que não precisa ou declare"
@@ -210,6 +211,11 @@ def ai_use(bom: dict, lang: str) -> list[str]:
         elif sent:
             place = next(o["where"] for o in origins if o["kind"] in sent)
             shown = any(o["proven"] for o in origins)
+            if not any(o.get("linked", True) for o in origins):
+                lines.append(f"{name}: " + (
+                    f"o projeto recebe {', '.join(_in_words(sent, lang))} ({place}), mas não vi se isso é enviado" if pt else
+                    f"the project receives {', '.join(_in_words(sent, lang))} ({place}); whether it is sent was not seen"))
+                continue
             lines.append(f"{name}: {', '.join(_in_words(sent, lang))} ({place}) - "
                          + (("pode conter dado pessoal" if shown else "ligação provável, pode conter dado pessoal") if pt
                             else ("may hold personal data" if shown else "likely connected, may hold personal data")))

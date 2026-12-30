@@ -127,3 +127,23 @@ def test_events_of_a_code_host_are_not_from_users(tmp_path, header):
 @pytest.mark.parametrize("name", ["func_name", "class_name", "max_emails", "maxAgeDays"])
 def test_names_in_code_that_are_not_about_people(tmp_path, name):
     assert not [f for c in scan(tmp_path, {"a.py": AI + f"{name} = load()\nask({name})\n"}) for f in c.fields]
+
+
+def test_a_conversation_whose_path_is_lost(tmp_path, monkeypatch):
+    # The two meet through a queue, which the code does not show
+    files = {"bot.py": "import telebot\n@bot.message_handler()\ndef h(message):\n    queue.put(message.text)\n",
+             "work.py": AI + "while True:\n    ask(queue.get())\n"}
+    calls = scan(tmp_path, files)
+    assert [(o.kind, o.where, o.proven, o.linked) for c in calls for o in c.origins] == [("message", "bot.py:1", False, False)]
+    result = CliRunner().invoke(main, ["scan", str(tmp_path), "--no-cve", "--no-pypi", "--no-hub", "--no-cache", "--lang", "pt",
+                                       "-o", str(tmp_path / "b.json")])
+    assert "mas não vi se isso é enviado" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("other", ["x = input('File name: ')\n", "@app.post('/x')\ndef h():\n    save(request.form['color'])\n"])
+def test_other_input_is_not_a_conversation(tmp_path, other):
+    assert not origins(scan(tmp_path, {"a.py": other, "work.py": AI + "ask(queue.get())\n"}))
+
+
+def test_an_id_alone_is_not_personal_data_sent(tmp_path):
+    assert {c.content for c in scan(tmp_path, {"a.py": AI + "ask(load(user_id=user_id))\n"})} == {"undetermined"}

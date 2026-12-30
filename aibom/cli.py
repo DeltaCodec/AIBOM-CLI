@@ -69,6 +69,11 @@ from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
 
+for _stream in (sys.stdout, sys.stderr):
+    # An old Windows encoding has no "→": show a "?" in its place instead of stopping the scan
+    if (getattr(_stream, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(errors="replace")
+
 console = Console()
 
 # ── library_name → required pip packages ─────────────────────────────────────

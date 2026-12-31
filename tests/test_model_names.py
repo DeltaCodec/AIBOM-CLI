@@ -62,7 +62,7 @@ def test_scan_says_where_the_model_is(tmp_path, monkeypatch):
     result = CliRunner().invoke(main, ["scan", str(tmp_path / "p"), "--no-hub", "--no-cache", "--no-cve", "--no-pypi", "--lang", "en", "-o", str(tmp_path / "b.json")])
     model = next(e for e in json.loads((tmp_path / "b.json").read_text())["elements"] if e.get("type") == "ai_model")
     assert (model["name"], model["usage"], model["writtenAt"], model["usedAt"]) == ("gpt-4o", "used", "a.py:1", "a.py:3")
-    assert "Models" in result.output and "gpt-4o" in result.output
+    assert "AI models" in result.output and "gpt-4o" in result.output
 
 
 @pytest.mark.parametrize("files,name,used_at", [

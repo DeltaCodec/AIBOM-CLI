@@ -48,14 +48,22 @@ def test_krill_only_for_a_person_at_a_terminal(monkeypatch, minimal_bom):
     assert not has_krill(console())
 
 
+def to_do(actions, lang="en"):
+    from aibom.terminal import _to_do
+    return _to_do(actions, lang)
+
+
 def test_one_command_for_the_upgrades_of_the_same_place(minimal_bom):
     from aibom.compliance.priorities import ACT
-    actions = [upgrade("a", "npm install a@2.0"), upgrade("b", "npm install b@2.0", bigJump=True, exploited=1),
-               upgrade("c", "npm install c@2.0", files=["web/package-lock.json"]), upgrade("d", "d>=2.0", files=["requirements.txt"])]
-    out = shown(minimal_bom | {"firstActions": [a | {"level": ACT} for a in actions]}, color_system=None)
-    assert "npm install a@2.0 b@2.0\n" in out.replace(" \n", "\n") and "Upgrade a and b" in out and "4 serious flaws" in out
-    assert "npm install c@2.0" in out and "In web" in out and "d>=2.0" in out and "In requirements.txt" in out
-    assert "REAL ATTACKS" in out and "version jump in b" in out
+    actions = [a | {"level": ACT} for a in (
+        upgrade("a", "npm install a@2.0"), upgrade("b", "npm install b@2.0", bigJump=True, exploited=1),
+        upgrade("c", "npm install c@2.0", files=["web/package-lock.json"]), upgrade("d", "d>=2.0", files=["requirements.txt"]))]
+    (_, title, notes, commands), web, python = to_do(actions)
+    assert title == "Upgrade a and b" and commands == ["npm install a@2.0 b@2.0"]
+    assert "4 serious flaws" in notes[0] and "REAL ATTACKS" in notes[0] and "version jump in b" in notes[1]
+    assert web[2:] == (["2 serious flaws", "In web"], ["npm install c@2.0"]) and python[3] == ["d>=2.0"] and "In requirements.txt" in python[2]
+    out = shown(minimal_bom | {"firstActions": actions}, color_system=None)
+    assert "\n  npm install a@2.0 b@2.0" in out and "2 more to do: veribom dashboard" in out        # the first one, and where the others are
 
 
 def test_command_of_a_hostile_package_is_not_offered(minimal_bom):
@@ -77,8 +85,14 @@ def test_steps_are_silent_when_nobody_looks():
     assert "Consultando falhas" in c.file.getvalue()
 
 
-def test_names_are_written_as_they_are(minimal_bom):
+def test_names_are_written_as_they_are():
     from aibom.compliance.priorities import REVIEW
-    action = {"level": REVIEW, "kind": "indirect", "packages": ["npm:cross-spawn==7.0.6"], "count": 1}
-    out = shown(minimal_bom | {"firstActions": [action]}, color_system=None)
-    assert "  cross-spawn 7.0.6" in out and "  Another package brings them in" in out
+    (_, _, notes, _), = to_do([{"level": REVIEW, "kind": "indirect", "packages": ["npm:cross-spawn==7.0.6"], "count": 1}])
+    assert notes[0].startswith("cross-spawn 7.0.6") and notes[1].startswith("Another package brings them in")
+
+
+def test_flaws_that_were_not_looked_up_are_not_called_none(minimal_bom):
+    package = {"SPDXID": "SPDXRef-Dep-a", "name": "a", "direct": True}
+    for unread, says in (0, "No known flaw"), (1, "Flaws not looked up"):
+        bom = minimal_bom | {"elements": [package], "summary": {"cveNotChecked": {"failed": unread}}}
+        assert says in shown(bom, color_system=None)

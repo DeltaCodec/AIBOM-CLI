@@ -101,3 +101,18 @@ def test_one_version_everywhere():
     from aibom import __version__
     project = (Path(__file__).parent.parent / "pyproject.toml").read_text()
     assert re.search(r'^version = "(.+)"', project, re.M)[1] == __version__
+
+
+def test_settings_of_the_current_folder_are_not_of_another_project(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "here").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "here/aibom.yaml").write_text("project:\n  name: here\n")
+    monkeypatch.chdir(tmp_path / "here")
+    args = ["scan", str(tmp_path / "other"), "--no-hub", "--no-cache", "--no-cve", "--no-pypi", "-o", str(tmp_path / "b.json")]
+    CliRunner().invoke(main, args)
+    assert json.loads((tmp_path / "b.json").read_text())["name"] == "AI-BOM: other v0.0.0"
+    CliRunner().invoke(main, [*args, "-c", "aibom.yaml"])                # the default name: still the one of the project
+    assert json.loads((tmp_path / "b.json").read_text())["name"] == "AI-BOM: other v0.0.0"
+    CliRunner().invoke(main, [*args, "-c", str(tmp_path / "here/aibom.yaml")])
+    assert "here" in json.loads((tmp_path / "b.json").read_text())["name"]

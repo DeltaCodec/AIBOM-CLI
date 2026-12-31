@@ -15,8 +15,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-131313.svg" alt="MIT license"></a>
 </p>
 
-**veribom tells you which AI companies your project sends people's data to, and shows the lines that prove it.** It also
-says which packages to upgrade first, and compares what you declare under the LGPD, the Brazilian privacy law, with what the code does.
+**veribom lists the AI inside your project: the models, the companies, and the data each one receives, with the line of code.**
+It is an AI bill of materials (AI-BOM) made by reading the code, with no account and no API key. It also says which packages to
+upgrade first, and compares what you declare under the LGPD, the Brazilian privacy law, with what the code does.
+
+> This is an alpha. See [what it does not do yet](#what-it-does-not-do-yet).
 
 ## Try it
 
@@ -26,6 +29,8 @@ veribom scan .
 veribom dashboard
 ```
 
+<img src="docs/images/terminal-en.png" alt="The result in the terminal, beside a small pink krill: where the data goes, the models found, the flaws in the packages, the LGPD and the next step." width="100%">
+
 The last command opens one HTML page. It works without a server and without the internet.
 
 ## What you see
@@ -33,6 +38,10 @@ The last command opens one HTML page. It works without a server and without the 
 ### Overview: one sentence, and the path behind it
 
 <img src="docs/images/overview-en.png" alt="The Overview tab: a sentence says what is sent and to whom, and a diagram goes from what people type, through each file, to OpenAI, Groq and Anthropic." width="100%">
+
+### AI: each company, its models and what it receives
+
+<img src="docs/images/ai-en.png" alt="The AI tab: OpenAI, Groq and Anthropic, each with the model in use, the file where it is, and the data it receives." width="100%">
 
 ### The proof: click on a path and read the code
 
@@ -55,11 +64,12 @@ The last command opens one HTML page. It works without a server and without the 
 
 | | |
 |---|---|
+| **Models** | Names of models in the code, in lists, defaults and settings files, when they are linked to a use. Python, JavaScript and TypeScript |
 | **Data sent to AI** | What people type, say or upload, and personal fields such as `symptoms` or `cpf`, followed to the call that sends them. Python, JavaScript, TypeScript and n8n workflows |
 | **Who receives it** | The company, its country, the region the code asks for, and what the company publishes about where it processes the data |
 | **Files with personal data** | Columns of CSV, JSON, Parquet and SQL files, and whether the file is in Git |
 | **Packages** | Known flaws, the ones already used in attacks first, and the version that fixes them. Licenses too |
-| **Models and datasets** | Unsafe pickles, tampered files, EU AI Act risk class, origin of the training data |
+| **Model files and datasets** | Unsafe pickles, tampered files, EU AI Act risk class, origin of the training data |
 | **LGPD** | `veribom lgpd init` writes a draft. You answer, and each scan compares the answers with the code |
 
 It writes a JSON file, and a standard SPDX 3.0.1 one with `--spdx`.
@@ -71,15 +81,26 @@ These are the results of the first run, before any correction:
 
 | Question | Right |
 |---|---|
+| Which AI models does the project use? | 160 of 215 models (74%), in 60 projects |
 | Does the project send people's data to an AI company? | 149 of 173 projects (86%) |
 | Is the whole sentence at the top right and complete? | 30 of 45 projects (67%) |
 | Which columns hold personal data? | 112 of 129 columns (87%) |
 | Known flaws, against `npm audit` and `pip-audit` | 5,473 of 5,476, in 72 projects |
 
 - Of the other 15 sentences, 10 named the company and said the code does not show what is sent, and 5 left something out. None named data that is not sent.
+- Of the model names it lists, 43 of 45 were right in a random sample.
 - The answers were written by the people who make veribom, reading the code by hand.
 - **It is not legal advice.** No lawyer has reviewed the LGPD, GDPR and EU AI Act checks.
 - It reads code and does not watch it run, so it cannot see everything. When it does not know, it says so.
+
+## What it does not do yet
+
+- **MCP servers are not recognised**, and only some agents are.
+- It exports SPDX, and not CycloneDX yet.
+- Models of less common libraries, mostly of voice and video, may be missed.
+
+If you need that today, see [cdxgen](https://github.com/cdxgen/cdxgen), [ai-bom by Trusera](https://github.com/Trusera/ai-bom) and
+[AI BOM by Cisco](https://github.com/cisco-ai-defense/aibom). To follow personal data in large companies, [HoundDog.ai](https://github.com/hounddogai/hounddog).
 
 ## What leaves your machine
 

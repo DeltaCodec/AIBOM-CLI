@@ -15,11 +15,13 @@ from aibom.scanner.ai_review import redact
 from aibom.scanner.llm_apis import LOCAL, UNKNOWN
 from aibom.scanner.origins import TEST_FILE
 from aibom.scanner.published_places import PUBLISHED
+from aibom.scanner.vendor_resolver import resolve_model_id
 
 _HERE = Path(__file__).parent
 _ASSETS = _HERE / "assets"
 _SENT = ("personal", "user_content")
 _MAX_FLOWS = 40
+_MAX_MODELS = 200
 SAFE_COMMAND = re.compile(r"[\w@./=<>+ :\"'-]+")
 LANGS = ("pt", "en")
 
@@ -83,7 +85,7 @@ def build(bom: dict, lang: str = "en", project: Path | None = None) -> dict:
     name = bom.get("name", "").removeprefix("AI-BOM: ").removesuffix(" v0.0.0") or "—"
     return {
         "project": name, "created": bom.get("createdAt", "")[:16], "lang": lang, "providers": providers, "flows": flows[:_MAX_FLOWS],
-        "more": max(0, len(flows) - _MAX_FLOWS), "calls": sum(len(f["at"]) for f in flows), "userInput": bom.get("summary", {}).get("userInput", "review"),
+        "models": _models(bom, providers), "more": max(0, len(flows) - _MAX_FLOWS), "calls": sum(len(f["at"]) for f in flows), "userInput": bom.get("summary", {}).get("userInput", "review"),
         "answered": any(f["category"] == "user_content" for c in bom.get("llmApiCalls", []) for f in c["personalFields"]),
         "health": bool(bom.get("summary", {}).get("aboutHealth")), "verdict": evaluate(bom).overall, "packages": _packages(bom),
         "flawsUnchecked": rows.get("Vulnerabilities") == "unverified", "incomplete": "unverified" in rows.values(),
@@ -264,9 +266,9 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
                    f.get("trackedByGit") is True] for f in bom.get("personalData", []) if f["personalColumns"]],
         "flags": [[f.get("dataset", "—"), f.get("regulation", "GDPR"), page(f.get("riskLevel", "UNKNOWN"), lang)
                    if f.get("riskLevel") in ("HIGH", "MEDIUM", "LOW") else "—"] for f in bom.get("gdprFlags", [])],
-        "models": [[m.get("name", "—"), _usage(m, pt) if m.get("usage") else page(integrity.get(m.get("tamperDetected"), "NOT VERIFIED"), lang),
-                    m.get("tamperDetected") is True]
-                   for m in models],
+        # Files of models, with their integrity. The ones known by name are in the AI tab
+        "models": [[m.get("name", "—"), page(integrity.get(m.get("tamperDetected"), "NOT VERIFIED"), lang), m.get("tamperDetected") is True]
+                   for m in models if not m.get("usage")],
     }
 
 
@@ -337,19 +339,32 @@ def _one_of(providers: list[dict], found: list[int], pt: bool) -> list[list]:
     return [["uma IA que depende da configuração: " if pt else "an AI that depends on the settings: ", False], *out]
 
 
-def _usage(model: dict, pt: bool) -> str:
-    level = {"used": ("Usado", "Used"), "option": ("Opção", "Option")}[model["usage"]][not pt]
-    return f"{level} · {model['writtenAt']}"
+def _models(bom: dict, providers: list[dict]) -> list[dict]:
+    """Each model of the project and the company that runs it, when the code shows which one."""
+    places = {p["name"]: i for i, p in enumerate(providers)}
+    called = {c["model"]: c["provider"] for c in bom.get("llmApiCalls", []) if c.get("model") and c["provider"] != UNKNOWN}
+    out = []
+    for m in bom.get("elements", []):
+        if m.get("type") != "ai_model" or m.get("isTrainingScript"):
+            continue
+        name = m.get("name", "—")
+        by_name = resolve_model_id(name).model_provider          # "gpt-4o" is of OpenAI: true only if the project uses OpenAI
+        company = called.get(name) or (by_name if by_name in places and "/" not in name else LOCAL if m.get("modelSource") == "ollama" else None)
+        out.append({"name": name, "used": m.get("usage") != "option", "at": m.get("writtenAt") or m.get("filePath", ""), "usedAt": m.get("usedAt", ""),
+                    "provider": places.get(company), "source": "hub" if m.get("modelSource") == "huggingface" else "local" if company == LOCAL else ""})
+    return sorted(out, key=lambda m: not m["used"])[:_MAX_MODELS]
 
 
-def sentence(bom: dict, name: str, lang: str) -> tuple[list[list], list[list]]:
-    """The headline of the page and what it leaves out, for the terminal: [[text, marked]]."""
+def sentence(bom: dict, name: str, lang: str) -> tuple[list[list], list[list], str]:
+    """The headline of the page and what it leaves out, for the terminal: [[text, marked]].
+    The last one is "sends", "unknown" or "nothing"."""
     providers, flows = _flows(bom, None)
     headline, also = _headline(name, providers, flows, lang == "pt", bom.get("aiNotAnalyzed", [])), _also(providers, flows, lang == "pt")
     told = any(word in words for words, _ in headline for word in ("saúde", "health"))
     if not told and bom.get("summary", {}).get("aboutHealth") and any(f["state"] in ("personal", "proven", "likely", "unlinked") for f in _outside(providers, flows)):
         also = [["Pode ter dado de saúde. " if lang == "pt" else "It may hold health data. ", False], *also]
-    return headline, also
+    states = {f["state"] for f in _outside(providers, flows)}
+    return headline, also, "sends" if states & {"personal", "proven", "likely", "unlinked"} else "unknown" if "unknown" in states or bom.get("aiNotAnalyzed") else "nothing"
 
 
 def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unread: list[str]) -> list[list]:

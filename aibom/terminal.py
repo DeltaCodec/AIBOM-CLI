@@ -4,20 +4,22 @@ import re
 import time
 from pathlib import Path, PurePosixPath
 
-from rich.console import Console
+from rich import box
+from rich.console import Console, Group
 from rich.live import Live
-from rich.markup import escape
-from rich.padding import Padding
+from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from aibom.compliance.priorities import ACT, REVIEW, SOON
+from aibom import __version__
+from aibom.compliance.priorities import ACT, MAX_ACTIONS, REVIEW, SOON
 from aibom.panel import SAFE_COMMAND, sentence
 from aibom.report import ai_use, contents, describe, gaps, text
 
 PINK, MARK = "#ff8fa0", "bold black on #ffe14d"
 COMMAND = "bold #e5b800"        # readable on a dark and on a light background
-LEVEL_COLOR = {ACT: "#e06c6c", SOON: "#f0c070", REVIEW: "#78b4f0"}
+LEVEL_COLOR = {ACT: "#e06c6c", SOON: "#f0c070", REVIEW: "#f0c070"}
+GOOD, UNKNOWN = "#7dd3b0", "#78b4f0"
 
 # Two pixels per character, one above the other. The eyes are holes
 _KRILL = ("b...b......", ".b...b.....", ".bbbbbbb...", ".bkbbkbbb..", ".bkbbkbbbb.", ".bbbbbbbbb.", "..b.b.b.bbb", "..........b")
@@ -77,11 +79,13 @@ class Steps:
 
     def __init__(self, console: Console, name: str, lang: str, quiet: bool = False):
         self._name, self._pt, self._began = name, lang == "pt", time.monotonic()
-        self._krill, self._step = has_krill(console), ""
+        self._krill, self._step, self._done, self._console, self._lang = has_krill(console), "", [], console, lang
         self._live = Live(console=console, get_renderable=self._draw, refresh_per_second=6, transient=True)
         self._on = console.is_terminal and not quiet
 
     def now(self, step: str, detail: str = "") -> None:
+        if self._step:
+            self._done.append(self._step)
         self._step = _STEPS[step][not self._pt].format(detail)
 
     def start(self) -> None:
@@ -99,58 +103,96 @@ class Steps:
     def __exit__(self, *_) -> None:
         self.stop()
 
-    def _draw(self) -> Table:
+    def _draw(self) -> Group:
         seconds = time.monotonic() - self._began
         frame = int(seconds * 6)
-        return _beside(krill(_READING[frame % len(_READING)], frame // 2) if self._krill else None,
-                       Text(self._name, style="bold"), Text(f"{self._step}{'.' * (frame // 2 % 4)}"),
-                       Text(f"{seconds:.0f}s", style="dim"))
+        top = _opening(self._console, self._name, self._lang, Text(f"{seconds:.0f}s", style="dim"),
+                       krill(_READING[frame % len(_READING)], frame // 2) if self._krill else None)
+        return Group("", top, "", *(Text.assemble(("● ", GOOD), (d, "dim")) for d in self._done),
+                     Text.assemble(("● " if frame // 3 % 2 else "○ ", PINK), (self._step + "." * (frame // 2 % 4), "bold")))
 
 
 # ── the result ────────────────────────────────────────────────────────────────
 
 def print_report(console: Console, bom: dict, verdict: str, color: str, name: str, lang: str, file: str, path: str) -> None:
-    """One screen: what happens to people's data, what to do, what is there and what was not checked."""
+    """One screen: what was checked, what each check found, and the next thing to do."""
     pt = lang == "pt"
-    headline, also = sentence(bom, "projeto" if pt else "The project", lang)
-    pad = " " if console.color_system else ""
+    console.print()
+    console.print(_opening(console, name, lang, Text(text(verdict, lang), style=f"bold {color}"), sent=bool(bom.get("aiReview"))))
+    console.print()
+    for title, level, found in _checks(bom, lang):
+        console.print(Text.assemble(("● ", level), (title, "bold")))
+        for i, line in enumerate(found):
+            row = Table.grid(padding=(0, 1, 0, 0))
+            row.add_row(Text("  └" if i == 0 else "   ", style="dim"), line)
+            console.print(row)
+        console.print()
+
+    todo = _to_do(bom.get("firstActions", []), lang)
+    project = "" if Path(path).resolve() == Path.cwd() else f' --project "{path}"'
+    if todo:
+        level, title, notes, commands = todo[0]
+        console.print(Panel(Group(
+            Text.assemble(("Próximo passo  " if pt else "Next step  ", "bold"), title, "  ", (text(level, lang), LEVEL_COLOR[level])),
+            *(Text(n, style="dim") for n in notes)), box=box.ROUNDED, border_style="dim", width=_width(console), padding=(0, 1)))
+        for command in commands:       # outside the box and never cut in lines: it is there to be copied
+            console.print(Text(f"  {command}", style=COMMAND), soft_wrap=True)
+        console.print()
+    more = len(todo) - 1
+    rest = "" if more < 1 else ("As outras pendências: " if pt else "The rest to do: ") if len(bom["firstActions"]) >= MAX_ACTIONS else (f"Mais {more} {'pendência' if more == 1 else 'pendências'}: " if pt else f"{more} more to do: ")
+    console.print(Text.assemble((rest or ("Para ver tudo: " if pt else "To see everything: "), "dim"), (f"veribom dashboard{project}", COMMAND)), soft_wrap=True)
+    console.print(Text(f"{'Lista completa' if pt else 'Full list'}: {file}", style="dim"), soft_wrap=True)
+
+
+def _width(console: Console) -> int:
+    return min(console.width, 84)
+
+
+def _opening(console: Console, name: str, lang: str, status: Text, drawing: Text | None = None, sent: bool = False) -> Panel:
+    drawing = drawing or (krill() if has_krill(console) else None)
+    kept = "" if sent else "O código não sai da sua máquina" if lang == "pt" else "Your code does not leave this computer"
+    lines = [Text.assemble(("veribom ", "bold"), (__version__, "dim")), Text(name), status, Text(kept, style="dim")]
+    return Panel(_beside(drawing, *lines), box=box.ROUNDED, border_style=PINK if console.color_system else "", width=_width(console), padding=(1, 2))
+
+
+def _checks(bom: dict, lang: str) -> list[tuple[str, str, list[Text]]]:
+    """(what was checked, color, what was found)."""
+    pt = lang == "pt"
+    headline, also, state = sentence(bom, "projeto" if pt else "The project", lang)
     said = Text()
     for words, marked in headline:
-        said.append(f"{pad}{words}{pad}" if marked else words, MARK if marked else "")
-    lines = [Text.assemble((name, "bold"), "  ", (text(verdict, lang), f"bold {color}")), said]
-    if also:
-        lines.append(Text("".join(words for words, _ in also), style="dim"))
-    actions = bom.get("firstActions", [])
-    console.print()
-    console.print(_beside(krill() if has_krill(console) else None, *lines))
-    if bom.get("aiReview"):         # what the language model said is not in the sentence
-        for line in ai_use(bom, lang):
-            console.print(Padding(escape(line), (0, 0, 0, 2)))
-    console.print()
-
-    for level, title, notes, commands in _to_do(actions, lang):
-        console.print(Text.assemble(("● ", LEVEL_COLOR[level]), (title, "bold"), "  ", (text(level, lang), LEVEL_COLOR[level])))
-        for line, style in [*((n, "dim") for n in notes), *((c, COMMAND) for c in commands)]:
-            # A command is copied: it must not be cut in lines
-            console.print(Padding(Text(line, style=style), (0, 0, 0, 2)) if style == "dim" else Text(f"  {line}", style=style), soft_wrap=style != "dim")
-        console.print()
-    if not actions:
-        console.print(f"{text('nothing', lang)}\n")
-
-    table = Table.grid(padding=(0, 3, 0, 0))
-    table.add_column(style="dim", no_wrap=True)
-    table.add_column()
-    for label, value in contents(bom, lang):
-        table.add_row(label, escape(value))
-    console.print(table)
+        said.append(words, MARK if marked else "")
+    # From the whole result: the list of first actions is cut, and what it leaves out is not fine
+    priorities = {c.get("priority") for cves in bom.get("cvesByPackage", {}).values() for c in cves}
+    upgrades = next((LEVEL_COLOR[x] for x in (ACT, SOON, REVIEW) if x in priorities), GOOD)
+    findings = (bom.get("lgpd") or {}).get("findings", [])
+    lgpd = LEVEL_COLOR[ACT] if any(f["status"] == "contradiction" for f in findings) else GOOD if bom.get("lgpd") and not findings else LEVEL_COLOR[SOON]
+    bad = any(e.get("tamperDetected") or (e.get("inspection") or {}).get("pickleSafe") == "unsafe" for e in bom.get("elements", []))
+    found = dict(contents(bom, lang))
+    out = [("Segui os dados" if pt else "Followed the data", {"sends": LEVEL_COLOR[SOON], "unknown": UNKNOWN}.get(state, GOOD),
+            [said, *([Text("".join(words for words, _ in also).strip(), style="dim")] if also else []),
+             *(Text(line, style="dim") for line in (ai_use(bom, lang) if bom.get("aiReview") else []))])]     # said by the language model
+    if value := found.get(text("models", lang)):
+        out.append(("Procurei os modelos de IA" if pt else "Looked for AI models", LEVEL_COLOR[ACT] if bad else GOOD, [Text(value)]))
+    packages = sum(e.get("SPDXID", "").startswith("SPDXRef-Dep-") for e in bom.get("elements", []))
+    unread = sum(bom.get("summary", {}).get("cveNotChecked", {}).values())
+    if text("flaws", lang) in found:
+        lines = [Text(f"{'Falhas' if pt else 'Flaws'}: {found[text('flaws', lang)]}")]
+    elif unread and unread < packages:
+        lines = [Text(f"Nenhuma falha nas {packages - unread} que deu para consultar" if pt else f"No flaw in the {packages - unread} that could be looked up")]
+    else:
+        lines = [] if unread else [Text("Nenhuma falha conhecida" if pt else "No known flaw")]
+    if value := found.get(text("licenses", lang)):
+        lines.append(Text(f"{text('licenses', lang)}: {value}", style="dim"))
+    out.append((f"{'Conferi as bibliotecas' if pt else 'Checked the packages'}: {found[text('libraries', lang)]}", upgrades if lines else UNKNOWN,
+                lines or [Text("Falhas não consultadas" if pt else "Flaws not looked up")]))
+    personal, declared = found.get(text("personal", lang)), found.get(text("lgpd", lang))
+    if personal or declared:
+        out.append(("Conferi a LGPD" if pt else "Checked the LGPD", lgpd,
+                    [Text(_capital(x), style=style) for x, style in ((declared, ""), (personal, "dim")) if x]))
     if missing := gaps(bom, lang):
-        console.print(f"\n[bold]{'Não deu para verificar' if pt else 'Could not be checked'}[/]")
-        for line in missing:
-            console.print(Text.assemble(("? ", "#78b4f0"), line))
-    project = "" if Path(path).resolve() == Path.cwd() else f' --project "{path}"'
-    console.print()
-    console.print(Text.assemble(("Para ver no código: " if pt else "To see it in the code: ", "dim"), (f"veribom dashboard{project}", COMMAND)), soft_wrap=True)
-    console.print(Text(f"{'Lista completa' if pt else 'Full list'}: {file}", style="dim"), soft_wrap=True)
+        out.append(("Não deu para verificar" if pt else "Could not be checked", UNKNOWN, [Text(_capital(m)) for m in missing]))
+    return out
 
 
 def _to_do(actions: list[dict], lang: str) -> list[tuple[str, str, list[str], list[str]]]:

@@ -208,3 +208,17 @@ def test_a_clinic_that_answered_that_people_send_personal_data(minimal_bom):
     count_user_content_as_personal(bom)
     page = build(bom)
     assert headline(bom, "pt") == "O demo envia a voz para a OpenAI, empresa dos Estados Unidos." and page["answered"]
+
+
+def test_models_with_the_company_that_runs_them(minimal_bom):
+    def model(name, **more):
+        return {"type": "ai_model", "name": name, "usage": "used", "writtenAt": "a.py:1"} | more
+    bom = minimal_bom | {"llmApiCalls": [call(provider="Groq", model="whisper-large-v3"), call(provider="OpenAI")], "elements": [
+        model("gpt-4o", usage="option"), model("whisper-large-v3"), model("claude-sonnet-5"), model("org/bert-base", modelSource="huggingface")]}
+    data = build(bom, "en")
+    names = [p["name"] for p in data["providers"]]
+    found = {m["name"]: (m["used"], None if m["provider"] is None else names[m["provider"]], m["source"]) for m in data["models"]}
+    assert found == {"whisper-large-v3": (True, "Groq", ""), "gpt-4o": (False, "OpenAI", ""),
+                     "claude-sonnet-5": (True, None, ""),               # Anthropic is not in the project: nobody says who runs it
+                     "org/bert-base": (True, None, "hub")}
+    assert data["text"]["en"]["models"] == []

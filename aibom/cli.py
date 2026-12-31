@@ -72,7 +72,7 @@ from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
 from aibom.terminal import LEVEL_COLOR, Steps, print_report
 
-_PLAIN = {"→": "->", "─": "-", "━": "=", "│": "|", "✓": "v", "✗": "x", "≥": ">=", "≤": "<=", "⚠": "!", "●": "*", "·": "-"}
+_PLAIN = {"→": "->", "─": "-", "━": "=", "│": "|", "✓": "v", "✗": "x", "≥": ">=", "≤": "<=", "⚠": "!", "●": "*", "○": "o", "└": "-", "·": "-"}
 
 
 def _in_plain_characters(error: UnicodeError) -> tuple[str, int]:
@@ -835,10 +835,16 @@ def _auto_output_name(project_name: str, output_dir: Optional[str]) -> str:
     return filename
 
 
+DEFAULT_CONFIG = "aibom.yaml"
+
+
 def _find_config(path: str, project_path: str) -> Path:
-    """The given path, or a file of that name in the scanned project."""
+    """The given path, or a file of that name in the scanned project. The file of the folder where the command runs
+    is not of the project: it would give it another name, another policy and another LGPD declaration."""
     p = Path(path)
     in_project = Path(project_path) / path
+    if path == DEFAULT_CONFIG:
+        return in_project
     return in_project if not p.exists() and not p.is_absolute() and in_project.exists() else p
 
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "veribom"
 version = "0.2.0"
-description = "AI Bill of Materials generator for ML projects"
+description = "Lists the AI inside your project: models, companies, and the data each one receives, with the line of code"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The dashboard has an AI tab, with each company, its models and what it receives, and the bill of materials at the top
 - The models of a project are found in lists, defaults and settings files, and not only in the call that loads them. Each one says where it is written, where it is used when the code makes it clear, and whether it is used or an option to choose from
-- A new screen for `veribom scan`: the sentence of the dashboard, what to do with one command for the upgrades that go together, and a krill that reads the project with you. It stays out of CI, files and terminals that cannot draw it
+- A new screen for `veribom scan`: each check and what it found, the next step with one command for the upgrades that go together, and a krill that reads the project with you. It stays out of CI, files and terminals that cannot draw it
 - The LGPD rules compare the declaration with what the code sends to each AI: kinds of data that nobody declared, free text sent to a company declared as receiving none, and health projects
 - A README of its own, in English and Portuguese, with pictures of every tab; every option is in `docs/reference.md`
 - The sentence at the top says more: files that reach the AI by a search index, what is typed next to the personal data in it, and the companies to choose from when a setting decides
@@ -56,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A scan of another folder no longer uses the `aibom.yaml` of the folder where the command runs
 - The dashboard painted a package with known flaws green when only its license was fine, and drew a chart up to 17 thousand pixels tall
 - An id used only to look up a record was shown as sent to the AI
 - Packages installed next to veribom were listed as the project's when it had no Python manifest in its root folder, which could end in "no vulnerabilities found". They are only used with `--use-environment` now

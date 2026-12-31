@@ -15,8 +15,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-131313.svg" alt="Licença MIT"></a>
 </p>
 
-**O veribom diz para quais empresas de IA o seu projeto envia dados das pessoas, e mostra as linhas que provam.** Também aponta
-quais bibliotecas atualizar primeiro e compara o que você declara para a LGPD com o que o código faz.
+**O veribom lista a IA que existe no seu projeto: os modelos, as empresas e os dados que cada uma recebe, com a linha do código.**
+É um AI-BOM (lista de materiais de IA) feito só lendo o código, sem conta e sem chave de API. Também aponta quais bibliotecas
+atualizar primeiro e compara o que você declara para a LGPD com o que o código faz.
+
+> Isto é um alpha. Veja [o que ele ainda não faz](#o-que-ele-ainda-não-faz).
 
 ## Experimente
 
@@ -26,6 +29,8 @@ veribom scan .
 veribom dashboard
 ```
 
+<img src="docs/images/terminal-pt.png" alt="O resultado no terminal, ao lado de um pequeno krill cor-de-rosa: para onde vão os dados, os modelos encontrados, as falhas nas bibliotecas, a LGPD e o próximo passo." width="100%">
+
 O último comando abre uma página HTML. Ela funciona sem servidor e sem internet.
 
 ## O que você vê
@@ -33,6 +38,10 @@ O último comando abre uma página HTML. Ela funciona sem servidor e sem interne
 ### Resumo: uma frase, e o caminho por trás dela
 
 <img src="docs/images/overview-pt.png" alt="A aba Resumo: uma frase diz o que é enviado e para quem, e um desenho vai do que as pessoas digitam, passando por cada arquivo, até a OpenAI, a Groq e a Anthropic." width="100%">
+
+### IA: cada empresa, seus modelos e o que ela recebe
+
+<img src="docs/images/ai-pt.png" alt="A aba IA: OpenAI, Groq e Anthropic, cada uma com o modelo usado, o arquivo em que ele está e os dados que recebe." width="100%">
 
 ### A prova: clique em um caminho e leia o código
 
@@ -55,11 +64,12 @@ O último comando abre uma página HTML. Ela funciona sem servidor e sem interne
 
 | | |
 |---|---|
+| **Modelos** | Os nomes de modelos no código, em listas, valores padrão e arquivos de configuração, quando estão ligados a um uso. Python, JavaScript e TypeScript |
 | **Dados enviados à IA** | O que as pessoas digitam, falam ou enviam, e campos pessoais como `sintomas` ou `cpf`, seguidos até a chamada que os envia. Python, JavaScript, TypeScript e fluxos do n8n |
 | **Quem recebe** | A empresa, o país dela, a região que o código pede e o que a empresa publica sobre onde processa os dados |
 | **Arquivos com dado pessoal** | Colunas de arquivos CSV, JSON, Parquet e SQL, e se o arquivo está no Git |
 | **Bibliotecas** | Falhas conhecidas, começando pelas que já são usadas em ataques, e a versão que corrige. Licenças também |
-| **Modelos e datasets** | Pickles inseguros, arquivos adulterados, classe de risco na lei europeia de IA, origem dos dados de treino |
+| **Arquivos de modelo e datasets** | Pickles inseguros, arquivos adulterados, classe de risco na lei europeia de IA, origem dos dados de treino |
 | **LGPD** | `veribom lgpd init` cria um rascunho. Você responde, e cada scan compara as respostas com o código |
 
 Ele grava um arquivo JSON e, com `--spdx`, um no padrão SPDX 3.0.1.
@@ -71,15 +81,26 @@ Estes são os resultados da primeira rodada, sem nenhuma correção:
 
 | Pergunta | Acertos |
 |---|---|
+| Quais modelos de IA o projeto usa? | 160 de 215 modelos (74%), em 60 projetos |
 | O projeto envia dados das pessoas a uma empresa de IA? | 149 de 173 projetos (86%) |
 | A frase do topo está toda certa e completa? | 30 de 45 projetos (67%) |
 | Quais colunas têm dado pessoal? | 112 de 129 colunas (87%) |
 | Falhas conhecidas, comparadas com `npm audit` e `pip-audit` | 5.473 de 5.476, em 72 projetos |
 
 - Das outras 15 frases, 10 citavam a empresa e diziam que o código não deixa ver o que é enviado, e 5 deixavam algo de fora. Nenhuma citou um dado que não é enviado.
+- Dos nomes de modelo que ele lista, 43 de 45 estavam certos em uma amostra sorteada.
 - Quem escreveu as respostas foi quem faz o veribom, lendo o código à mão.
 - **Não é parecer jurídico.** Nenhum advogado revisou as verificações de LGPD, GDPR e lei europeia de IA.
 - Ele lê o código e não acompanha o programa rodando, então não vê tudo. Quando não sabe, ele diz.
+
+## O que ele ainda não faz
+
+- **Servidores MCP não são reconhecidos**, e só alguns agentes são.
+- Ele exporta em SPDX, e ainda não em CycloneDX.
+- Modelos de bibliotecas pouco comuns, principalmente de voz e vídeo, podem escapar.
+
+Se você precisa disso hoje, veja o [cdxgen](https://github.com/cdxgen/cdxgen), o [ai-bom da Trusera](https://github.com/Trusera/ai-bom) e o
+[AI BOM da Cisco](https://github.com/cisco-ai-defense/aibom). Para seguir dados pessoais em empresas grandes, o [HoundDog.ai](https://github.com/hounddogai/hounddog).
 
 ## O que sai da sua máquina
 

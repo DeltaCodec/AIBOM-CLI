@@ -107,7 +107,7 @@ def _node(name: str, file: str) -> str:
 
 def _split(name: str) -> str:
     """The part that names the family: "openai:gpt-4o" and "openrouter/openai/gpt-4o" are gpt-4o."""
-    tail = name.rsplit("/", 1)[-1]
+    tail = re.sub(r"^(?:openai|anthropic|google|meta)-(?=[a-z])", "", name.rsplit("/", 1)[-1])
     head, _, rest = tail.partition(":")
     return rest if rest and re.fullmatch(r"openai|anthropic|google\w*|groq|ollama|mistral|azure\w*|bedrock\w*|vertex\w*|xai|cohere|litellm|deepseek", head) and _FAMILY.match(rest) else tail
 
@@ -430,7 +430,7 @@ def _settings(text: str, file: str, g: _Graph) -> None:
             key, value = m[1].rsplit(".", 1)[-1], m[2].split(" #")[0].strip()
             default = re.search(r"\$\{\w+:?-([^}]*)\}", value)
             listed = value.startswith("[")
-            for item in re.split(r"[,\s]+", default[1] if default else value.strip("[]{} ")):
+            for item in re.split(r"\s*,\s*", default[1] if default else value.strip("[]{} ")):       # "Llama3 70B" is a title
                 _feed(g, key, "name", item.strip("\"'"), [n, listed], file)
         elif key and (m := _ITEM.match(line)):
             _feed(g, key, "name", m[1], [n, True], file)
@@ -447,16 +447,20 @@ def _notebook(text: str) -> str:
 def find_models(project_path: str) -> list[ModelUse]:
     root = Path(project_path).resolve()
     g = _Graph()
+    settings: list[tuple[str, str]] = []
+    code: list[str] = []
     for path, rel in project_files(root, {".py", ".ipynb"} | _CODE_JS | _CONFIG):
         config = path.suffix in _CONFIG
         if TEST_FILE.search(rel) or _NOT_PRODUCT.search(rel) or config and _NOT_CONFIG.search(rel):
             continue
         text = read(path)
+        if not config:
+            code.append(text)
         if not _RELEVANT.search(text) or len(text) > 300 * (text.count("\n") + 1):      # a minified file is not the project's code
             continue
         try:
             if config:
-                _settings(text, rel, g)
+                settings.append((text, rel))
             elif path.suffix in _CODE_JS:
                 if path.suffix in (".svelte", ".vue"):
                     text = "\n".join(re.findall(r"<script[^>]*>(.*?)</script>", text, re.S))
@@ -465,6 +469,11 @@ def find_models(project_path: str) -> list[ModelUse]:
                 _python(_notebook(text) if path.suffix == ".ipynb" else text, rel, g)
         except (SyntaxError, ValueError, RecursionError):
             continue                      # reported by the scan of the calls
+    for text, rel in settings:
+        # Deep in the project, a settings file counts when the code names it
+        name = rel.rpartition("/")[2]
+        if rel.count("/") < 2 or name.startswith((".env", "docker-compose", "compose")) or any(name in c for c in code):
+            _settings(text, rel, g)
     _connect(g)
     return _reached(g)
 

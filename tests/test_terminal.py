@@ -75,3 +75,10 @@ def test_steps_are_silent_when_nobody_looks():
         steps.stop()
         steps.start()
     assert "Consultando falhas" in c.file.getvalue()
+
+
+def test_names_are_written_as_they_are(minimal_bom):
+    from aibom.compliance.priorities import REVIEW
+    action = {"level": REVIEW, "kind": "indirect", "packages": ["npm:cross-spawn==7.0.6"], "count": 1}
+    out = shown(minimal_bom | {"firstActions": [action]}, color_system=None)
+    assert "  cross-spawn 7.0.6" in out and "  Another package brings them in" in out

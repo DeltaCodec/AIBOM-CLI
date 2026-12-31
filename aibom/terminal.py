@@ -132,7 +132,7 @@ def print_report(console: Console, bom: dict, verdict: str, color: str, name: st
         console.print(Text.assemble(("● ", LEVEL_COLOR[level]), (title, "bold"), "  ", (text(level, lang), LEVEL_COLOR[level])))
         for line, style in [*((n, "dim") for n in notes), *((c, COMMAND) for c in commands)]:
             # A command is copied: it must not be cut in lines
-            console.print(Padding(Text(line[:1].upper() + line[1:], style=style), (0, 0, 0, 2)) if style == "dim" else Text(f"  {line}", style=style), soft_wrap=style != "dim")
+            console.print(Padding(Text(line, style=style), (0, 0, 0, 2)) if style == "dim" else Text(f"  {line}", style=style), soft_wrap=style != "dim")
         console.print()
     if not actions:
         console.print(f"{text('nothing', lang)}\n")
@@ -180,7 +180,9 @@ def _to_do(actions: list[dict], lang: str) -> list[tuple[str, str, list[str], li
             safe = bool(SAFE_COMMAND.fullmatch(command))
             how = [x for x in words.how.removeprefix(command).strip().splitlines() if x]
             why = _flaws([item], pt) if item["kind"] == "upgrade" else words.why
-            done.append((item["level"], words.title, [why, *how], [command] if safe else []))
+            # A name of a package or of a file is written as it is
+            why = why if item["kind"] in ("indirect", "personal_in_git") else _capital(why)
+            done.append((item["level"], words.title, [why, *map(_capital, how)], [command] if safe else []))
             continue
         group = together[item]
         names = [a["package"] for a in group]
@@ -198,6 +200,10 @@ def _to_do(actions: list[dict], lang: str) -> list[tuple[str, str, list[str], li
         packages = [_INSTALL.match(a["command"])[2] for a in group]
         done.append((item[0], title, notes, [f"{item[1]} {' '.join(packages)}"] if item[1] else packages))
     return done
+
+
+def _capital(line: str) -> str:
+    return line[:1].upper() + line[1:]
 
 
 def _flaws(group: list[dict], pt: bool) -> str:

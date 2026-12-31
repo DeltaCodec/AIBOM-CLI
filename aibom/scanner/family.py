@@ -126,3 +126,45 @@ def sentence(line: dict, lang: str) -> str:
     papers = len({m["summary"] for m in trained if m.get("summary")})
     named = [f"{n} dataset{'s' * (n != 1)}"] * bool(n) + [(f"{papers} public summar{'y' if papers == 1 else 'ies'}" if lang == "en" else "1 resumo público" if papers == 1 else f"{papers} resumos públicos")] * bool(papers)
     return say("one" if line["verdict"] == ALL and len(trained) == 1 else line["verdict"], what=(" and " if lang == "en" else " e ").join(named), who=who)
+
+
+def _missing(line: dict, trained: list[dict]) -> tuple[int, str]:
+    """How many of the line do not say what they were trained on, and whether they are silent, closed or both."""
+    states = [m["state"] for m in trained if m["state"] != DECLARES]
+    return len(states), "both" if len(set(states)) > 1 else states[0] if states else ""
+
+
+_SHORT = {
+    SILENT: (("não lista", "não listam"), ("lists none", "list none")), NOT_READ: (("não abriu", "não abriram"), ("could not be read", "could not be read")),
+    "both": (("", "não dizem"), ("", "say nothing")),
+}
+_LONG = {
+    SILENT: (("não lista datasets", "não listam datasets"), ("lists no datasets", "list no datasets")), NOT_READ: (("não abriu", "não abriram"), ("could not be read", "could not be read")),
+    "both": (("", "não dizem com o que foram treinados"), ("", "do not say what they were trained on")),
+}
+
+
+def brief(line: dict, lang: str) -> tuple[str, str]:
+    """What fits in a row of a list, and the title of its details."""
+    en = lang == "en"
+    trained = [m for m in line["models"] if not m.get("copy")]
+    n, total = len({d for m in trained for d in m.get("datasets", [])}), len(trained)
+    papers = len({m["summary"] for m in trained if m.get("summary")})
+    paper = ("Public training summary" if en else "Resumo público do treino") if papers == 1 else f"{papers} public summaries" if en else f"{papers} resumos públicos"
+    sets = f"{n} dataset{'s' * (n != 1)}"
+    has = sets if not papers else paper if not n else f"{sets} {'and' if en else 'e'} {paper[0].lower() + paper[1:]}"
+    if line["verdict"] == NOT_READ:
+        return (("The page could not be read",) * 2 if en else ("A página não abriu",) * 2)
+    if line["verdict"] == NONE:
+        alone = total == 1
+        return (("Lists no datasets", "The page lists no datasets" if alone else "No model of the line lists datasets") if en
+                else ("Não lista datasets", "A página não lista datasets" if alone else "Nenhum modelo da origem lista datasets"))
+    count, why = _missing(line, trained)
+    if line["verdict"] == ALL or not count:                    # not count: the line was cut
+        whole = line["verdict"] == ALL
+        return has, (("The author names training data" if en else "O autor cita dados de treino") if total == 1 else
+                     ("Every model of the line names training data" if en else "Todos os modelos da origem citam dados de treino") if whole else
+                     ("The line is longer than what was read" if en else "A origem é maior do que a que foi lida"))
+    many = count > 1
+    return ((f"{has}, but {count} of {total} {_SHORT[why][1][many]}", f"{count} of the {total} models of the line {_LONG[why][1][many]}") if en
+            else (f"{has}, mas {count} de {total} {_SHORT[why][0][many]}", f"{count} dos {total} modelos da origem {_LONG[why][0][many]}"))

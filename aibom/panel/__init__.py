@@ -13,7 +13,7 @@ from aibom.messages import lgpd_text, page, verdict_text
 from aibom.report import advisory, describe, flaws_by_package, gaps, text
 from aibom.scanner import family
 from aibom.scanner.ai_review import redact
-from aibom.scanner.llm_apis import LOCAL, UNKNOWN
+from aibom.scanner.llm_apis import LOCAL, UNKNOWN, country_of
 from aibom.scanner.origins import TEST_FILE
 from aibom.scanner.published_places import PUBLISHED
 from aibom.scanner.vendor_resolver import resolve_model_id
@@ -59,7 +59,8 @@ def render(bom: dict, lang: str = "en", project: Path | None = None) -> str:
     """The page. *project* is where the code is, to show the lines of each path; without it, no code is included."""
     data = json.dumps(build(bom, lang, project), ensure_ascii=False, separators=(",", ":"))
     out = (_HERE / "template.html").read_text(encoding="utf-8").replace("%%SCRIPT%%", (_HERE / "panel.js").read_text(encoding="utf-8"))
-    used = {p["name"] for p in json.loads(data)["providers"]}
+    shown = json.loads(data)
+    used = {p["name"] for p in shown["providers"]} | {m["training"]["maker"]["name"] for m in shown["models"] if m["training"]}
     for name, value in {
         "FONT_TEXT": _font("schibsted-grotesk"), "FONT_CODE": _font("spline-sans-mono"),
         "BRANDS": json.dumps({k: v for k, v in _asset("brands").items() if k in used}), "FLAGS": json.dumps(_asset("flags")),
@@ -340,25 +341,38 @@ def _one_of(providers: list[dict], found: list[int], pt: bool) -> list[list]:
     return [["uma IA que depende da configuração: " if pt else "an AI that depends on the settings: ", False], *out]
 
 
+# Who is behind the best known accounts of Hugging Face, for the logo and the flag
+_MAKERS = {"huggingfacetb": "Hugging Face", "huggingfacem4": "Hugging Face", "qwen": "Alibaba (Qwen)", "google": "Google", "openai": "OpenAI", "mistralai": "Mistral AI", "deepseek-ai": "DeepSeek",
+           "nvidia": "NVIDIA", "microsoft": "Microsoft (Azure OpenAI)", "coherelabs": "Cohere", "stabilityai": "Stability AI", "moonshotai": "Moonshot AI", "zai-org": "Zhipu AI",
+           "minimaxai": "MiniMax", "xai-org": "xAI", "tencent": "Tencent (Hunyuan)", "baidu": "Baidu (Qianfan)", "bytedance": "ByteDance (Doubao)", "amazon": "AWS (Bedrock)"}
+
+
+def _maker(model: str) -> dict:
+    name = _MAKERS.get(model.partition("/")[0].lower(), "")
+    code = country_of(name) if name else None
+    return {"name": name or model.partition("/")[0], "country": code, "place": list(_COUNTRY.get(code or "", ("", "")))}
+
+
 def _training(model: dict) -> dict | None:
-    """What a model of Hugging Face and those it was made from say of their training, as a tree without repeated branches."""
+    """What a model of Hugging Face and those it was made from say of their training, from the oldest to the one of the project."""
     line = model.get("trainingLine")
     if not isinstance(line, dict) or not line.get("models"):
         return None
     members, rows, seen = {m["model"]: m for m in line["models"]}, [], set()
 
-    def add(name: str, how: str, depth: int) -> None:
+    def add(name: str, side: bool) -> None:
         if name in seen or name not in members:
             return
         seen.add(name)
         m = members[name]
+        for i, origin in enumerate(m.get("madeFrom") or {}):
+            add(origin, side or i > 0)                         # the first origin goes on with the line, the others join it here
         url = str(m.get("summary") or "")
-        rows.append({"model": name, "how": how, "depth": depth, "state": {"silent": "saysNot", "not read": "closed"}.get(m["state"], ""), "datasets": [str(d) for d in m.get("datasets", [])],
-                     "copy": bool(m.get("copy")), "summary": url if url.startswith(("https://", "http://")) else ""})
-        for origin, relation in (m.get("madeFrom") or {}).items():
-            add(origin, relation if relation != "quantized" or m.get("copy") else "", depth + 1)
-    add(line["models"][0]["model"], "", 0)
-    return {"text": [family.sentence(line, "pt"), family.sentence(line, "en")], "verdict": line["verdict"], "rows": rows, "cut": bool(line.get("cut"))}
+        rows.append({"model": name, "side": side, "state": m["state"], "datasets": [str(d) for d in m.get("datasets", [])], "copy": bool(m.get("copy")),
+                     "summary": url if url.startswith(("https://", "http://")) else ""})
+    add(line["models"][0]["model"], False)
+    texts = [family.brief(line, "pt"), family.brief(line, "en")]
+    return {"text": [t[0] for t in texts], "title": [t[1] for t in texts], "rows": rows, "maker": _maker(line["models"][0]["model"])}
 
 
 def _models(bom: dict, providers: list[dict]) -> list[dict]:

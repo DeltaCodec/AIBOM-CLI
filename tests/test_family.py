@@ -1,10 +1,10 @@
 """The models a model was made from, and what each one says it was trained on."""
 import pytest
 
-from aibom.panel import build
+from aibom.panel import build, render
 from aibom.scanner import hub
 from aibom.scanner import training_summary as ts
-from aibom.scanner.family import ALL, MEMBERS, NONE, NOT_READ, PART, Member, sentence, trace
+from aibom.scanner.family import ALL, MEMBERS, NONE, NOT_READ, PART, Member, brief, sentence, trace
 from aibom.scanner.models import ModelFile
 
 
@@ -85,6 +85,33 @@ def test_from_the_hub_to_the_page(monkeypatch, minimal_bom):
 
     bom = minimal_bom | {"elements": [{"type": "ai_model", "name": "a/chat", "modelSource": "huggingface", "trainingLine": models[0].family.as_dict()}]}
     shown = build(bom, "en")["models"][0]["training"]
-    assert [(r["model"], r["how"], r["depth"]) for r in shown["rows"]] == [("a/chat", "", 0), ("a/base", "finetune", 1), ("a/old", "", 2)] and shown["rows"][2]["summary"]
+    assert [r["model"] for r in shown["rows"]] == ["a/old", "a/base", "a/chat"] and shown["rows"][0]["summary"]              # from the oldest to the one in use
+    assert shown["text"][0] == "2 datasets e resumo público do treino" and shown["maker"]["name"] == "a"
     bom["elements"][0]["trainingLine"]["models"][2]["summary"] = "javascript:alert(1)"
-    assert build(bom, "en")["models"][0]["training"]["rows"][2]["summary"] == ""
+    assert build(bom, "en")["models"][0]["training"]["rows"][0]["summary"] == ""
+
+
+def test_in_a_row_and_in_the_title():
+    def said(lang, **known):
+        return brief(line("m", **known).as_dict(), lang)
+    three = {"m": (["x", "y"], {"a": "", "b": ""}), "a": ([], {}), "b": ([], {})}
+    assert said("pt", **three) == ("2 datasets, mas 2 de 3 não listam", "2 dos 3 modelos da origem não listam datasets")
+    assert said("en", m=(["x"], {"b": ""}), b=([], {})) == ("1 dataset, but 1 of 2 lists none", "1 of the 2 models of the line lists no datasets")
+    assert said("pt", m=(["x"], {"gone": ""}))[0] == "1 dataset, mas 1 de 2 não abriu"
+    assert said("en", m=(["x"], {"gone": "", "b": ""}), b=([], {}))[0] == "1 dataset, but 2 of 3 say nothing"
+    assert said("pt", m=([], {}, "https://x.com/a.pdf")) == ("Resumo público do treino", "O autor cita dados de treino")
+    assert said("pt", m=([], {}))[1] == "A página não lista datasets" and said("en")[0] == "The page could not be read"
+
+
+def test_a_side_branch_joins_where_it_was_used(minimal_bom):
+    f = line("app", app=(["x"], {"mix": "finetune"}), mix=([], {"text": "", "eyes": ""}), text=([], {"old": ""}), old=([], {}), eyes=([], {}))
+    bom = minimal_bom | {"elements": [{"type": "ai_model", "name": "app", "modelSource": "huggingface", "trainingLine": f.as_dict()}]}
+    rows = build(bom, "pt")["models"][0]["training"]["rows"]
+    assert [(r["model"], r["side"]) for r in rows] == [("old", False), ("text", False), ("eyes", True), ("mix", False), ("app", False)]
+
+
+def test_the_logo_of_a_known_maker_goes_in_the_page(minimal_bom):
+    f = line("Qwen/Qwen3-8B", **{"Qwen/Qwen3-8B": ([], {})})
+    bom = minimal_bom | {"elements": [{"type": "ai_model", "name": "Qwen/Qwen3-8B", "modelSource": "huggingface", "trainingLine": f.as_dict()}]}
+    assert build(bom, "en")["models"][0]["training"]["maker"] == {"name": "Alibaba (Qwen)", "country": "CN", "place": ["China", "China"]}
+    assert '"Alibaba (Qwen)": "<path' in render(bom, "en").replace("\\u003c", "<")

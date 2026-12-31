@@ -101,15 +101,17 @@ Estes são os resultados da primeira rodada, sem nenhuma correção:
 |---|---|
 | Quais modelos de IA o projeto usa? | 160 de 215 modelos (74%), em 60 projetos |
 | O projeto envia dados das pessoas a uma empresa de IA? | 149 de 173 projetos (86%) |
-| A frase do topo está toda certa e completa? | 30 de 45 projetos (67%) |
+| A frase do topo está toda certa e completa? | 24 de 45 projetos (53%) |
 | Quais colunas têm dado pessoal? | 112 de 129 colunas (87%) |
 | Falhas conhecidas, comparadas com `npm audit` e `pip-audit` | 5.473 de 5.476, em 72 projetos |
 
-- Das outras 15 frases, 10 citavam a empresa e diziam que o código não deixa ver o que é enviado, e 5 deixavam algo de fora. Nenhuma citou um dado que não é enviado.
+- Primeiro publicamos 30 de 45 (67%) para a frase. Ao reler o código, vimos que as nossas próprias respostas tinham sido tolerantes demais: 4 dessas frases
+  diziam "o que as pessoas digitam" de um conteúdo que vem de outro lugar, e 2 deixavam de fora o mais importante, como um contrato inteiro enviado ao Google.
+- Das outras 15 frases, 10 citavam a empresa e diziam que o código não deixa ver o que é enviado, e 5 deixavam algo de fora.
 - Dos nomes de modelo que ele lista, 43 de 45 estavam certos em uma amostra sorteada.
 - Quem escreveu as respostas foi quem faz o veribom, lendo o código à mão.
 - **Não é parecer jurídico.** Nenhum advogado revisou as verificações de LGPD, GDPR e lei europeia de IA.
-- Ele lê o código e não acompanha o programa rodando, então não vê tudo. Quando não sabe, ele diz.
+- Ele lê o código e não acompanha o programa rodando, então não vê tudo. Ele costuma dizer quando não sabe, mas nem sempre: confira as linhas que ele aponta.
 
 ## O que ele ainda não faz
 

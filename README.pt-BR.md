@@ -44,6 +44,9 @@ veribom
 Não precisa ter Python. O [script](install.ps1) instala o [uv](https://docs.astral.sh/uv) se faltar, e o veribom com ele. Se preferir não rodar o script,
 `uv tool install veribom` e `pipx install veribom` fazem o mesmo.
 
+**Para atualizar:** escolha no menu quando o veribom avisar que saiu uma versão nova, ou rode `veribom update`. Se você tem a versão 0.2.0, que ainda não tem
+isso, rode de novo a linha de instalação.
+
 Ele abre no terminal inteiro, e você escolhe com as setas: escanear, ver o que corrigir, ver a IA do projeto ou abrir o painel no navegador.
 Os resultados ficam em `~/.veribom`, fora do seu projeto.
 
@@ -87,6 +90,7 @@ O painel é uma página HTML que funciona sem servidor e sem internet. Se prefer
 | **Quem recebe** | A empresa, o país dela, a região que o código pede e o que a empresa publica sobre onde processa os dados |
 | **Arquivos com dado pessoal** | Colunas de arquivos CSV, JSON, Parquet e SQL, e se o arquivo está no Git |
 | **Bibliotecas** | Falhas conhecidas, começando pelas que já são usadas em ataques, e a versão que corrige. Licenças também |
+| **Com o que os modelos foram treinados** | Para modelos do Hugging Face, os datasets e o resumo público que cada um e os modelos de origem declaram |
 | **Arquivos de modelo e datasets** | Pickles inseguros, arquivos adulterados, classe de risco na lei europeia de IA, origem dos dados de treino |
 | **LGPD** | `veribom lgpd init` cria um rascunho. Você responde, e cada scan compara as respostas com o código |
 
@@ -126,6 +130,8 @@ Se você precisa disso hoje, veja o [cdxgen](https://github.com/cdxgen/cdxgen), 
 
 O seu código não sai. Para consultar falhas e licenças, o veribom pergunta ao OSV, NVD, PyPI, npm e Hugging Face pelos nomes e versões das
 suas bibliotecas e modelos. `--no-cve --no-pypi --no-hub` desliga isso.
+
+Uma vez por dia, quando abre no terminal inteiro, ele também pergunta ao PyPI se saiu um veribom novo. `VERIBOM_NO_UPDATE_CHECK=1` desliga isso.
 
 A única exceção é `--ai-review`, desligada por padrão: ela envia código ao modelo de linguagem que você escolher, que pode ser um na sua máquina.
 

@@ -91,3 +91,38 @@ jobs:
           $env:Path = $saved
           veribom --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # An old version, made here, has to become the one on PyPI
+      - name: Update on macOS and Linux
+        if: runner.os != 'Windows'
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          sed -i.bak 's/^__version__ = .*/__version__ = "0.0.1"/' aibom/__init__.py
+          sed -i.bak 's/^version = .*/version = "0.0.1"/' pyproject.toml
+          uv tool install --force --reinstall "$PWD"
+          cd / && veribom --version | grep 0.0.1
+          veribom update
+          veribom --version | grep -v 0.0.1
+
+      - name: Update on Windows, in its other window
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:Path = "$HOME\.local\bin;$env:Path"
+          (Get-Content aibom\__init__.py) -replace '^__version__ = .*', '__version__ = "0.0.1"' | Set-Content aibom\__init__.py
+          (Get-Content pyproject.toml) -replace '^version = .*', 'version = "0.0.1"' | Set-Content pyproject.toml -Encoding ascii
+          uv tool install --force --reinstall $PWD.Path
+          Set-Location \
+          veribom --version
+          veribom update
+          # Ask uv and not veribom: an open veribom would be in the way of its own update
+          foreach ($i in 1..30) {
+            Start-Sleep 3
+            $now = "$(uv tool list 2>$null | Select-String '^veribom')"
+            if ($now -and $now -notmatch '0\.0\.1') { break }
+          }
+          Start-Sleep 3
+          Write-Host "uv says: $now"
+          veribom --version
+          if ("$(veribom --version)" -notmatch '0\.0\.1') { exit 0 }
+          exit 1

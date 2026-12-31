@@ -54,12 +54,12 @@ from aibom.scanner import (
     enrich_models,
     get_provenance_gaps,
     infer_from_model_lineage,
-    inherit_training_datasets,
     scan_code_refs,
     scan_datasets,
     scan_dependencies,
     scan_hf_cache,
     scan_models,
+    trace_training,
 )
 from aibom.scanner.ai_review import MAX_REQUESTS, Plan, about_health, review_ai_use
 from aibom.scanner.ai_traces import find_ai_traces
@@ -499,8 +499,8 @@ def scan(
             if hf_count:
                 progress.update(t, description=f"Fetching HuggingFace metadata for {hf_count} model(s)...")
                 hub_cards = enrich_models(with_card)
-                inherit_training_datasets(hub_cards)
                 audit.record("hub_enriched", count=len(hub_cards))
+            trace_training(models, hub_cards)
 
         # Enrich datasets from model card metadata (CONFIRMED) + known lineage (INFERRED)
         progress.update(t, description="Enriching dataset provenance...")
@@ -752,6 +752,23 @@ def dashboard(bom_file: Optional[str], output: str, project: str, share: bool, n
         console.print("[dim]It may hold lines of your code. Use --share to leave them out before sending it.[/]")
     if not no_browser:
         webbrowser.open(target.resolve().as_uri())
+
+
+@main.command()
+@click.option("--lang", type=click.Choice(LANGUAGES), default=None, help="Language of the messages (default: the system's)")
+def update(lang: Optional[str]):
+    """Install the last version of veribom."""
+    from aibom import updates
+    from aibom.report import default_language
+    lang = lang or default_language()
+    found = updates.latest(timeout=15)
+    if not found:
+        raise click.ClickException("Não consegui consultar o PyPI" if lang == "pt" else "PyPI could not be reached")
+    if not updates.is_newer(found):
+        click.echo(f"Você já tem a versão mais nova, {__version__}" if lang == "pt" else f"You already have the last version, {__version__}")
+        return
+    click.echo(f"{__version__} → {found}")
+    sys.exit(updates.update(lang))
 
 
 @main.command()

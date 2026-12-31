@@ -1,4 +1,7 @@
 """Tests for AI services as components of the supply chain."""
+import io
+import json
+
 import pytest
 from spdx_python_model import v3_0_1 as spdx3
 
@@ -113,3 +116,21 @@ def test_test_files_do_not_add_suppliers(tmp_path):
     bom = services(tmp_path, latest__ts="import G from 'groq-sdk'")
     assert [(s["provider"], s["testOnly"]) for s in bom["elements"]] == [("Groq", False), ("OpenAI", True)]
     assert bom["summary"]["aiSuppliers"] == ["Groq"]
+
+
+def test_origin_and_training_go_to_spdx(minimal_bom):
+    line = {"verdict": "part", "models": [
+        {"model": "a/m-GGUF", "state": "declares", "datasets": ["a/x"], "madeFrom": {"a/m": "quantized"}, "copy": True},
+        {"model": "a/m", "state": "declares", "datasets": ["a/x"], "citedInText": ["a/y"], "summary": "https://x.com/s.pdf", "madeFrom": {"b/base": "finetune", "gone": ""}},
+        {"model": "b/base", "state": "silent"}]}
+    bom = minimal_bom | {"name": "p", "createdAt": "2026-12-31T00:00:00Z", "documentNamespace": "https://example.com/p", "elements": [{"type": "ai_model", "name": "m", "SPDXID": "SPDXRef-Model-m", "trainingLine": line}, {"type": "dataset", "name": "A/X", "SPDXID": "SPDXRef-Dataset-x"}]}
+    document = to_spdx3(bom)
+    objects = spdx3.SHACLObjectSet()
+    spdx3.JSONLDDeserializer().read(io.BytesIO(json.dumps(document).encode()), objects)              # the official reader accepts it
+    graph = document["@graph"]
+    names = {e["spdxId"]: e.get("name") for e in graph if "spdxId" in e}
+    relations = {(names[e["from"]], e["relationshipType"], tuple(names[t] for t in e["to"])) for e in graph if e["type"] == "Relationship"}
+    assert {("a/m", "hasVariant", ("m",)), ("a/m", "trainedOn", ("A/X", "a/y")), ("a/m", "descendantOf", ("b/base",))} <= relations
+    assert not any(kind == "trainedOn" and who in ("m", "b/base") for who, kind, _ in relations)
+    packages = {e["name"]: e for e in graph if e["type"] == "ai_AIPackage"}
+    assert packages["a/m"]["externalRef"][0]["locator"] == ["https://x.com/s.pdf"] and "names no training dataset" in packages["b/base"]["ai_informationAboutTraining"]

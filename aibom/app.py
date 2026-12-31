@@ -25,7 +25,7 @@ from textual.screen import Screen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from aibom import __version__
+from aibom import __version__, updates
 from aibom.compliance.verdict import evaluate
 from aibom.panel import build, render
 from aibom.report import advisory, default_language, flaws_by_package, text
@@ -56,6 +56,8 @@ _T = {
     "hintread": ("↑↓ rolar   Enter ou Esc voltar   Ctrl+Q sair", "↑↓ scroll   Enter or Esc back   Ctrl+Q quit"),
     "hintres": ("↑↓ escolher   Enter confirmar   PgUp PgDn rolar   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter confirm   PgUp PgDn scroll   Esc back   Ctrl+Q quit"),
     "hint": ("↑↓ escolher   Enter confirmar   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter confirm   Esc back   Ctrl+Q quit"),
+    "trained": ("Com o que foram treinados", "What they were trained on"), "tree": ("A linha de origem de cada modelo está no painel", "The line of each model is in the dashboard"),
+    "newer": ("Saiu a versão {}", "Version {} is out"), "update": ("Atualizar para a versão {}", "Update to version {}"),
     "wait": ("Ctrl+Q sair", "Ctrl+Q quit"), "kept": ("O código não sai da sua máquina", "Your code does not leave this computer"),
     "here": ("Escanear {}", "Scan {}"), "type": ("Digitar ou colar um caminho", "Type or paste a path"), "path": ("Cole aqui a pasta do projeto e aperte Enter", "Paste the folder of the project here and press Enter"),
     "nofolder": ("Não achei essa pasta", "That folder was not found"), "which": ("Qual projeto?", "Which project?"), "copy": ("Copiar o comando", "Copy the command"), "copied": ("Copiado", "Copied"),
@@ -199,7 +201,11 @@ class Home(Page):
         t, here = self.app.t, Path.cwd()
         first = [("scan", t("scan")), ("folder", t("folder"))] if is_a_project(here) else [("folder", t("choose"))]
         opened = [(f"open:{i}", Text.assemble(t("open", str(r.get("name"))), (f"  {str(r.get('when'))}", "dim"))) for i, r in enumerate(self.app.store.recent[:4])]
-        return [*first, *opened, ("lang", t("lang")), ("quit", t("quit"))]
+        return [*first, *opened, ("lang", t("lang")), ("quit", t("quit")),
+                *([("update", t("update", self.app.newer))] if self.app.newer else [])]      # last, so that the other numbers stay
+
+    def top(self, **_):
+        return super().top(Text(self.app.t("newer", self.app.newer), style=COMMAND) if self.app.newer else None)
 
     def chosen(self, key):
         if key == "scan":
@@ -210,6 +216,8 @@ class Home(Page):
             self.app.lang = "en" if self.app.lang == "pt" else "pt"
             self.app.store.save(lang=self.app.lang)
             self.draw()
+        elif key == "update":
+            self.app.exit("update")
         elif key == "quit":
             self.app.exit()
         elif key.startswith("open:"):
@@ -502,6 +510,12 @@ class AI(Page):
                     _under(Text.assemble((f"{t('gets')}: ", "dim"), ", ".join(gets) or t("fixed" if flows and all(f["state"] == "fixed" for f in flows) else "unseen")), False), Text()]
         if rest := [m for m in data["models"] if m["provider"] is None]:
             out += [Text.assemble(("● ", UNKNOWN), (t("other"), "bold")), _under(Text(models(rest)), True)]
+        if asked := [m for m in data["models"] if m["training"] and m["used"]]:
+            out += [Text(), Text.assemble(("● ", PINK), (t("trained"), "bold"))]
+            for i, m in enumerate(asked[:20]):
+                papers = [r["summary"] for r in m["training"]["rows"][:1] if r["summary"]]
+                out.append(_under(Text.assemble((m["name"], "bold"), f"\n{m['training']['text'][en]}", *((f"\n{p}", "dim") for p in papers), "\n"), not i))
+            out.append(_under(Text(t("tree"), style="dim"), False))
         return Group(*out) if out else t("noai")
 
     def items(self):
@@ -537,12 +551,35 @@ class Veribom(App):
         self.store, self._scan = Store(), scan
         saved = self.store.data.get("lang")
         self.lang = lang or (saved if saved in ("pt", "en") else default_language())
+        known = self.store.data.get("update")
+        found = known.get("latest") if isinstance(known, dict) else None
+        self.newer = str(found) if updates.allowed() and updates.is_newer(found) else ""
 
     def t(self, key: str, *what) -> str:
         return _T[key][self.lang == "en"].format(*what)
 
     def on_mount(self) -> None:
         self.push_screen(Home())
+        if updates.allowed() and updates.due(self.store.data.get("update")):
+            threading.Thread(target=self.look_for_update, daemon=True).start()
+
+    def look_for_update(self) -> None:
+        found = updates.latest()
+        try:
+            self.call_from_thread(self.found_version, found)
+        except RuntimeError:
+            pass                          # the program was closed meanwhile
+
+    def found_version(self, found: str | None) -> None:
+        if not found:
+            return
+        self.store.save(update={"checked": int(time.time()), "latest": found})
+        self.newer = found if updates.is_newer(found) else ""
+        if self.newer and isinstance(self.screen, Home):
+            menu = self.screen.query_one(Menu)
+            chosen = menu.highlighted
+            self.screen.draw()
+            menu.highlighted = chosen
 
     def scan(self, project: Path, out: Path, step: Callable[[str], None]) -> str:
         return self._scan(project, out, self.lang, step)
@@ -585,4 +622,6 @@ def run_scan(project: Path, out: Path, lang: str, step: Callable[[str], None]) -
 
 
 def start(lang: str | None = None) -> None:
-    Veribom(run_scan, lang).run()
+    app = Veribom(run_scan, lang)
+    if app.run() == "update":
+        sys.exit(updates.update(app.lang))

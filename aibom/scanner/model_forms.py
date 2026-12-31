@@ -44,9 +44,9 @@ def pretrained(name: str, base: str, given: dict, source: str) -> str:
     *given*: {argument or position: its constant, or ... for anything else}."""
     trained = given.get("pretrained") is True or given.get("weights") not in (None, False)
     first = given.get(0)
-    if "keras" in source and _KERAS.fullmatch(name) and (given["weights"] if "weights" in given else ...) is not None:
+    if _KERAS.fullmatch(name) and "keras" in source and (given["weights"] if "weights" in given else ...) is not None:
         return name
-    if "torchvision" in source and _TORCHVISION.fullmatch(name) and base not in ("self",) and (trained or first is True):
+    if _TORCHVISION.fullmatch(name) and "torchvision" in source and base not in ("self",) and (trained or first is True):
         return name
     if name == "create_model" and base == "timm" and isinstance(first or given.get("model_name"), str) and (given.get("pretrained") in (True, ...) or given.get(1) is True):
         return first or given["model_name"]

@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from aibom.scanner.walk import statements
+
 from .textfile import read_text
 
 # Maps import_name → (display_name, pip_package_name)
@@ -164,7 +166,7 @@ def _extract_imports(source: str) -> list[str]:
     imports = []
     try:
         tree = ast.parse(source)
-        for node in ast.walk(tree):
+        for node in statements(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     imports.append(alias.name)

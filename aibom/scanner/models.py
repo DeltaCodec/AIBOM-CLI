@@ -179,7 +179,7 @@ def _build_model_entry(path: Path, root: Path) -> ModelFile:
 def _is_training_script(name: str) -> bool:
     name_lower = name.lower()
     return (
-        name_lower.startswith("train")
+        name_lower.startswith(("train.", "train_", "training"))
         or name_lower.startswith("finetune")
         or name_lower == "pretrain.py"
         or name_lower == "run_training.py"

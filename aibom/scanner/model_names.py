@@ -13,13 +13,16 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
+from . import catalog
 from . import model_forms as forms
 from .ai_traces import project_files, read
 from .code_scanner import CodeRef
 from .js_flow import _parser, _string, _text, _walk
 from .origins import TEST_FILE
+from .walk import statements, walk
 
 USED, OPTION = "used", "option"
 
@@ -42,7 +45,7 @@ _SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo
 # Names with no number at all, for a place that is known to hold a model
 _BARE = re.compile(r"(?:mistral|mixtral|codellama|llama|llava|bakllava|gemma|qwen|phi|vicuna|zephyr|tinyllama|starcoder|moondream|solar|orca-mini|deepseek-coder|"
                    r"htdemucs(?:_ft|_6s)?|mdx_extra(?:_q)?|hdemucs_mmi)")
-_FOLDER = re.compile(r"(?:models|data|weights|checkpoints|outputs?|runs|assets|src)/(?!(?:gemini|embedding|text-embedding|learnlm|gemma)-)")          # "models/ml-32m" is a folder; "models/gemini-2.0-flash" is not
+_FOLDER = re.compile(r"(?:linux|metrics|sources|username|adapter|models|data|weights|checkpoints|outputs?|runs|assets|src)/(?!(?:gemini|embedding|text-embedding|learnlm|gemma)-)")          # "models/ml-32m" is a folder; "models/gemini-2.0-flash" is not
 _NOT_A_MODEL_KEY = re.compile(r"provider|vendor|backend|engine|type|kind|family|service|client|url|host|key", re.I)
 _AI_CALL = re.compile(r"chat|llm|embed|creat|generat|complet|transcri|transla|agent|whisper|model|pipeline|infer|rerank|predict|invoke|ask|speech|tts|stream|parse|respon|openai|"
                       r"claude|anthropic|gemini|groq|ollama|mistral|run", re.I)
@@ -51,7 +54,9 @@ _DEFAULTS = {"OpenAIEmbeddings": "text-embedding-ada-002", "ChatOpenAI": "gpt-3.
              "AudioTagging": "Cnn14"}
 _SHAPE = re.compile(r"[A-Za-z@][\w.:/@+-]{1,110}")
 _HUB = re.compile(r"[A-Za-z0-9][\w.-]{1,60}/[A-Za-z0-9][\w.-]{2,90}")
-_NOT_A_NAME = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
+# "secure-chat/invalid-key" has the form of a repository of the Hub: only a variable that says so holds one
+_HOLDS_A_REPO = re.compile(r"model|repo|hf|hub|ckpt|checkpoint|weights?|pretrained|base|adapter|lora|llm|embed|encoder|tokenizer|processor|pipe|(?:^|_)(?:name|path|id)$", re.I)
+_NOT_A_NAME = re.compile(r":\.\d+[a-z]?$|-(?:disabled|enabled|failed|missing|error|found|configured|required)$|_(?:key|port|url|model|host|path|dir|file)$|\.(?:sqlite3?|db|jinja2?|j2|lock|py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
                          r"^(?:application|text|image|audio|video|multipart|font|model)/|^@(?!cf/)|\.\.|^[\w.]+@|::", re.I)
 _MODEL_WORD = re.compile(r"model|name_or_path|llm|embed|checkpoint|ckpt|repo_?id|hf_?repo|(?<![a-z])(?:gpt|stt|tts|asr)(?![a-z])", re.I)
 _RELEVANT = re.compile(r"model|embed|llm|from_pretrained|ai-sdk|sentence.?transformer|@cf/|replicate|fal[-_. ]|yolo|spacy|\bTTS\b|keras|torch\.hub|insightface|deepface|ollama|whisper|generateContent|huggingface", re.I)
@@ -65,7 +70,7 @@ _COMMON = {"self", "cls", "str", "int", "bool", "dict", "list", "name", "value",
            "options", "props", "state", "text", "type", "status", "item", "items", "label", "error", "os", "environ", "env", "process", "get", "lower", "strip",
            "e", "i", "x", "s", "m", "k", "v", "c", "f", "n", "p", "none", "true", "false", "default", "title", "description", "path", "url", "message", "content",
            "len", "print", "format", "json", "join", "split", "index", "sorted", "set", "tuple", "any", "map", "filter", "find", "id", "from", "req", "res", "body"}
-_OTHER_REPO = re.compile(r"space|data_?set", re.I)          # SPACE_REPO_ID, DATASET_REPO
+_OTHER_REPO = re.compile(r"space|data_?set|experiment|schema|project|run_?name|user_?agent|platform|metric|placeholder|template|(?:^|_)port$", re.I)          # SPACE_REPO_ID, DATASET_REPO
 # A setting with this name and a known model as its value needs no more proof: GEMINI_MODEL = "gemini-2.5-flash"
 _SETTING = re.compile(r"(?:model|models|name_or_path|model_?id|model_?name|model_?(?:path|file|dir(?:_?name)?|version))$", re.I)
 _WEIGHTS = re.compile(r"^.*[\\/](?=[^\\/]+\.(?:gguf|ggml|pt|pth|onnx|safetensors|tflite|bin)$)")
@@ -135,9 +140,10 @@ def _plain(name: str) -> str:
         "/" in rest or _FAMILY.match(rest)) else name
 
 
+@lru_cache(maxsize=100_000)
 def looks_like_model(text: str, hub: bool = False) -> bool:
     """*hub*: also accept any "owner/name", for a place that is known to hold a model."""
-    if not text or text.endswith((":", "-", "_", "-local")) or _FOLDER.match(text) or re.match(r"O\d", text) or text.count(":") > 1 and not text.startswith(("arn:", "ft:")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
+    if not text or catalog.is_a_variable(text) or text.endswith((":", "-", "_", "-local")) or _FOLDER.match(text.lower()) or re.match(r"O\d", text) or text.count(":") > 1 and not text.startswith(("arn:", "ft:")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
         return False
     tail = _split(_BEDROCK.sub("", text))
     if hub and (_BARE.fullmatch(text) or re.fullmatch(r"[\w.-]+\.gguf|ggml-[\w.-]+\.bin", text) or _FAMILY.match(text) and re.search(r"\.(?:onnx|tflite)$", text)):
@@ -208,6 +214,8 @@ def _python(source: str, file: str, g: _Graph) -> None:
         elif isinstance(node, (ast.Await, ast.Starred, ast.NamedExpr, ast.FormattedValue)):
             yield from values(node.value, many)
         elif isinstance(node, ast.Call):
+            if any(k.arg == "repo_type" and isinstance(k.value, ast.Constant) and k.value.value in ("dataset", "space") for k in node.keywords):
+                return
             yield "id", last(node.func)
             if isinstance(node.func, ast.Attribute):
                 yield from (v for v in values(node.func.value) if v[0] == "id")
@@ -224,7 +232,7 @@ def _python(source: str, file: str, g: _Graph) -> None:
         for kind, text, *rest in values(node):
             _feed(g, target, kind, text, rest, file)
 
-    for node in ast.walk(tree):
+    for node in walk(tree):
         if isinstance(node, ast.Assign):
             for t in node.targets:
                 for x in t.elts if isinstance(t, ast.Tuple) else [t]:
@@ -243,7 +251,7 @@ def _python(source: str, file: str, g: _Graph) -> None:
             g.params[node.name] = [a.arg for a in args if a.arg not in ("self", "cls")]
             for a, d in [*zip(args[len(args) - len(node.args.defaults):], node.args.defaults), *zip(node.args.kwonlyargs, node.args.kw_defaults)]:
                 feed(a.arg, d)
-            for x in ast.walk(node):
+            for x in statements(node):
                 if isinstance(x, ast.Return):
                     feed(node.name, x.value)
         elif isinstance(node, ast.ClassDef):
@@ -310,13 +318,18 @@ def _whisper(call: ast.Call, last) -> bool:
 _HELP = re.compile(r"help|hint|placeholder|description|example|tooltip|label|docs?$|note$|message", re.I)
 
 
+@lru_cache(maxsize=50_000)
+def _not_a_field(target: str) -> bool:
+    return bool(_HELP.search(target) or _OTHER_REPO.search(target))
+
+
 def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -> None:
-    if not target or _HELP.search(target) or _OTHER_REPO.search(target):
+    if not target or _not_a_field(target):
         return
     node = _node(target, file) or _id(target)
     if kind == "id" and re.fullmatch(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+", text):
         g.written[_id(text)] = text
-    if kind == "name" and _HUB.fullmatch(text) and re.search(r"\d|[-_]", text.partition("/")[2]) and not _NOT_A_NAME.search(text) and not _FOLDER.match(text):
+    if kind == "name" and _HUB.fullmatch(text) and (_HOLDS_A_REPO.search(target) or catalog.listed_repo(text)) and re.search(r"\d|[-_]", text.partition("/")[2]) and not _NOT_A_NAME.search(text) and not _FOLDER.match(text):
         g.hubs[node].append((text, file, *rest))
     if kind == "id":
         if (source := _node(text, file)) and source != node:
@@ -540,13 +553,20 @@ def build_graph(project_path: str) -> _Graph:
                 _python(_notebook(text) if path.suffix == ".ipynb" else text, rel, g)
         except (SyntaxError, ValueError, RecursionError):
             continue                      # reported by the scan of the calls
+    named: dict[str, bool] = {}            # many projects have thousands of files with the same name
     for text, rel in settings:
         # Deep in the project, a settings file counts when the code names it
         name = rel.rpartition("/")[2]
-        if rel.count("/") < 2 or name.startswith((".env", "docker-compose", "compose", "application", "appsettings")) or any(name in c for c in code):
+        if rel.count("/") < 2 or name.startswith((".env", "docker-compose", "compose", "application", "appsettings")) or _is_named(name, code, named):
             _settings(text, rel, g)
     _connect(g)
     return g
+
+
+def _is_named(name: str, code: list[str], known: dict[str, bool]) -> bool:
+    if name not in known:
+        known[name] = any(name in c for c in code)
+    return known[name]
 
 
 def _forms(text: str, file: str, g: _Graph) -> None:
@@ -618,7 +638,7 @@ def given_at(g: _Graph, at: str) -> tuple[dict[str, tuple[str, int]], list[str]]
         if here in g.written:
             settings.append(g.written[here])
         if not found:
-            queue += g.sources.get(here, ())
+            queue += sorted(g.sources.get(here, ()))
     return names, settings
 
 
@@ -626,7 +646,7 @@ def _back(g: _Graph, uses: dict[str, list[str]]) -> dict[str, str]:
     """{identifier: the one, at a place of use, that it leads to by the shortest path}."""
     seen, queue = {u: u for u in uses}, list(uses)
     while queue:
-        for source in g.sources.get(here := queue.pop(0), ()):
+        for source in sorted(g.sources.get(here := queue.pop(0), ())):
             if source not in seen:
                 seen[source] = seen[here]
                 queue.append(source)

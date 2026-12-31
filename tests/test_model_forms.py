@@ -98,3 +98,51 @@ def test_found(tmp_path, file, text, name):
 ])
 def test_not_a_model(tmp_path, file, text):
     assert names(tmp_path, file, text) == []
+
+
+ERRORS = [
+    ("a.py", 'TASKS = [{"task_id": "code_001"}, {"task_id": "code_002"}]'),
+    ("a.py", 'msg = f"{weight:.4f}  (seed {seed:.4f})"'),
+    ("a.py", "import os\nport = os.getenv('QWEN3_PORT', '8000')"),
+    ("a.py", 'from huggingface_hub import snapshot_download\nsnapshot_download(repo_id="DCI-Agent/dci-bench", repo_type="dataset")'),
+    ("a.js", "const BBJ_PLUGINS_REPO = 'BBj-Plugins/webforj-bbjship'; const DEFAULT_REPO = 'acme/widget-2'"),
+    ("a.py", 'experiment_name = "yolov10m_color_run1"\nschema = {"schema_version": "yolo_replay10k_v8"}'),
+    ("a.py", 'trainer = dict(metric_for_best_model="macro_f1")\nst.text_input("id", placeholder="username/my-finetuned-model")'),
+    ("a.swift", 'let badURL = dir.appendingPathComponent("error.gguf"); let evil = "evil.gguf"'),
+    ("a.py", 'EFFORT_SUPPORTED_PREFIXES = ("claude-fable-5", "claude-opus-4")'),
+    ("a.py", 'torch.save(quantized.state_dict(), OUT / "cnn_int8_static.pth")'),
+]
+
+
+@pytest.mark.parametrize("file,text", ERRORS)
+def test_errors_seen_in_real_projects(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []
+
+
+KEPT = [
+    ("types.go", 'const EmbeddingModelBGELarge EmbeddingModel = "bge-large"', "bge-large"),
+    ("application.yml", "model: ${OLLAMA_EMBEDDING_MODEL:mxbai-embed-large}", "mxbai-embed-large"),
+    ("a.py", 'vad = load("models/silero_vad.onnx")', "silero_vad.onnx"),
+    ("flow.json", r'{"jsCode": "const body = JSON.stringify({\n  model: \"anthropic/claude-sonnet-4-20250514\",\n  input: prompt words here})"}', "claude-sonnet-4-20250514"),
+]
+
+
+@pytest.mark.parametrize("file,text,model", KEPT)
+def test_not_lost_with_the_errors(tmp_path, file, text, model):
+    assert any(model in n for n in names(tmp_path, file, text))
+
+
+MORE_ERRORS = [
+    ("a.py", 'from transformers import AutoModel\ndef fail(code):\n    return AutoModel.from_pretrained(code)\n\ncode = "secure-chat/invalid-key"\nreturn_({"code": "moderation/not-found"})'),
+    ("a.js", 'const TASK = "text-to-image"; const model = {tags: ["image-to-video"], kind: "text-to-video"}'),
+    ("bug.json", '{"repository": "fluxcd/flux2", "model": ""}'),
+    ("bug.json", '{"repository": "ling0322/libwaifu"}'),
+    ("a.py", 'print(f"{span:.3f}")\nmodel = f"{span:.6f}"'),
+    ("a.py", 'DB = "local/journal-2.sqlite3"\nSCORE_TEMPLATE_PATH = "model-servers/qwen3_reranker.jinja"'),
+    ("a.yaml", "template: qwen3_nothink"),
+]
+
+
+@pytest.mark.parametrize("file,text", MORE_ERRORS)
+def test_errors_of_the_second_batch(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []

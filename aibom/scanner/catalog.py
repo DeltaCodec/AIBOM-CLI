@@ -23,6 +23,7 @@ def _load() -> dict:
     return json.loads(gzip.decompress(_DATA.read_bytes()))
 
 
+@lru_cache(maxsize=100_000)
 def short(name: str) -> str:
     """The name without who sells it, its tag or the ending of a file."""
     tail = _WEIGHTS.sub("", name.strip().lower().rstrip("/").rsplit("/", 1)[-1])
@@ -68,10 +69,17 @@ _NOT_A_FAMILY = {"int", "uint", "fp", "float", "bf", "base", "utf", "sha", "md",
 
 
 _NOT_MODELS = {"bm25", "utf-8", "utf-16", "utf8", "sha-256", "sha256", "iso-8859-1", "latin-1", "md5", "h.264", "mp3", "mp4"}          # a formula for search, encodings
+_A_TASK = re.compile(r"(?:any|text|image|video|audio|speech|voice|document|table|visual|zero|sentence)[-_](?:to[-_](?:any|text|image|video|audio|speech|voice|3d)|generation|classification|similarity|shot[-\w]*)", re.I)
+# Ordinary words that are also the first word of some models. With only a number after them they are anything: "code_001", "LLM08", "nova-111"
+_ORDINARY = {"code", "coder", "nova", "aura", "seed", "llm", "gen", "chat", "agent", "voice", "speech", "video", "vision", "music", "robot", "math", "open", "pro", "max", "plus", "fast", "flash", "turbo",
+             "ultra", "auto", "smart", "deep", "solar", "orca", "falcon", "bloom", "opt", "bark", "sora", "ray", "pixel", "cosmos", "titan", "command", "embed", "embedding", "rerank", "router"}
+# QWEN3_PORT and gpt53Codex are names of variables
+_VARIABLE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z]+\d+[A-Z][A-Za-z0-9]*|[a-z]+[A-Z]\w*\.\w+")
 # Programs and parts of them: "claude-code", "gemini-cli", "openai-api-key"
 _A_PROGRAM = {"code", "cli", "desktop", "sdk", "api", "agent", "agents", "app", "plugin", "server", "mcp", "client", "bot", "key", "proxy", "provider", "adapter", "service", "runtime", "local"}
 
 
+@lru_cache(maxsize=100_000)
 def known(name: str) -> str:
     """How the *name* is known: "listed", "family" (a version that the catalogue does not have) or "" when it is not a model."""
     index = _index()
@@ -88,6 +96,8 @@ def known(name: str) -> str:
         numbered = shape[0] in index.roots and index.shapes.get((shape[0], "#"), 0) >= 5
         if "#" in shape or numbered or index.shapes.get(shape[:2], 0) >= 5:
             return "listed"
+    if _VARIABLE.fullmatch(name) or shape[0] in _ORDINARY and not any(w != "#" and len(w) > 1 for w in shape[1:]):
+        return ""
     if "#" not in shape and index.shapes.get((shape[0], "#"), 0) >= 5 and index.shapes.get(shape[:2], 0) >= 5 and all(w in index.words for w in shape):
         return "family"                                        # "bge-large", the short name of bge-large-en-v1.5
     # A family of open models that no company sells must be a large one, and say more than a number: "yolov8n"
@@ -99,8 +109,30 @@ def known(name: str) -> str:
     return "family" if start and all(w == "#" or w in index.words for w in shape[start:]) else ""
 
 
+def is_a_variable(name: str) -> bool:
+    return bool(_VARIABLE.fullmatch(name))
+
+
+def starts_like_models(name: str) -> bool:
+    """"mxbai-embed-large", "buffalo_l": short names with no number, that only a field for a model makes sure of."""
+    index, shape = _index(), _shape(short(name))
+    return len(shape) > 1 and "#" not in shape and (len(shape[0]) > 2 or len(shape) > 3) and (short(name) in index.tails or index.shapes.get(shape[:2], 0) >= 3)
+
+
+@lru_cache(maxsize=10_000)
+def is_a_whole_name(file: str) -> bool:
+    """silero_vad.onnx and yamnet.onnx have no number, and are the names of known models all the same."""
+    stem = re.sub(r"[_.]", "-", short(file))
+    return len(stem) > 5 and stem not in _ORDINARY and stem in {re.sub(r"[_.]", "-", t) for t in _single_names()}
+
+
+@lru_cache(maxsize=1)
+def _single_names() -> frozenset[str]:
+    return frozenset(t for t in _index().tails if "#" not in _shape(t) and len(_shape(t)) < 4)
+
+
 def is_other_thing(name: str) -> bool:
-    return short(name) in _NOT_MODELS
+    return short(name) in _NOT_MODELS or bool(_A_TASK.fullmatch(name))
 
 
 def listed_repo(name: str) -> bool:

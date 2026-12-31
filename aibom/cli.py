@@ -1,4 +1,5 @@
 import codecs
+import gc
 import json
 import os
 import re
@@ -391,6 +392,11 @@ def scan(
     quiet: bool,
 ):
     """Scan a project directory and generate an AI-BOM."""
+    # The collector goes over the trees of all the files again and again, and finds nothing to free: a third of the time of a large project
+    if gc.isenabled():
+        gc.disable()
+        click.get_current_context().call_on_close(gc.enable)
+
     # Only from the user: a scanned project must not choose where its code, or a key, is sent
     if ai_review and not (ai_url and ai_model):
         raise click.UsageError("--ai-review needs --ai-url and --ai-model")

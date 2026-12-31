@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from . import catalog
@@ -30,18 +31,28 @@ _FILE = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|g
 # What the line does with the name, in the words that every language uses
 _COMPARES = re.compile(r"[!=]==?\s*$|(?:contains|includes|starts_?with|ends_?with|has_?(?:prefix|suffix)|equals|matches|index_?of|replace\w*|test|match|split|strip|in)\s*\(?\s*\[?\s*$|\bcase\s*$|\bin\s*\(\s*$", re.I)
 _TABLE = re.compile(r"^\s*(?::(?!:)|=>|\]\s*=|\)\s*=>)")                                                      # "gpt-4o": 2.5 is a table about models
-_FIELD = re.compile(r"(?:model|ckpt|modelo|llm|embed\w*|checkpoint|repo(?:_?id)?|engine|deployment)(?:_?(?:id|name|path|file|dir|slug|version))?[\"'\])]*\s*(?::\s*\w+\s*=|:?=>?|:|\(|,|\|\||\?\?)\s*[^\"'`]{0,60}$", re.I)
+_FIELD = re.compile(r"(?:model|ckpt|modelo|llm|embed\w*|checkpoint|repo(?:_?id)?|engine|deployment)(?:_?(?:id|name|path|file|dir|slug|version))?[\"'\])]*\s*(?::\s*[\w\[\]&'| ]+=|:?=>?|:|\(|,|\|\||\?\?)\s*[^\"'`,;{}=]{0,60}(?:\bdefault\w*\s*=\s*)?$", re.I)
 _PROSE = re.compile(r"placeholder|help|description|tooltip|label|example|e\.g\.|title|log(?:ger)?\.|print|console\.", re.I)
 
 
-_OTHER_FIELD = re.compile(r"\brepo[\"']?\s*[:=]\s*$|(?:github|git|space|dataset|user_?model|view_?model|data_?model)\w*[\"']?\s*[:=(]\s*$", re.I)
+_OTHER_FIELD = re.compile(r"(?:github|git|space|dataset|user_?model|view_?model|data_?model|metric|experiment|project|schema|placeholder|template|output|run_?name)\w*[\"']?\s*[:=(]\s*$|^\s*(?:def|fn|func|function)\b", re.I)
+# A field that can only hold a model: "repo" and "engine" are of many things
+_MODEL_FIELD = re.compile(r"(?:model|llm|embed|ckpt|checkpoint|hf_|hub_)\w*[\"'\])]*[^\"'`]{0,70}$", re.I)
 _SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo)?|turbo")
 _RUNS = re.compile(r"\b(?:ollama|llama-server|vllm|mlx_lm\S*|hf|huggingface-cli|fetch|curl|wget)\b", re.I)
+# f"{seed:.4f}", mistral_ocr_model
+_A_SOURCE_FILE = re.compile(r"/.*\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|swift|c|cc|cpp|h|rb|php|cs|md|jinja2?)(?::\d+)*[.:]?$", re.I)
+_A_FORMAT = re.compile(r":\.\d+[a-z]?$|(?<!\d)_(?:key|port|url|model|host|path|dir|file)$")
+# The source of an example or of a bug, not something that the project runs: {"repository": "fluxcd/flux2"}
+_A_REPOSITORY = re.compile(r"\b(?:repository|repo_?name|github\w*|homepage|issue\w*|source_?url)[\"']?\s*[:=]\s*[\"']?[\w.-]*/?$|github\.com/[^\s\"']*$", re.I)
+_OPTION_OF = re.compile(r"--?(?:model|m|embed\w*)[= ]+$")
 _WEIGHTS = re.compile(r"[\w./-]*[A-Za-z]{3}[\w.-]*\.(?:gguf|onnx|tflite|safetensors|pth?|bin)", re.I)
 _COMMON_WEIGHTS = re.compile(r"(?!.*\.gguf$)(?!.*(?:ggml|yolo|sam|resnet)[\w-]*\d)(?:(?:model|encoder|decoder|tokenizer|best|last|final|epoch|checkpoint|ckpt|output|test|my|unet|vae|embedding|classifier|detector|adapter|lora|weights?|pytorch|\w*_?(?:best|last|final|run|exp)\d*)"
                              r"(?:[_.-].*)?\.|[^\d]*\.(?:pth?|bin|safetensors)$|.*\.bin$)", re.I)
+# Without a number it is no name ("file.gguf"), a part of a model is not one, and what the project writes itself is not what it is made of
+_OWN_WEIGHTS = re.compile(r"^[^\d]*$|(?:^|[-_])(?:encoder|decoder|joiner|predictor|vocoder|tokenizer|mmproj)\b|^(?:.*/)?(?:outputs?|runs|results|experiments|tests?)/", re.I)
 _SLUG = re.compile(r"(?=[^\d]*\d)(?:[\w.-]+/)?[a-z][A-Za-z0-9]*(?:[-._:][A-Za-z0-9]+)+|[A-Za-z][\w.-]+/(?=[\w.-]*[\d-])[A-Za-z][\w.-]+")
-_NOT_A_SLUG = re.compile(r"^(?:models?|data|datasets?|weights|checkpoints|outputs?|runs|saves|merged|assets|src|\.)/|https?:|localhost|\d+\.\d+\.\d+\.\d+|\.(?:com|org|io|ai|net|dev)\b|:\d{4,5}$|^(?:your|my|the|some|test|mock|fake|dummy)[-_/]", re.I)
+_NOT_A_SLUG = re.compile(r"^(?:q\d|v-?\d+$|run-\d|cuda:|text/|\d)|[a-z][A-Z]\w*\.\w|(?:^|[-_/])(?:bench(?:mark)?|datasets?|data|corpus|demo|space|schema)s?$|^(?:models?|data|datasets?|weights|checkpoints|outputs?|runs|saves|merged|assets|src|\.)/|https?:|localhost|\d+\.\d+\.\d+\.\d+|\.(?:com|org|io|ai|net|dev)\b|:\d{4,5}$|^(?:your|my|the|some|test|mock|fake|dummy)[-_/]", re.I)
 
 
 @dataclass
@@ -85,18 +96,33 @@ def _values(line: str, plain: bool, command: bool) -> Iterator[tuple[int, int, s
             yield m.start(at), m.end(at), m[at]
 
 
-def _names(text: str) -> Iterator[tuple[str, int, int]]:
+@lru_cache(maxsize=50_000)
+def _names(text: str) -> tuple[tuple[str, int, int], ...]:
+    return tuple(_names_in(text))
+
+
+def _names_in(text: str) -> Iterator[tuple[str, int, int]]:
     """(name, start, end) of what may be a model in a value: all of it, or a part of an address, a command or a file path."""
     if _NAME.fullmatch(text) and not _FILE.search(text) and "://" not in text:
         yield text, 0, len(text)
         if "/" not in text:
             return
+    # "ultralytics" of "ultralytics/yolov5" is who owns it, not a model
+    owner = text.partition("/")[0] if text.count("/") == 1 and _NAME.fullmatch(text) else ""
     for m in re.finditer(r"[^?&=\s,;|\"'`(){}\[\]\\<>$]+", text):
+        if _A_SOURCE_FILE.search(m[0]):                    # vllm/models/deepseek_v41/attention.py:14
+            continue
         at, before = m.start(), ""
         for piece in m[0].split("/"):
-            name = re.sub(r"^[A-Z][A-Z0-9_]+:-?", "", piece)                    # ${CHAT_MODEL:gpt-4o}
-            name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", name, flags=re.I).rstrip(".:")
-            if _NAME.fullmatch(name) and not _FILE.search(name):
+            if piece.isalpha() and not _SIZE.fullmatch(piece) and not (before and catalog.listed_repo(f"{before}/{piece}")):                    # one word is never the name of a model
+                at, before = at + len(piece) + 1, piece
+                continue
+            name = piece
+            if ":" in piece:
+                name = re.sub(r"^[A-Z][A-Z0-9_]+:-?", "", piece)                # ${CHAT_MODEL:gpt-4o}
+                name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", name, flags=re.I)
+            name = name.rstrip(".:")
+            if _NAME.fullmatch(name) and not _FILE.search(name) and not (owner and name == owner and at == 0):
                 pair = f"{before}/{name}"
                 skipped = piece.find(name)
                 yield (pair, at - len(before) - 1, at + len(name)) if before and catalog.listed_repo(pair) else (name, at + skipped, at + skipped + len(name))
@@ -105,24 +131,34 @@ def _names(text: str) -> Iterator[tuple[str, int, int]]:
 
 def _how(name: str, before: str, whole: bool) -> str:
     """Why *name* is a model: the catalogue says so, it is a file of weights, or it is the value of a field that can only hold one."""
-    if name.endswith(("-", "_")) or catalog.is_other_thing(name):                     # "claude-3-" is the start of many
+    how = _by_itself(name)
+    if how != "field":
+        return how
+    return how if whole and _FIELD.search(before) and _MODEL_FIELD.search(before) and not _OTHER_FIELD.search(before) else ""
+
+
+@lru_cache(maxsize=100_000)
+def _by_itself(name: str) -> str:
+    """What the name says without its place; "field" when only the place can tell."""
+    if name.endswith(("-", "_")) or _A_FORMAT.search(name) or catalog.is_other_thing(name):                     # "claude-3-" is the start of many
         return ""
     if how := catalog.known(name):
         return how
-    if _WEIGHTS.fullmatch(name) and not _COMMON_WEIGHTS.match(name.rsplit("/", 1)[-1]):
+    if _WEIGHTS.fullmatch(name) and not _COMMON_WEIGHTS.match(name.rsplit("/", 1)[-1]) and not (_OWN_WEIGHTS.search(name) and not catalog.is_a_whole_name(name)):
         return "weights"
-    if whole and _FIELD.search(before) and not _OTHER_FIELD.search(before) and _SLUG.fullmatch(name) and not _NOT_A_SLUG.search(name):
-        return "field"
-    return ""
+    return "field" if (_SLUG.fullmatch(name) or catalog.starts_like_models(name)) and not _NOT_A_SLUG.search(name) else ""
 
 
 # if any(tag in model for tag in ("gemma-4", "qwen3")), ["gpt-4o", "o3"].includes(model)
 _ONE_OF = re.compile(r"\bin\s*[(\[{][^)\]}]*$|\b(?:contains|includes|matches|starts_?with|ends_?with|has_?(?:prefix|suffix))\w*\s*\([^)]*$|\b(?:echo|printf|Write-Host)\b[^;&|]*$", re.I)
 _IS_ONE_OF = re.compile(r"^[^\]]*\]\s*\.(?:includes|some|find|indexOf|contains)\b")
 
+# Written by the project itself, and the beginnings of names that a program compares with
+_NOT_A_CHOICE = re.compile(r"(?:prefix|suffix)\w*[\"']?\s*(?::[^=]*)?[:=]\s*[\w.]*[(\[{]*[^)\]}]*$|\b(?:torch\.save|save_pretrained|joblib\.dump|write_text|save_model|save_weights)\s*\(.*$", re.I)
+
 
 def _role(before: str, after: str, neighbours: int, sentence: bool, key: bool) -> str:
-    if _ONE_OF.search(before) or _IS_ONE_OF.match(after):
+    if _A_REPOSITORY.search(before) or _ONE_OF.search(before) or _IS_ONE_OF.match(after) or _NOT_A_CHOICE.search(before):
         return MENTIONED
     if _COMPARES.search(before) or key or _PROSE.search(before[-40:]):
         return MENTIONED
@@ -153,14 +189,21 @@ def find(project: str | Path) -> list[Named]:
             if len(line) > 100_000 or _COMMENT.match(line) or not re.search(r"[a-z]{2}", line, re.I):
                 continue
             for start, _, text in _values(line, plain, command):
+                if text.isalpha() and not _SIZE.fullmatch(text):
+                    continue
                 for name, a, b in _names(text):
-                    before = line[max(0, start + a - 160):start + a].rstrip("\"'`")
+                    before = line[max(0, start + a - 160):start + a]
+                    before = re.sub(r"(?<=[\"'`])[\w.-]+/$", "", before).rstrip("\"'`\\")          # model: "anthropic/claude…"
                     if whisper and _SIZE.fullmatch(name) and _FIELD.search(before):          # WhisperModel(model="small")
                         name, how = f"whisper-{name}", "listed"
                     else:
                         how = _how(name, before, len(name) == len(text))
                     if how:
-                        sentence = bool(re.search(r"\w,? \w+,? $", text[:a]) or re.match(r"[,.)]* \w+ \w", text[b:]))
+                        # Words around it, that are not a list, a command or an address: it is written for people to read
+                        # A name in quotes of its own is code inside a text, as in the workflows of n8n
+                        quoted = re.search(r"[\"'](?:[\w.-]+/)*$", text[:a])
+                        words = not quoted and len(text.split()) > 3 and not command and not _RUNS.search(text) and "://" not in text[max(0, a - 80):a] and not _OPTION_OF.search(text[:a])
+                        sentence = words and not re.fullmatch(r"[\w.:/@+-]+(?:\s*[,|]\s*[\w.:/@+-]+)+", text.strip()) or bool(re.search(r"\w,? \w+,? $", text[:a]) or re.match(r"[,.)]* \w+ \w", text[b:]))
                         found.append((n, name, before, line[start + b:start + b + 60], how, sentence))
         for n, name, before, after, how, sentence in found:
             around = len({catalog.short(f[1]) for f in found if abs(f[0] - n) <= 2})

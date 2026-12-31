@@ -42,10 +42,10 @@ def to_spdx3(bom: dict) -> dict:
         elements.append(elem)
         return elem["spdxId"]
 
-    def relate(source: str, kind: str, targets: list[str]) -> None:
+    def relate(source: str, kind: str, targets: list[str], completeness: str | None = None) -> None:
         if targets:
             add("Relationship", "rel", **{
-                "from": source, "relationshipType": kind, "to": list(dict.fromkeys(targets)),
+                "from": source, "relationshipType": kind, "to": list(dict.fromkeys(targets)), "completeness": completeness,
             })
 
     licenses: dict[str, str] = {}
@@ -82,6 +82,9 @@ def to_spdx3(bom: dict) -> dict:
     vulns: dict[str, str] = {}
     service_ids: list[str] = []
     dep_ids, model_ids, dataset_ids = [], [], []
+    line_ids: dict[str, str] = {}                              # model of Hugging Face -> its package here
+    named_datasets: dict[str, str] = {}
+    lines: list[list[dict]] = []
     for e in native:
         if e.get("SPDXID", "").startswith("SPDXRef-Dep-"):
             version = e.get("versionInfo")
@@ -117,8 +120,12 @@ def to_spdx3(bom: dict) -> dict:
                 "ai_AIPackage", f"model-{e['name']}", name=e["name"],
                 verifiedUsing=_hashes(e),
                 ai_typeOfModel=[insp["architecture"]] if insp.get("architecture") else None,
+                **_training(_own(e)),
             )
             model_ids.append(model)
+            if line := (e.get("trainingLine") or {}).get("models"):
+                line_ids.setdefault(line[0]["model"], model)
+                lines.append(line)
             license_of(model, e.get("licenseConcluded"))
         elif e.get("type") == "ai_service":
             trained_by = organization(e.get("modelProvider"))
@@ -141,7 +148,27 @@ def to_spdx3(bom: dict) -> dict:
                     bool(e.get("gdprRelevant") or e.get("lgpdRelevant"))],
             )
             dataset_ids.append(ds)
+            named_datasets.setdefault(e["name"].lower(), ds)
             license_of(ds, e.get("licenseConcluded"))
+
+    # The models that those of the project were made from: not in the project, and part of where its AI comes from
+    known = {m["model"]: m for line in lines for m in line}
+    for name, m in known.items():
+        if name not in line_ids:
+            line_ids[name] = add("ai_AIPackage", f"origin-{name}", name=name, **_training(m))
+    for name, m in known.items():
+        named = []
+        for d in (*m.get("datasets", []), *m.get("citedInText", [])):
+            if d.lower() not in named_datasets:
+                named_datasets[d.lower()] = add("dataset_DatasetPackage", f"dataset-{d}", name=d, dataset_datasetType=["noAssertion"])
+            named.append(named_datasets[d.lower()])
+        if m.get("copy"):
+            for origin in m["madeFrom"]:
+                relate(line_ids[origin], "hasVariant", [line_ids[name]])
+            continue
+        # Only what the author named: nobody outside can say that it is all
+        relate(line_ids[name], "trainedOn", named, "incomplete")
+        relate(line_ids[name], "descendantOf", [line_ids[o] for o in m.get("madeFrom", {}) if o in line_ids])
 
     relate(root, "dependsOn", dep_ids + service_ids)
     relate(root, "contains", model_ids + dataset_ids)
@@ -151,6 +178,22 @@ def to_spdx3(bom: dict) -> dict:
         element=members, profileConformance=[
             "core", "software", "simpleLicensing", "security", "ai", "dataset"])
     return {"@context": _CONTEXT, "@graph": graph + elements}
+
+
+def _own(elem: dict) -> dict:
+    return ((elem.get("trainingLine") or {}).get("models") or [{}])[0]
+
+
+def _training(member: dict) -> dict:
+    """What the page of a model says of its training, in the words of SPDX."""
+    if not member:
+        return {}
+    said = {"silent": "Its page on Hugging Face names no training dataset and links no public summary of training content",
+            "not read": "Its page on Hugging Face could not be read"}.get(member["state"], "As named by its author on Hugging Face; it may not be all")
+    url = str(member.get("summary") or "")
+    return {"ai_informationAboutTraining": said,
+            "externalRef": [{"type": "ExternalRef", "externalRefType": "documentation", "locator": [url], "comment": "Public summary of training content"}]
+            if url.startswith(("https://", "http://")) else None}
 
 
 def _text(value: object) -> str | None:

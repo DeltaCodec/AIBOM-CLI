@@ -44,6 +44,9 @@ veribom
 Não precisa ter Python. O [script](install.ps1) instala o [uv](https://docs.astral.sh/uv) se faltar, e o veribom com ele. Se preferir não rodar o script,
 `uv tool install veribom` e `pipx install veribom` fazem o mesmo.
 
+**Para atualizar:** escolha no menu quando o veribom avisar que saiu uma versão nova, ou rode `veribom update`. Se você tem a versão 0.2.0, que ainda não tem
+isso, rode de novo a linha de instalação.
+
 Ele abre no terminal inteiro, e você escolhe com as setas: escanear, ver o que corrigir, ver a IA do projeto ou abrir o painel no navegador.
 Os resultados ficam em `~/.veribom`, fora do seu projeto.
 
@@ -87,6 +90,7 @@ O painel é uma página HTML que funciona sem servidor e sem internet. Se prefer
 | **Quem recebe** | A empresa, o país dela, a região que o código pede e o que a empresa publica sobre onde processa os dados |
 | **Arquivos com dado pessoal** | Colunas de arquivos CSV, JSON, Parquet e SQL, e se o arquivo está no Git |
 | **Bibliotecas** | Falhas conhecidas, começando pelas que já são usadas em ataques, e a versão que corrige. Licenças também |
+| **Com o que os modelos foram treinados** | Para modelos do Hugging Face, os datasets e o resumo público que cada um e os modelos de origem declaram |
 | **Arquivos de modelo e datasets** | Pickles inseguros, arquivos adulterados, classe de risco na lei europeia de IA, origem dos dados de treino |
 | **LGPD** | `veribom lgpd init` cria um rascunho. Você responde, e cada scan compara as respostas com o código |
 
@@ -101,15 +105,17 @@ Estes são os resultados da primeira rodada, sem nenhuma correção:
 |---|---|
 | Quais modelos de IA o projeto usa? | 160 de 215 modelos (74%), em 60 projetos |
 | O projeto envia dados das pessoas a uma empresa de IA? | 149 de 173 projetos (86%) |
-| A frase do topo está toda certa e completa? | 30 de 45 projetos (67%) |
+| A frase do topo está toda certa e completa? | 24 de 45 projetos (53%) |
 | Quais colunas têm dado pessoal? | 112 de 129 colunas (87%) |
 | Falhas conhecidas, comparadas com `npm audit` e `pip-audit` | 5.473 de 5.476, em 72 projetos |
 
-- Das outras 15 frases, 10 citavam a empresa e diziam que o código não deixa ver o que é enviado, e 5 deixavam algo de fora. Nenhuma citou um dado que não é enviado.
+- Primeiro publicamos 30 de 45 (67%) para a frase. Ao reler o código, vimos que as nossas próprias respostas tinham sido tolerantes demais: 4 dessas frases
+  diziam "o que as pessoas digitam" de um conteúdo que vem de outro lugar, e 2 deixavam de fora o mais importante, como um contrato inteiro enviado ao Google.
+- Das outras 15 frases, 10 citavam a empresa e diziam que o código não deixa ver o que é enviado, e 5 deixavam algo de fora.
 - Dos nomes de modelo que ele lista, 43 de 45 estavam certos em uma amostra sorteada.
 - Quem escreveu as respostas foi quem faz o veribom, lendo o código à mão.
 - **Não é parecer jurídico.** Nenhum advogado revisou as verificações de LGPD, GDPR e lei europeia de IA.
-- Ele lê o código e não acompanha o programa rodando, então não vê tudo. Quando não sabe, ele diz.
+- Ele lê o código e não acompanha o programa rodando, então não vê tudo. Ele costuma dizer quando não sabe, mas nem sempre: confira as linhas que ele aponta.
 
 ## O que ele ainda não faz
 
@@ -124,6 +130,8 @@ Se você precisa disso hoje, veja o [cdxgen](https://github.com/cdxgen/cdxgen), 
 
 O seu código não sai. Para consultar falhas e licenças, o veribom pergunta ao OSV, NVD, PyPI, npm e Hugging Face pelos nomes e versões das
 suas bibliotecas e modelos. `--no-cve --no-pypi --no-hub` desliga isso.
+
+Uma vez por dia, quando abre no terminal inteiro, ele também pergunta ao PyPI se saiu um veribom novo. `VERIBOM_NO_UPDATE_CHECK=1` desliga isso.
 
 A única exceção é `--ai-review`, desligada por padrão: ela envia código ao modelo de linguagem que você escolher, que pode ser um na sua máquina.
 

@@ -211,6 +211,10 @@ def generate_spdx(
             elem["expectedHash"] = m.expected_hash
         if m.tamper_detected is not None:
             elem["tamperDetected"] = m.tamper_detected
+        if family := getattr(m, "family", None):
+            elem["trainingLine"] = family.as_dict()
+        if summary := getattr(m, "training_summary", None):
+            elem["trainingSummary"] = summary.as_dict(f"{datetime.now(timezone.utc):%Y-%m-%d}")
         if card:
             elem["hubMetadata"] = {
                 "pipelineTag": card.pipeline_tag,

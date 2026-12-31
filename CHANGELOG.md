@@ -13,10 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each call to an AI says which model it receives: identified, one of several, set outside the code, or not known, with the place in the code (`modelOfCalls`)
 - `veribom ask` asks only about the calls that the code does not explain, and keeps the answers in `veribom-answers.yaml`. The same questions are in the full-screen program.
   `ask --json` and `answer` let an assistant such as Claude suggest answers, which count when a person accepts them. `ask --check` fails when a call has no answer
+- For each Hugging Face model, what it and every model it was made from say about their training: the datasets they list, those that the text of their page says they were trained on, and the public summary the EU AI Act asks for. One sentence says whether it is declared along the whole line, in part or not at all, and the dashboard opens the line
+- The SPDX export says what each model descends from and what it was trained on
 
 ### Fixed
 
 - A dataset or a Space downloaded from Hugging Face is no longer listed as a model
+
+## [0.2.1] - 2026-12-31
+
+### Added
+
+- `veribom update` installs the last version, in the same way veribom was installed: uv, pipx or pip
+- The full-screen program says when there is a new version and offers to install it. It asks PyPI at most once a day; `VERIBOM_NO_UPDATE_CHECK=1` turns that off
 
 ## [0.2.0] - 2026-12-30
 
@@ -127,6 +136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.1
 [0.2.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.0
 [0.1.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.1.0

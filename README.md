@@ -44,6 +44,9 @@ veribom
 You do not need Python. The [script](install.ps1) installs [uv](https://docs.astral.sh/uv) if it is missing, and veribom with it. If you would rather not run it,
 `uv tool install veribom` and `pipx install veribom` do the same.
 
+**To update:** choose it in the menu when veribom says there is a new version, or run `veribom update`. If you have version 0.2.0, which does not have it, run the
+install line again.
+
 It opens in the whole terminal, and you choose with the arrows: scan, see what to fix, see the AI of the project, or open the dashboard in the browser.
 The results are kept in `~/.veribom`, outside your project.
 
@@ -87,6 +90,7 @@ The dashboard is one HTML page that works without a server and without the inter
 | **Who receives it** | The company, its country, the region the code asks for, and what the company publishes about where it processes the data |
 | **Files with personal data** | Columns of CSV, JSON, Parquet and SQL files, and whether the file is in Git |
 | **Packages** | Known flaws, the ones already used in attacks first, and the version that fixes them. Licenses too |
+| **What models were trained on** | For Hugging Face models, the datasets and the public summary that each one and the models it was made from declare |
 | **Model files and datasets** | Unsafe pickles, tampered files, EU AI Act risk class, origin of the training data |
 | **LGPD** | `veribom lgpd init` writes a draft. You answer, and each scan compares the answers with the code |
 
@@ -101,15 +105,17 @@ These are the results of the first run, before any correction:
 |---|---|
 | Which AI models does the project use? | 160 of 215 models (74%), in 60 projects |
 | Does the project send people's data to an AI company? | 149 of 173 projects (86%) |
-| Is the whole sentence at the top right and complete? | 30 of 45 projects (67%) |
+| Is the whole sentence at the top right and complete? | 24 of 45 projects (53%) |
 | Which columns hold personal data? | 112 of 129 columns (87%) |
 | Known flaws, against `npm audit` and `pip-audit` | 5,473 of 5,476, in 72 projects |
 
-- Of the other 15 sentences, 10 named the company and said the code does not show what is sent, and 5 left something out. None named data that is not sent.
+- We published 30 of 45 (67%) for the sentence at first. Reading the code again showed that our own answers had been too lenient: 4 of those sentences said
+  "what people type" of content that comes from somewhere else, and 2 left out the most important part, such as a whole contract sent to Google.
+- Of the other 15 sentences, 10 named the company and said the code does not show what is sent, and 5 left something out.
 - Of the model names it lists, 43 of 45 were right in a random sample.
 - The answers were written by the people who make veribom, reading the code by hand.
 - **It is not legal advice.** No lawyer has reviewed the LGPD, GDPR and EU AI Act checks.
-- It reads code and does not watch it run, so it cannot see everything. When it does not know, it says so.
+- It reads code and does not watch it run, so it cannot see everything. It usually says so when it does not know, but not always: check the lines it points to.
 
 ## What it does not do yet
 
@@ -124,6 +130,8 @@ If you need that today, see [cdxgen](https://github.com/cdxgen/cdxgen), [ai-bom 
 
 Your code does not. To look up flaws and licenses, veribom asks OSV, NVD, PyPI, npm and Hugging Face about the names and versions of
 your packages and models. `--no-cve --no-pypi --no-hub` turns that off.
+
+Once a day, when it opens in the whole terminal, it also asks PyPI whether there is a new veribom. `VERIBOM_NO_UPDATE_CHECK=1` turns that off.
 
 The only exception is `--ai-review`, off by default: it sends code to the language model you choose, which can be one on your machine.
 

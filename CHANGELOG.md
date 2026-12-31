@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- For each Hugging Face model, whether its page links a public summary of the content it was trained on, as the EU AI Act asks: published with the link, not found, or page not readable
+
 ## [0.2.1] - 2026-12-31
 
 ### Added

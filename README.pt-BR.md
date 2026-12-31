@@ -90,6 +90,7 @@ O painel é uma página HTML que funciona sem servidor e sem internet. Se prefer
 | **Quem recebe** | A empresa, o país dela, a região que o código pede e o que a empresa publica sobre onde processa os dados |
 | **Arquivos com dado pessoal** | Colunas de arquivos CSV, JSON, Parquet e SQL, e se o arquivo está no Git |
 | **Bibliotecas** | Falhas conhecidas, começando pelas que já são usadas em ataques, e a versão que corrige. Licenças também |
+| **Resumo do treino** | Para modelos do Hugging Face, o link do resumo público do que foi usado para treinar cada um, quando a página dele tem |
 | **Arquivos de modelo e datasets** | Pickles inseguros, arquivos adulterados, classe de risco na lei europeia de IA, origem dos dados de treino |
 | **LGPD** | `veribom lgpd init` cria um rascunho. Você responde, e cada scan compara as respostas com o código |
 

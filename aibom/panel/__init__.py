@@ -11,6 +11,7 @@ from aibom.compliance.lgpd.catalog import country_name
 from aibom.compliance.verdict import evaluate
 from aibom.messages import lgpd_text, page, verdict_text
 from aibom.report import advisory, describe, flaws_by_package, gaps, text
+from aibom.scanner import training_summary
 from aibom.scanner.ai_review import redact
 from aibom.scanner.llm_apis import LOCAL, UNKNOWN
 from aibom.scanner.origins import TEST_FILE
@@ -339,6 +340,18 @@ def _one_of(providers: list[dict], found: list[int], pt: bool) -> list[list]:
     return [["uma IA que depende da configuração: " if pt else "an AI that depends on the settings: ", False], *out]
 
 
+def _training_summary(model: dict) -> list | None:
+    """[state, address, model where it was found if it is another, date], of a model of Hugging Face."""
+    found = model.get("trainingSummary")
+    if not isinstance(found, dict):
+        return None
+    url, where = str(found.get("url") or ""), str(found.get("foundIn") or "")
+    state = {training_summary.PUBLISHED: "sumYes", training_summary.NOT_FOUND: "sumNo"}.get(str(found.get("state")), "sumUnread")
+    if state == "sumYes" and not url.startswith(("https://", "http://")):
+        return None
+    return [state, url, where if where != model.get("sourceId", where) else "", str(found.get("checked") or "")]
+
+
 def _models(bom: dict, providers: list[dict]) -> list[dict]:
     """Each model of the project and the company that runs it, when the code shows which one."""
     places = {p["name"]: i for i, p in enumerate(providers)}
@@ -351,7 +364,7 @@ def _models(bom: dict, providers: list[dict]) -> list[dict]:
         by_name = resolve_model_id(name).model_provider          # "gpt-4o" is of OpenAI: true only if the project uses OpenAI
         company = called.get(name) or (by_name if by_name in places and "/" not in name else LOCAL if m.get("modelSource") == "ollama" else None)
         out.append({"name": name, "used": m.get("usage") != "option", "at": m.get("writtenAt") or m.get("filePath", ""), "usedAt": m.get("usedAt", ""),
-                    "provider": places.get(company), "source": "hub" if m.get("modelSource") == "huggingface" else "local" if company == LOCAL else ""})
+                    "provider": places.get(company), "source": "hub" if m.get("modelSource") == "huggingface" else "local" if company == LOCAL else "", "summary": _training_summary(m)})
     return sorted(out, key=lambda m: not m["used"])[:_MAX_MODELS]
 
 

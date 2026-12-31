@@ -10,6 +10,7 @@ from typing import Optional
 import requests
 
 from aibom import __version__
+from aibom.scanner.training_summary import look_all
 
 HF_API_BASE = "https://huggingface.co/api/models"
 _REQUEST_TIMEOUT = 10
@@ -17,6 +18,9 @@ _RATE_LIMIT_DELAY = 0.5  # seconds between requests
 
 # Only allow model IDs matching HF's own naming rules: optional org/name or just name
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]*(/[A-Za-z0-9][A-Za-z0-9._\-]*)?$")
+
+# Names that a gateway also uses, of models with a page on the Hub
+_OPEN = re.compile(r"(?:google/(?:\w*gemma|flan|vit|bert|siglip)|openai/(?:whisper|clip|gpt-oss)|mistralai/[A-Z])")
 
 
 def _validate_model_id(model_id: str) -> bool:
@@ -66,6 +70,17 @@ def enrich_models(models: list, quiet: bool = False) -> dict[str, HFModelCard]:
             cards[model_id] = card
 
     return cards
+
+
+def find_training_summaries(models: list, cards: dict[str, HFModelCard]) -> None:
+    """Look for the public summary of training content in the page of each model. A closed page has no card, and is told apart."""
+    def of_the_hub(m) -> bool:
+        return m.level != "option" and _validate_model_id(m.source_id) and (m.source == "huggingface" or bool(_OPEN.match(m.source_id)))
+    ids = {m.source_id for m in models if of_the_hub(m)}
+    bases = {i: cards[i].base_model if i in cards else None for i in sorted(ids)}
+    found = look_all({i: b if isinstance(b, str) and _validate_model_id(b) else "" for i, b in bases.items()})
+    for m in models:
+        m.training_summary = found.get(m.source_id) if of_the_hub(m) else None
 
 
 def inherit_training_datasets(cards: dict[str, HFModelCard], depth: int = 3) -> None:

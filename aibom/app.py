@@ -56,6 +56,8 @@ _T = {
     "hintread": ("↑↓ rolar   Enter ou Esc voltar   Ctrl+Q sair", "↑↓ scroll   Enter or Esc back   Ctrl+Q quit"),
     "hintres": ("↑↓ escolher   Enter confirmar   PgUp PgDn rolar   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter confirm   PgUp PgDn scroll   Esc back   Ctrl+Q quit"),
     "hint": ("↑↓ escolher   Enter confirmar   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter confirm   Esc back   Ctrl+Q quit"),
+    "sums": ("Resumo público do treino", "Public training summary"), "sumYes": ("publicado", "published"), "sumNo": ("não encontrado na página do modelo", "not found on the page of the model"),
+    "sumUnread": ("a página do modelo não abriu", "the page of the model could not be read"),
     "newer": ("Saiu a versão {}", "Version {} is out"), "update": ("Atualizar para a versão {}", "Update to version {}"),
     "wait": ("Ctrl+Q sair", "Ctrl+Q quit"), "kept": ("O código não sai da sua máquina", "Your code does not leave this computer"),
     "here": ("Escanear {}", "Scan {}"), "type": ("Digitar ou colar um caminho", "Type or paste a path"), "path": ("Cole aqui a pasta do projeto e aperte Enter", "Paste the folder of the project here and press Enter"),
@@ -509,6 +511,11 @@ class AI(Page):
                     _under(Text.assemble((f"{t('gets')}: ", "dim"), ", ".join(gets) or t("fixed" if flows and all(f["state"] == "fixed" for f in flows) else "unseen")), False), Text()]
         if rest := [m for m in data["models"] if m["provider"] is None]:
             out += [Text.assemble(("● ", UNKNOWN), (t("other"), "bold")), _under(Text(models(rest)), True)]
+        if asked := [m for m in data["models"] if m["summary"] and m["used"]]:
+            out += [Text(), Text.assemble(("● ", PINK), (t("sums"), "bold"))]
+            for i, m in enumerate(asked[:20]):
+                state, url, *_ = m["summary"]
+                out.append(_under(Text.assemble(f"{m['name']}: ", (t(state), "" if url else "dim"), *([f"\n{url}"] if url else [])), not i))
         return Group(*out) if out else t("noai")
 
     def items(self):

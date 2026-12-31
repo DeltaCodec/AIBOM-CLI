@@ -1,0 +1,479 @@
+"""The AI models that a project uses, found by joining two things: names that look like a model, wherever they
+are written (code, lists, defaults, settings files), and the places that load or call a model.
+
+A name alone is never enough. From each place of use the search goes back through variables, parameters, fields,
+lists and settings with the same identifier, and only the names it reaches are listed. The path joins identifiers
+by name and not by scope, so it may join two that are unrelated: that is why the name must also look like a model.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import re
+from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .ai_traces import project_files, read
+from .js_flow import _parser, _string, _text, _walk
+from .origins import TEST_FILE
+
+USED, OPTION = "used", "option"
+
+_FAMILY = re.compile(
+    r"(?:gpt-?\d|gpt-(?:4o|oss|image|realtime|audio)|chatgpt-|o[134](?:-(?:mini|pro|preview)[\w-]*)?$|davinci|text-(?:embedding|davinci|bison)|"
+    r"dall-e|whisper-|tts-1|sora-|claude-|gemini-|gemma|embedding-0|imagen-|veo-|(?:meta-)?llama|codellama|tinyllama|"
+    r"mistral|mixtral|codestral|ministral|magistral|devstral|pixtral|voxtral|qwen|qwq|qvq|deepseek|phi-?\d|command-[ar]|embed-(?:english|multilingual|v\d)|"
+    r"rerank-|grok-|kimi-|moonshot-|glm-\d|chatglm|yi-\d|baichuan|internlm|falcon-|starcoder|bloom[z-]|flan-|t5-|(?:distil|ro|de|al|mo[bd]ern)?berta?[-\d]|bert-|"
+    r"distil|electra-|xlm-|xlnet-|bart-|all-(?:minilm|mpnet|distilroberta)|paraphrase-|multi-qa|msmarco|bge-|gte-|(?:multilingual-)?e5-|nomic-embed|mxbai|jina-|"
+    r"snowflake-arctic|voyage-|stable-(?:diffusion|video|audio|code)|sdxl|sd-turbo|sd3|flux[.-]|dreamshaper|z-image|kandinsky|segformer|sam2?[-.]|clip-vit|vit-|"
+    r"blip|siglip|detr-|yolo|dinov|wav2vec|hubert-|parakeet|canary-|bark-|xtts|kokoro|speecht5|musicgen|minimax-|abab|ernie-|hunyuan|doubao-|sonar(?:-|$)|"
+    r"nova-(?:\d|lite|pro|micro|sonic)|eleven_|aura-|scribe_|sabi[aá]|smollm|smolvlm|olmo|granite|nemotron|solar-|zephyr|vicuna|openhermes|hermes-|orca-|llava|moondream|minicpm)",
+    re.I)
+_SHAPE = re.compile(r"[A-Za-z@][\w.:/@+-]{1,110}")
+_HUB = re.compile(r"[A-Za-z0-9][\w.-]{1,60}/[A-Za-z0-9][\w.-]{2,90}")
+_NOT_A_NAME = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
+                         r"^(?:application|text|image|audio|video|multipart|font|model)/|^@(?!cf/)|\.\.|^[\w.]+@|::", re.I)
+_MODEL_WORD = re.compile(r"model|llm|embed|checkpoint|ckpt|repo_?id|hf_?repo|(?<![a-z])(?:gpt|stt|tts|asr)(?![a-z])", re.I)
+_RELEVANT = re.compile(r"model|embed|llm|from_pretrained", re.I)
+# The first argument of these is a model
+_LOADERS = {"from_pretrained", "load_model", "SentenceTransformer", "CrossEncoder", "WhisperModel", "snapshot_download", "hf_hub_download", "InferenceClient",
+            "BatchedInferencePipeline", "init_chat_model", "GenerativeModel", "encoding_for_model_", "YOLO", "TextEmbedding", "download_model"}
+_MODEL_ARGS = {"model", "model_name", "model_id", "modelid", "modelname", "model_path", "model_name_or_path", "pretrained_model_name_or_path", "repo_id", "hf_repo",
+               "path_or_hf_repo", "embedding_model", "embed_model", "llm", "llm_model", "checkpoint", "deployment_name", "azure_deployment", "engine", "embedding_model_name"}
+# Too common to carry a path from one part of a project to another
+_COMMON = {"self", "cls", "str", "int", "bool", "dict", "list", "name", "value", "key", "data", "config", "settings", "args", "kwargs", "result", "response",
+           "options", "props", "state", "text", "type", "status", "item", "items", "label", "error", "os", "environ", "env", "process", "get", "lower", "strip",
+           "e", "i", "x", "s", "m", "k", "v", "c", "f", "n", "p", "none", "true", "false", "default", "title", "description", "path", "url", "message", "content",
+           "len", "print", "format", "json", "join", "split", "index", "sorted", "set", "tuple", "any", "map", "filter", "find", "id", "from", "req", "res", "body"}
+_CONFIG = {".json", ".yaml", ".yml", ".toml", ".env", ".example", ".ini", ".cfg"}
+_NOT_CONFIG = re.compile(r"(?:lock|package|tsconfig|composer|manifest)[^/]*\.(?:json|ya?ml|toml)$|(?:^|/)(?:locales?|i18n|messages|node_modules|docs?|examples?|\.github|\.vscode|fixtures?|public|data)/", re.I)
+_NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|benchmarks?|evals?|notebooks?)/|(?:^|/)(?:bench\w*|eval\w*)\.py$|\.(?:stories|d)\.[jt]sx?$", re.I)
+_CATALOGUE = 40           # a file with more names than this is a list of what exists, not of what the project uses
+_SELLERS = {"openai", "google", "anthropic", "x-ai", "cohere", "mistralai", "deepseek", "groq", "perplexity"}
+_CODE_JS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue"}
+
+
+@dataclass
+class ModelUse:
+    name: str
+    level: str                      # "used" | "option"
+    file: str                       # where the name is written
+    line: int
+    used_at: str = ""               # file:line of a place that loads or calls it, when the path leads to one
+
+
+@dataclass
+class _Graph:
+    sources: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))     # identifier: the ones its value comes from
+    names: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))   # identifier: [(model, file, line, in a list)]
+    direct: list[tuple] = field(default_factory=list)                                  # (model, file, line, in a list), written at the place of use
+    sinks: dict[str, str] = field(default_factory=dict)                                # identifier: file:line of a use
+    defined: set[str] = field(default_factory=set)
+    params: dict[str, list[str]] = field(default_factory=dict)
+    calls: list[tuple] = field(default_factory=list)
+
+
+def _id(name: str) -> str:
+    return name.replace("_", "").replace("-", "").lower()
+
+
+def _split(name: str) -> str:
+    """The part that names the family: "openai:gpt-4o" and "openrouter/openai/gpt-4o" are gpt-4o."""
+    tail = name.rsplit("/", 1)[-1]
+    head, _, rest = tail.partition(":")
+    return rest if rest and re.fullmatch(r"openai|anthropic|google\w*|groq|ollama|mistral|azure\w*|bedrock\w*|vertex\w*|xai|cohere|litellm|deepseek", head) and _FAMILY.match(rest) else tail
+
+
+def looks_like_model(text: str, hub: bool = False) -> bool:
+    """*hub*: also accept any "owner/name", for a place that is known to hold a model."""
+    if not text or text.endswith(":") or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
+        return False
+    tail = _split(text)
+    known = _FAMILY.match(tail) and (re.search(r"[\d/:-]", text) is not None) and not re.fullmatch(r"[a-z]+[-_](?:api|key|models?|service|client|provider|server|runtime|code|cli|cpp|cn|io|ai|cloud|local|agent|tool|proxy)", tail, re.I)
+    return bool(known) or hub and bool(_HUB.fullmatch(text)) and bool(re.search(r"\d|-", tail))
+
+
+# ── Python ────────────────────────────────────────────────────────────────────
+
+def _python(source: str, file: str, g: _Graph) -> None:
+    tree = ast.parse(source)
+
+    def last(node: ast.AST) -> str:
+        return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
+
+    def values(node: ast.AST | None, many: bool = False) -> Iterator[tuple]:
+        """("name", text, line, in a list) and ("id", identifier) that the value of *node* may be."""
+        if node is None:
+            return
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                yield "name", node.value, node.lineno, many
+        elif isinstance(node, ast.Name):
+            yield "id", node.id
+        elif isinstance(node, ast.Attribute):
+            yield "id", node.attr
+            if isinstance(node.value, ast.Name):           # Presets.SMALL: the names are in the class
+                yield "id", node.value.id
+        elif isinstance(node, ast.Subscript):
+            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+                yield "id", node.slice.value
+            yield from (v for v in values(node.value) if v[0] == "id")
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            for x in node.elts:
+                yield from values(x, many or len(node.elts) > 1)
+        elif isinstance(node, ast.Dict):
+            for x in node.values:                          # a name as a key is a table about models: prices, limits
+                yield from values(x, many or len(node.values) > 1)
+        elif isinstance(node, ast.IfExp):
+            yield from values(node.body, many)
+            yield from values(node.orelse, many)
+        elif isinstance(node, ast.BoolOp):
+            for x in node.values:
+                yield from values(x, many)
+        elif isinstance(node, (ast.ListComp, ast.GeneratorExp, ast.SetComp)):
+            yield from values(node.elt, many)
+            for c in node.generators:
+                yield from values(c.iter, many)
+        elif isinstance(node, (ast.Await, ast.Starred, ast.NamedExpr, ast.FormattedValue)):
+            yield from values(node.value, many)
+        elif isinstance(node, ast.Call):
+            yield "id", last(node.func)
+            if isinstance(node.func, ast.Attribute):
+                yield from (v for v in values(node.func.value) if v[0] == "id")
+            for x in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                    yield "name", x.value, x.lineno, many
+                    if re.fullmatch(r"[A-Za-z_][\w.-]{2,60}", x.value):          # get_setting("models.chat"), os.getenv("CHAT_MODEL")
+                        for part in x.value.split("."):
+                            yield "id", part
+                else:
+                    yield from values(x, many)
+
+    def feed(target: str, node: ast.AST | None) -> None:
+        for kind, text, *rest in values(node):
+            _feed(g, target, kind, text, rest, file)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                for x in t.elts if isinstance(t, ast.Tuple) else [t]:
+                    if isinstance(x, ast.Subscript) and isinstance(x.slice, ast.Constant) and isinstance(x.slice.value, str):
+                        feed(x.slice.value, node.value)
+                    else:
+                        feed(last(x), node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            feed(last(node.target), node.value)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            for x in node.target.elts if isinstance(node.target, ast.Tuple) else [node.target]:
+                feed(last(x), node.iter)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            g.defined.add(node.name)
+            args = [*node.args.posonlyargs, *node.args.args]
+            g.params[node.name] = [a.arg for a in args if a.arg not in ("self", "cls")]
+            for a, d in [*zip(args[len(args) - len(node.args.defaults):], node.args.defaults), *zip(node.args.kwonlyargs, node.args.kw_defaults)]:
+                feed(a.arg, d)
+            for x in ast.walk(node):
+                if isinstance(x, ast.Return):
+                    feed(node.name, x.value)
+        elif isinstance(node, ast.ClassDef):
+            g.defined.add(node.name)
+            fields = []
+            for x in node.body:
+                target = x.targets[0] if isinstance(x, ast.Assign) else x.target if isinstance(x, ast.AnnAssign) else None
+                if target is not None and last(target):
+                    fields.append(last(target))
+                    if any(last(b) in ("Enum", "StrEnum") for b in node.bases):
+                        for kind, text, *rest in values(x.value, True):
+                            _feed(g, node.name, kind, text, rest, file)
+                elif isinstance(x, ast.FunctionDef) and x.name == "__init__":
+                    fields = [a.arg for a in x.args.args[1:]]
+            g.params[node.name] = fields
+        elif isinstance(node, ast.Call):
+            name = last(node.func)
+            given = [("", i, a) for i, a in enumerate(node.args)] + [(k.arg or "", -1, k.value) for k in node.keywords]
+            g.calls.append((name, file, node.lineno, [(key, i, list(values(a))) for key, i, a in given], _whisper(node, last)))
+        elif isinstance(node, ast.Dict):
+            keys = {k.value: v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)}
+            for k, v in keys.items():
+                if isinstance(k, str) and _id(k) not in _COMMON:
+                    feed(k, v)
+            # The body of a request: {"model": x, "messages": ...}
+            if "model" in keys and {"messages", "prompt", "input", "contents", "system"} & set(keys):
+                g.calls.append(("", file, node.lineno, [("model", -1, list(values(keys["model"])))], False))
+
+
+def _whisper(call: ast.Call, last) -> bool:
+    root = call.func.value if isinstance(call.func, ast.Attribute) else call.func
+    return last(call.func) in ("load_model", "WhisperModel") and "whisper" in f"{last(root)}{last(call.func)}".lower()
+
+
+def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -> None:
+    if not target:
+        return
+    if kind == "id":
+        if _id(text) not in _COMMON and _id(text) != _id(target):
+            g.sources[_id(target)].add(_id(text))
+    elif looks_like_model(text, hub=bool(_MODEL_WORD.search(target))):
+        g.names[_id(target)].append((text, file, *rest))
+
+
+# ── JavaScript and TypeScript ─────────────────────────────────────────────────
+
+_SDK = re.compile(r"^(?:@ai-sdk/|@openrouter/|ollama-ai-provider|@ai-toolkit|workers-ai-provider)")
+_JS_LOADERS = {"getGenerativeModel", "from_pretrained", "pipeline"}
+
+
+def _javascript(source: str, file: str, typescript: bool, g: _Graph) -> None:
+    root = _parser(typescript).parse(source.encode()).root_node
+    providers: set[str] = set()
+
+    def last(node) -> str:
+        if node is None:
+            return ""
+        if node.type == "member_expression":
+            return _text(node.child_by_field_name("property"))
+        return _text(node) if node.type in ("identifier", "property_identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern") else ""
+
+    def values(node, many: bool = False) -> Iterator[tuple]:
+        if node is None:
+            return
+        kind = node.type
+        if kind in ("string", "template_string"):
+            yield "name", _string(node), node.start_point[0] + 1, many
+        elif kind in ("identifier", "shorthand_property_identifier"):
+            yield "id", _text(node)
+        elif kind == "member_expression":
+            yield "id", last(node)
+            if (o := node.child_by_field_name("object")) is not None and o.type == "identifier":
+                yield "id", _text(o)
+        elif kind == "subscript_expression":
+            yield from (v for x in node.named_children for v in values(x) if v[0] == "id")
+        elif kind == "array":
+            for x in node.named_children:
+                yield from values(x, many or node.named_child_count > 1)
+        elif kind == "object":
+            pairs = [x for x in node.named_children if x.type in ("pair", "shorthand_property_identifier", "spread_element")]
+            inside = {_string(p.child_by_field_name("key")) or _text(p.child_by_field_name("key")): p.child_by_field_name("value") for p in pairs if p.type == "pair"}
+            if many and ("id" in inside or "value" in inside or "model" in inside):          # [{id: "gpt-4o", label: ...}]
+                yield from values(inside.get("id") or inside.get("value") or inside.get("model"), True)
+            else:
+                for v in inside.values():
+                    yield from values(v, many or len(inside) > 1)
+        elif kind in ("binary_expression", "ternary_expression"):
+            operator = _text(node.child_by_field_name("operator"))
+            if kind == "ternary_expression":
+                yield from values(node.child_by_field_name("consequence"), many)
+                yield from values(node.child_by_field_name("alternative"), many)
+            elif operator in ("||", "??"):
+                yield from values(node.child_by_field_name("left"), many)
+                yield from values(node.child_by_field_name("right"), many)
+        elif kind in ("as_expression", "satisfies_expression", "parenthesized_expression", "await_expression", "non_null_expression"):
+            yield from values(node.named_children[0] if node.named_children else None, many)
+        elif kind in ("call_expression", "new_expression"):
+            f = node.child_by_field_name("function") or node.child_by_field_name("constructor")
+            yield "id", last(f)
+            args = node.child_by_field_name("arguments")
+            for x in args.named_children if args is not None else []:
+                yield from values(x, many)
+
+    def feed(target: str, node) -> None:
+        for kind, text, *rest in values(node):
+            _feed(g, target, kind, text, rest, file)
+
+    nodes = list(_walk(root))
+    for node in nodes:
+        if node.type == "import_statement" and _SDK.match(_string(node.child_by_field_name("source"))):
+            providers |= {_text(x) for x in _walk(node) if x.type == "identifier"}
+    for node in nodes:
+        if node.type == "variable_declarator" and (v := node.child_by_field_name("value")) is not None and v.type in ("call_expression", "new_expression"):
+            if last(v.child_by_field_name("function")) in providers:
+                providers.add(_text(node.child_by_field_name("name")))
+    for node in nodes:
+        if node.type == "variable_declarator":
+            name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+            if name is not None and name.type == "identifier":
+                if value is not None and value.type in ("arrow_function", "function_expression"):
+                    g.defined.add(_text(name))
+                    g.params[_text(name)] = _parameters(value)
+                feed(_text(name), value)
+            elif name is not None and name.type == "object_pattern":
+                for x in name.named_children:
+                    if x.type == "object_assignment_pattern":                                # const {model = "gpt-4o"} = ...
+                        feed(last(x.child_by_field_name("left")), x.child_by_field_name("right"))
+        elif node.type == "object_assignment_pattern":
+            feed(last(node.child_by_field_name("left")), node.child_by_field_name("right"))
+        elif node.type == "assignment_expression":
+            feed(last(node.child_by_field_name("left")), node.child_by_field_name("right"))
+        elif node.type in ("public_field_definition", "field_definition"):
+            feed(_text(node.child_by_field_name("name") or node.child_by_field_name("property")), node.child_by_field_name("value"))
+        elif node.type in ("required_parameter", "assignment_pattern"):
+            feed(last(node.child_by_field_name("pattern") or node.child_by_field_name("left")), node.child_by_field_name("value") or node.child_by_field_name("right"))
+        elif node.type in ("function_declaration", "method_definition"):
+            name = _text(node.child_by_field_name("name"))
+            g.defined.add(name)
+            g.params[name] = _parameters(node)
+            for x in _walk(node):
+                if x.type == "return_statement" and x.named_children:
+                    feed(name, x.named_children[0])
+        elif node.type == "pair":
+            key = _string(node.child_by_field_name("key")) or _text(node.child_by_field_name("key"))
+            if _id(key) not in _COMMON:
+                feed(key, node.child_by_field_name("value"))
+        elif node.type in ("call_expression", "new_expression"):
+            f, args = node.child_by_field_name("function") or node.child_by_field_name("constructor"), node.child_by_field_name("arguments")
+            if args is None or f is None:
+                continue
+            line, base = node.start_point[0] + 1, f
+            while base.type == "member_expression":
+                base = base.child_by_field_name("object")
+            given = []
+            for i, a in enumerate(args.named_children):
+                if a.type == "object":
+                    for p in a.named_children:
+                        if p.type == "pair":
+                            given.append((_string(p.child_by_field_name("key")) or _text(p.child_by_field_name("key")), -1, list(values(p.child_by_field_name("value")))))
+                        elif p.type == "shorthand_property_identifier":
+                            given.append((_text(p), -1, [("id", _text(p))]))
+                else:
+                    given.append(("", i, list(values(a))))
+            if _text(base) in providers and given and not given[0][0]:       # google("gemini-2.5-flash")
+                given[0] = ("model", -1, given[0][2])
+                g.calls.append(("", file, line, given[:1], False))
+            elif last(f) == "pipeline" and len(given) > 1:                   # pipeline("summarization", "Xenova/distilbart")
+                g.calls.append(("", file, line, [("model", -1, given[1][2])], False))
+            else:
+                g.calls.append((last(f), file, line, given, False))
+
+
+def _parameters(node) -> list[str]:
+    params = node.child_by_field_name("parameters")
+    out = []
+    for p in params.named_children if params is not None else []:
+        x = p.child_by_field_name("pattern") or p
+        out.append(_text(x) if x.type == "identifier" else "")
+    return out
+
+
+# ── settings files ────────────────────────────────────────────────────────────
+
+_LINE = re.compile(r"""^\s*(?:export\s+|-\s+)?["']?([A-Za-z_][\w.-]*)["']?\s*[:=]\s*(.*?)\s*,?\s*$""")
+_ITEM = re.compile(r"""^\s*(?:-\s+)?["']?([\w.:/@+-]+)["']?\s*,?\s*$""")
+
+
+def _settings(text: str, file: str, g: _Graph) -> None:
+    key = ""
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith(("#", "//", ";")):
+            continue
+        if m := _LINE.match(line):
+            key, value = m[1].rsplit(".", 1)[-1], m[2].split(" #")[0].strip()
+            default = re.search(r"\$\{\w+:?-([^}]*)\}", value)
+            listed = value.startswith("[")
+            for item in re.split(r"[,\s]+", default[1] if default else value.strip("[]{} ")):
+                _feed(g, key, "name", item.strip("\"'"), [n, listed], file)
+        elif key and (m := _ITEM.match(line)):
+            _feed(g, key, "name", m[1], [n, True], file)
+
+
+# ── the whole project ─────────────────────────────────────────────────────────
+
+def _notebook(text: str) -> str:
+    cells = json.loads(text).get("cells", [])
+    lines = [x for c in cells if c.get("cell_type") == "code" for x in ("".join(c.get("source", [])) + "\n").splitlines()]
+    return "\n".join("" if x.lstrip().startswith(("%", "!")) else x for x in lines)
+
+
+def find_models(project_path: str) -> list[ModelUse]:
+    root = Path(project_path).resolve()
+    g = _Graph()
+    for path, rel in project_files(root, {".py", ".ipynb"} | _CODE_JS | _CONFIG):
+        config = path.suffix in _CONFIG
+        if TEST_FILE.search(rel) or _NOT_PRODUCT.search(rel) or config and _NOT_CONFIG.search(rel):
+            continue
+        text = read(path)
+        if not _RELEVANT.search(text) or len(text) > 300 * (text.count("\n") + 1):      # a minified file is not the project's code
+            continue
+        try:
+            if config:
+                _settings(text, rel, g)
+            elif path.suffix in _CODE_JS:
+                if path.suffix in (".svelte", ".vue"):
+                    text = "\n".join(re.findall(r"<script[^>]*>(.*?)</script>", text, re.S))
+                _javascript(text, rel, path.suffix in (".ts", ".tsx", ".svelte", ".vue"), g)
+            else:
+                _python(_notebook(text) if path.suffix == ".ipynb" else text, rel, g)
+        except (SyntaxError, ValueError, RecursionError):
+            continue                      # reported by the scan of the calls
+    _connect(g)
+    return _reached(g)
+
+
+def _connect(g: _Graph) -> None:
+    """Join the arguments of each call: to the parameters of a function of the project, or, in a library, to a use."""
+    for name, file, line, given, whisper in g.calls:
+        inside = name in g.defined
+        params = g.params.get(name, [])
+        for key, position, found in given:
+            if inside:
+                target = key or (params[position] if 0 <= position < len(params) else "")
+                for kind, text, *rest in found:
+                    _feed(g, target, kind, text, rest, file)
+                if name not in _LOADERS:
+                    continue
+            if not (key.lower() in _MODEL_ARGS or name in _LOADERS and position == 0):
+                continue
+            at = f"{file}:{line}"
+            for kind, text, *rest in found:
+                if kind == "id":
+                    if _id(text) not in _COMMON:
+                        g.sinks.setdefault(_id(text), at)
+                elif whisper and re.fullmatch(r"tiny|base|small|medium|large(?:-v\d)?|turbo|(?:tiny|base|small|medium)\.en", text):
+                    g.direct.append((f"whisper-{text}", file, *rest))
+                elif looks_like_model(text, hub=True):
+                    g.direct.append((text, file, *rest))
+
+
+def _reached(g: _Graph) -> list[ModelUse]:
+    seen, queue = dict(g.sinks), list(g.sinks)
+    while queue:
+        for source in g.sources.get(here := queue.pop(0), ()):
+            if source not in seen:
+                seen[source] = seen[here]
+                queue.append(source)
+    per_file: dict[str, set[str]] = defaultdict(set)
+    for found in [*g.names.values(), g.direct]:
+        for name, file, *_ in found:
+            per_file[file].add(name)
+    out: dict[str, ModelUse] = {}
+    together: dict[tuple, set[str]] = defaultdict(set)
+    for ident, found in g.names.items():
+        for name, file, *_ in found:
+            together[ident, file].add(name.lower())
+
+    def add(name: str, file: str, line: int, many: bool, at: str) -> None:
+        if len(per_file[file]) > _CATALOGUE:
+            return
+        key = name.lower().removesuffix(":latest")
+        use = ModelUse(name.removesuffix(":latest"), OPTION if many else USED, file, line, at)
+        if key not in out or out[key].level == OPTION and not many:
+            out[key] = use
+
+    for name, file, line, many in g.direct:
+        add(name, file, line, many, f"{file}:{line}")
+    for ident, at in seen.items():
+        for name, file, line, many in g.names.get(ident, []):
+            add(name, file, line, many or len(together[ident, file]) > 2, at)
+    for key in [k for k, m in out.items() if "/" not in k and any(_same(m, o) for o in out.values())]:
+        del out[key]
+    return sorted(out.values(), key=lambda m: (m.level != USED, m.file, m.line))
+
+
+def _same(short: ModelUse, full: ModelUse) -> bool:
+    """"qwen3-asr", the project's own word for "mlx-community/Qwen3-ASR-0.6B-8bit", next to it in the same file."""
+    if "/" not in full.name or short is full:
+        return False
+    owner, tail = full.name.lower().split("/")[-2:]
+    return tail == short.name.lower() or (
+        short.file == full.file and owner not in _SELLERS and re.match(re.escape(short.name.lower()) + r"(?![\d.])", tail) is not None)

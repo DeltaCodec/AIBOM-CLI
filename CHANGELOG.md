@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- For each Hugging Face model, whether its page links a public summary of the content it was trained on, as the EU AI Act asks: published with the link, not found, or page not readable
+- For each Hugging Face model, what it and every model it was made from say about their training: the datasets they list and the public summary the EU AI Act asks for. One sentence says whether it is declared along the whole line, in part or not at all, and the dashboard opens the line
 
 ## [0.2.1] - 2026-12-31
 

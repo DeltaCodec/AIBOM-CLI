@@ -1,10 +1,7 @@
 """Finding the public summary of training content in the page of a model. The pages here copy the wording of real ones."""
 import pytest
 
-from aibom.panel import build
 from aibom.scanner import training_summary as ts
-from aibom.scanner.hub import HFModelCard, find_training_summaries
-from aibom.scanner.models import ModelFile
 
 HERE = "https://huggingface.co/a/b"
 LAW = "https://digital-strategy.ec.europa.eu/en/library/explanatory-notice-and-template-public-summary-training-content-general-purpose-ai-models"
@@ -34,28 +31,8 @@ def test_not_found(page):
     assert ts.find(page, HERE) == ""
 
 
-def pages(monkeypatch, **known):
-    monkeypatch.setattr(ts, "_read", lambda m: known.get(m.split("/")[1]))
-
-
-def test_the_model_it_was_made_from_counts_and_is_named(monkeypatch):
-    pages(monkeypatch, small="nothing", big="[EU public summary](https://x.com/a.pdf)")
-    assert ts.look("a/small", "a/big") == ts.TrainingSummary(ts.PUBLISHED, "https://x.com/a.pdf", "a/big")
-    assert ts.look("a/small").state == ts.NOT_FOUND and ts.look("a/closed").state == ts.NOT_READ
-    assert ts.look("a/closed", "a/small").state == ts.NOT_READ                     # the page of another says nothing about this one
-
-
-def test_closed_models_are_told_apart(monkeypatch):
-    pages(monkeypatch, open="nothing")
-    models = [ModelFile(name=i, path="", size_bytes=0, source="huggingface", source_id=i) for i in ("a/open", "a/closed", "../x")] + [ModelFile(name=i, path="", size_bytes=0, source_id=i, level="used") for i in ("google/gemma-3-4b-it", "openai/gpt-4o")] + [ModelFile(name="m", path="m.gguf", size_bytes=1, source="local")]
-    find_training_summaries(models, {"a/open": HFModelCard("a/open", base_model=["bad"])})
-    assert [getattr(m, "training_summary", None) and m.training_summary.state for m in models] == [ts.NOT_FOUND, ts.NOT_READ, None, ts.NOT_READ, None, None]
-
-
-def test_shown_in_the_page(minimal_bom):
-    def shown(**summary):
-        bom = minimal_bom | {"elements": [{"type": "ai_model", "name": "a/b", "modelSource": "huggingface", "sourceId": "a/b", "trainingSummary": summary}]}
-        return build(bom, "en")["models"][0]["summary"]
-    assert shown(state="published", url="https://x.com/a.pdf", foundIn="a/b", checked="2026-12-31") == ["sumYes", "https://x.com/a.pdf", "", "2026-12-31"]
-    assert shown(state="published", url="https://x.com/a.pdf", foundIn="a/base", checked="")[2] == "a/base"
-    assert shown(state="published", url="javascript:alert(1)") is None and shown(state="not found", checked="2026-12-31")[0] == "sumNo"
+def test_the_closest_model_of_the_line_with_a_summary(monkeypatch):
+    monkeypatch.setattr(ts, "_read", {"a/small": "nothing", "a/big": "[EU public summary](https://x.com/a.pdf)"}.get)
+    pages = ts.look_all({"a/small", "a/big", "a/closed"})
+    assert ts.nearest("a/small", ["a/small", "a/big"], pages) == ts.TrainingSummary(ts.PUBLISHED, "https://x.com/a.pdf", "a/big")
+    assert ts.nearest("a/small", ["a/small"], pages).state == ts.NOT_FOUND and ts.nearest("a/closed", ["a/closed", "a/small"], pages).state == ts.NOT_READ

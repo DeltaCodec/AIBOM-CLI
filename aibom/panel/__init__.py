@@ -11,7 +11,7 @@ from aibom.compliance.lgpd.catalog import country_name
 from aibom.compliance.verdict import evaluate
 from aibom.messages import lgpd_text, page, verdict_text
 from aibom.report import advisory, describe, flaws_by_package, gaps, text
-from aibom.scanner import training_summary
+from aibom.scanner import family
 from aibom.scanner.ai_review import redact
 from aibom.scanner.llm_apis import LOCAL, UNKNOWN
 from aibom.scanner.origins import TEST_FILE
@@ -340,16 +340,25 @@ def _one_of(providers: list[dict], found: list[int], pt: bool) -> list[list]:
     return [["uma IA que depende da configuração: " if pt else "an AI that depends on the settings: ", False], *out]
 
 
-def _training_summary(model: dict) -> list | None:
-    """[state, address, model where it was found if it is another, date], of a model of Hugging Face."""
-    found = model.get("trainingSummary")
-    if not isinstance(found, dict):
+def _training(model: dict) -> dict | None:
+    """What a model of Hugging Face and those it was made from say of their training, as a tree without repeated branches."""
+    line = model.get("trainingLine")
+    if not isinstance(line, dict) or not line.get("models"):
         return None
-    url, where = str(found.get("url") or ""), str(found.get("foundIn") or "")
-    state = {training_summary.PUBLISHED: "sumYes", training_summary.NOT_FOUND: "sumNo"}.get(str(found.get("state")), "sumUnread")
-    if state == "sumYes" and not url.startswith(("https://", "http://")):
-        return None
-    return [state, url, where if where != model.get("sourceId", where) else "", str(found.get("checked") or "")]
+    members, rows, seen = {m["model"]: m for m in line["models"]}, [], set()
+
+    def add(name: str, how: str, depth: int) -> None:
+        if name in seen or name not in members:
+            return
+        seen.add(name)
+        m = members[name]
+        url = str(m.get("summary") or "")
+        rows.append({"model": name, "how": how, "depth": depth, "state": {"silent": "saysNot", "not read": "closed"}.get(m["state"], ""), "datasets": [str(d) for d in m.get("datasets", [])],
+                     "copy": bool(m.get("copy")), "summary": url if url.startswith(("https://", "http://")) else ""})
+        for origin, relation in (m.get("madeFrom") or {}).items():
+            add(origin, relation if relation != "quantized" or m.get("copy") else "", depth + 1)
+    add(line["models"][0]["model"], "", 0)
+    return {"text": [family.sentence(line, "pt"), family.sentence(line, "en")], "verdict": line["verdict"], "rows": rows, "cut": bool(line.get("cut"))}
 
 
 def _models(bom: dict, providers: list[dict]) -> list[dict]:
@@ -364,7 +373,7 @@ def _models(bom: dict, providers: list[dict]) -> list[dict]:
         by_name = resolve_model_id(name).model_provider          # "gpt-4o" is of OpenAI: true only if the project uses OpenAI
         company = called.get(name) or (by_name if by_name in places and "/" not in name else LOCAL if m.get("modelSource") == "ollama" else None)
         out.append({"name": name, "used": m.get("usage") != "option", "at": m.get("writtenAt") or m.get("filePath", ""), "usedAt": m.get("usedAt", ""),
-                    "provider": places.get(company), "source": "hub" if m.get("modelSource") == "huggingface" else "local" if company == LOCAL else "", "summary": _training_summary(m)})
+                    "provider": places.get(company), "source": "hub" if m.get("modelSource") == "huggingface" else "local" if company == LOCAL else "", "training": _training(m)})
     return sorted(out, key=lambda m: not m["used"])[:_MAX_MODELS]
 
 

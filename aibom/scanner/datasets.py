@@ -345,9 +345,9 @@ def enrich_datasets_from_model_cards(
 
     for model in models:
         card = hub_cards.get(getattr(model, "source_id", None))
-        if not card or not card.training_datasets:
+        if not card:
             continue
-        for ds_name in card.training_datasets:
+        for ds_name, declared_by in [*((d, card.model_id) for d in card.training_datasets), *card.inherited]:
             key = ds_name.lower()
             if key in seen_existing or key in seen_new:
                 continue
@@ -360,14 +360,14 @@ def enrich_datasets_from_model_cards(
                 source=source,
                 gdpr_relevant=meta.get("gdpr_relevant", _is_privacy_relevant(ds_name, "gdpr")),
                 lgpd_relevant=meta.get("lgpd_relevant", _is_privacy_relevant(ds_name, "lgpd")),
-                detection_method=f"model-card:{card.datasets_from or card.model_id}",
+                detection_method=f"model-card:{declared_by}",
                 confidence="CONFIRMED",
                 source_type=st,
                 sensitivity=meta.get("sensitivity", "PUBLIC"),
                 detected_in=["model_card"],
                 notes=(
-                    f"Listed in the model card of {card.datasets_from}, base of {card.model_id}"
-                    if card.datasets_from else f"Listed in {card.model_id} model card"
+                    f"Listed in the model card of {declared_by}, base of {card.model_id}"
+                    if declared_by != card.model_id else f"Listed in {card.model_id} model card"
                 ),
                 **_dataset_kwargs(meta, st),
             ))
@@ -394,7 +394,7 @@ def infer_from_model_lineage(
 
         # The model card already names the training data: do not add guesses to it
         card = hub_cards.get(getattr(model, "source_id", None))
-        if card and card.training_datasets:
+        if card and (card.training_datasets or card.inherited):
             continue
 
         # Only the model's own name counts. Its architecture and tags do not: SmolLM is
@@ -446,7 +446,7 @@ def get_provenance_gaps(models: list, hub_cards: dict) -> list[str]:
     for model in models:
         source_id = getattr(model, "source_id", None)
         card = hub_cards.get(source_id)
-        if source_id and not (card and card.training_datasets):
+        if source_id and not (card and (card.training_datasets or card.inherited)):
             gaps.append(getattr(model, "name", None) or source_id)
     return gaps
 

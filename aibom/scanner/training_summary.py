@@ -93,20 +93,21 @@ def _read(model: str) -> str | None:
         return None
 
 
-def look(model: str, base: str = "") -> TrainingSummary:
-    """The summary linked in the page of *model* or, if there is none, in the page of the model it was made from."""
-    read = False
-    for name in dict.fromkeys(n for n in (model, base) if n):
-        page = _read(name)
-        if page is None:
-            continue
-        read = read or name == model
-        if url := find(page, f"https://huggingface.co/{name}"):
-            return TrainingSummary(PUBLISHED, url, name)
-    return TrainingSummary(NOT_FOUND if read else NOT_READ)
+def look(model: str) -> TrainingSummary:
+    """The summary linked in the page of *model*."""
+    page = _read(model)
+    if page is None:
+        return TrainingSummary(NOT_READ)
+    url = find(page, f"https://huggingface.co/{model}")
+    return TrainingSummary(PUBLISHED, url, model) if url else TrainingSummary(NOT_FOUND)
 
 
-def look_all(models: dict[str, str]) -> dict[str, TrainingSummary]:
-    """{model: the one it was made from, or ""} -> what was found of each."""
+def look_all(models: Iterable[str]) -> dict[str, TrainingSummary]:
+    models = sorted(models)
     with ThreadPoolExecutor(6) as pool:
-        return dict(zip(models, pool.map(lambda m: look(m, models[m]), models)))
+        return dict(zip(models, pool.map(look, models)))
+
+
+def nearest(model: str, line: list[str], pages: dict[str, TrainingSummary]) -> TrainingSummary:
+    """The summary of *model* or, if it has none, of the closest model of the *line* it was made from."""
+    return next((pages[n] for n in line if n in pages and pages[n].state == PUBLISHED), pages[model])

@@ -52,15 +52,14 @@ from aibom.scanner import (
     detect_frameworks,
     enrich_datasets_from_model_cards,
     enrich_models,
-    find_training_summaries,
     get_provenance_gaps,
     infer_from_model_lineage,
-    inherit_training_datasets,
     scan_code_refs,
     scan_datasets,
     scan_dependencies,
     scan_hf_cache,
     scan_models,
+    trace_training,
 )
 from aibom.scanner.ai_review import MAX_REQUESTS, Plan, about_health, review_ai_use
 from aibom.scanner.ai_traces import find_ai_traces
@@ -497,9 +496,8 @@ def scan(
             if hf_count:
                 progress.update(t, description=f"Fetching HuggingFace metadata for {hf_count} model(s)...")
                 hub_cards = enrich_models(with_card)
-                inherit_training_datasets(hub_cards)
                 audit.record("hub_enriched", count=len(hub_cards))
-            find_training_summaries(models, hub_cards)
+            trace_training(models, hub_cards)
 
         # Enrich datasets from model card metadata (CONFIRMED) + known lineage (INFERRED)
         progress.update(t, description="Enriching dataset provenance...")

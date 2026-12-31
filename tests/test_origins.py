@@ -97,7 +97,8 @@ def test_weight_is_configured_and_always_listed(tmp_path, monkeypatch, mode, ver
     (tmp_path / "p/aibom.yaml").write_text(f"user_input: {mode}\n")
     args = ["scan", str(tmp_path / "p"), "--no-hub", "--no-cache", "--no-cve", "--no-pypi", "--lang", "pt"]
     output = CliRunner().invoke(main, [*args, "-o", str(tmp_path / "b.json")]).output
-    assert "OpenAI (EUA)" in output and line in output
+    output = " ".join(output.split())
+    assert "OpenAI, empresa dos Estados Unidos" in output and line in output
     assert ("REVISAR" in output) == bool(verdict)
     calls = json.loads((tmp_path / "b.json").read_text())["llmApiCalls"]
     assert ("personal" in {c["content"] for c in calls}) == (mode == "personal")
@@ -137,7 +138,7 @@ def test_a_conversation_whose_path_is_lost(tmp_path, monkeypatch):
     assert [(o.kind, o.where, o.proven, o.linked) for c in calls for o in c.origins] == [("message", "bot.py:1", False, False)]
     result = CliRunner().invoke(main, ["scan", str(tmp_path), "--no-cve", "--no-pypi", "--no-hub", "--no-cache", "--lang", "pt",
                                        "-o", str(tmp_path / "b.json")])
-    assert "mas não vi se isso é enviado" in " ".join(result.output.split())
+    assert "Não vi se uma coisa vai para a outra" in " ".join(result.output.split())
 
 
 @pytest.mark.parametrize("other", ["x = input('File name: ')\n", "@app.post('/x')\ndef h():\n    save(request.form['color'])\n"])

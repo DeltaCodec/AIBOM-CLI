@@ -7,6 +7,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 from .textfile import read_text
 
 if sys.version_info >= (3, 11):
@@ -111,7 +113,7 @@ def _npm(data: dict) -> Locked:
             direct = folder in chosen and key.count("node_modules/") == 1
             _merge(found, (info.get("name") or folder, info["version"]), LockedPackage(
                 lic if isinstance(lic, str) else "", direct,
-                bool(info.get("dev") or info.get("devOptional"))))
+                bool(info.get("dev"))))              # "devOptional" is also an optional part of what ships
         return found
 
     def walk(deps: dict) -> None:
@@ -146,7 +148,46 @@ def _pnpm(text: str) -> Locked:
              or re.fullmatch(r"(@?[^@]+)@(\d[^_]*)(?:_.*)?", key))           # name@1.2.3
         if m:
             found[(m[1], m[2])] = LockedPackage()
+    for key in _pnpm_dev_only(text) & set(found):
+        found[key].dev = True
     return found
+
+
+def _pnpm_dev_only(text: str) -> set[tuple[str, str]]:
+    """The packages that only development needs. One that cannot be placed is not among them."""
+    try:
+        data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError:
+        return set()
+
+    def parts(key: str) -> tuple[str, str]:
+        name, _, version = key.split("(")[0].lstrip("/").rpartition("@")
+        return name, version
+    snapshots = data.get("snapshots") if isinstance(data, dict) else None
+    if not isinstance(snapshots, dict):                  # before version 9 each package says it
+        packages = data.get("packages") if isinstance(data, dict) else None
+        if not isinstance(packages, dict):
+            return set()
+        # name@1.2.3 or name/1.2.3
+        named = {k: parts(k) if parts(k)[0] else tuple(k.lstrip("/").split("_")[0].rsplit("/", 1)) for k in packages}
+        return {named[k] for k, p in packages.items() if (p or {}).get("dev")} - {
+            named[k] for k, p in packages.items() if not (p or {}).get("dev")}
+
+    def reached(groups: tuple[str, ...]) -> set[str]:
+        pending = [(n, str(d.get("version", ""))) for project in (data.get("importers") or {}).values() for g in groups
+                   for n, d in ((project or {}).get(g) or {}).items() if isinstance(d, dict)]
+        seen: set[str] = set()
+        while pending:
+            name, version = pending.pop()
+            # "4.3.6(react@19.0.0)", or "real-name@4.3.6" when it has another name here
+            key = next((k for k in (f"{name}@{version}", version) if k in snapshots), None)
+            if key and key not in seen:
+                seen.add(key)
+                for g in ("dependencies", "optionalDependencies"):
+                    pending += [(n, str(v)) for n, v in ((snapshots[key] or {}).get(g) or {}).items()]
+        return seen
+    shipped = {parts(k) for k in reached(("dependencies", "optionalDependencies"))}
+    return {parts(k) for k in reached(("devDependencies",))} - shipped
 
 
 def _yarn(text: str) -> Locked:

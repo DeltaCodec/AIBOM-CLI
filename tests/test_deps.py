@@ -185,6 +185,40 @@ def test_npm_lock_files(tmp_path, name, text):
     assert (found["npm:@a/b"].ecosystem, found["npm:@a/b"].package) == ("npm", "@a/b")
 
 
+def test_npm_package_that_may_ship_is_not_only_for_development(tmp_path):
+    write(tmp_path, "package-lock.json", """{"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"version": "1.0.0", "dev": true},
+        "node_modules/b": {"version": "1.0.0", "devOptional": true}, "node_modules/c": {"version": "1.0.0"}}}""")
+    found, _ = scan(tmp_path)
+    assert {n for n, d in found.items() if d.dev} == {"npm:a"}
+
+
+def test_pnpm_development_packages(tmp_path):
+    write(tmp_path, "pnpm-lock.yaml", """lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      app: {specifier: ^1.0.0, version: 1.0.0(react@19.0.0)}
+    devDependencies:
+      tool: {specifier: ^2.0.0, version: 2.0.0}
+packages:
+  app@1.0.0: {}
+  tool@2.0.0: {}
+  shared@3.0.0: {}
+  only-tool@4.0.0: {}
+  lost@5.0.0: {}
+snapshots:
+  app@1.0.0(react@19.0.0):
+    dependencies: {shared: 3.0.0}
+  tool@2.0.0:
+    dependencies: {shared: 3.0.0, only-tool: 4.0.0}
+  shared@3.0.0: {}
+  only-tool@4.0.0: {}
+  lost@5.0.0: {}
+""")
+    found, _ = scan(tmp_path)
+    assert {n.removeprefix("npm:") for n, d in found.items() if d.dev} == {"tool", "only-tool"}
+
+
 def test_package_json_without_a_lock(tmp_path):
     write(tmp_path, "package.json", """{"dependencies": {"a": "1.2.3", "b": "^2.0.0", "c": "workspace:*",
         "d": "npm:real@3.0.0"}, "devDependencies": {"e": "4.0.0"}}""")

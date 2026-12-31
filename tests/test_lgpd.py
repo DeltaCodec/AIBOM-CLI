@@ -66,7 +66,7 @@ def test_complete_declaration_has_no_findings():
 
 @pytest.mark.parametrize("basis,ok", [
     ("legitimo_interesse", False), ("protecao_credito", False), ("contrato", False),
-    ("consentimento", True), ("tutela_saude", True), ("Tutela da Saúde", False),
+    ("consentimento", True), ("tutela_saude", True), ("Tutela da Saúde", True),
 ])
 def test_sensitive_data_needs_a_basis_from_article_11(basis, ok):
     bom = run({"personalData": [data_file("data/clientes.csv", column("diagnostico", "health", True))]},
@@ -109,7 +109,7 @@ def test_anonymised_file_with_identifier():
     ({"decisao_automatizada": {"usa": True}}, ("DIR-11", "pending")),
     ({"compartilhado_com": ["Parceiro"]}, ("TRA-1", "pending")),
     ({"compartilhado_com": [{"quem": "X", "pais": "US"}]}, ("TRA-1", "pending")),
-    ({"compartilhado_com": [{"quem": "X", "pais": "US", "mecanismo": "pais_adequado"}]},
+    ({"compartilhado_com": [{"quem": "X", "pais": "US", "processado_em": "US", "mecanismo": "pais_adequado"}]},
      ("TRA-2", "contradiction")),
 ])
 def test_treatment_rules(changes, expected):
@@ -117,9 +117,9 @@ def test_treatment_rules(changes, expected):
 
 
 @pytest.mark.parametrize("sharing", [
-    {"quem": "X", "pais": "BR"}, {"quem": "X", "pais": "PT", "mecanismo": "pais_adequado"},
-    {"quem": "X", "pais": "US", "mecanismo": "clausulas_padrao"},
-    {"quem": "X", "pais": False, "mecanismo": "pais_adequado"},     # YAML turns NO into false
+    {"quem": "X", "pais": "BR"}, {"quem": "X", "pais": "PT", "processado_em": "PT", "mecanismo": "pais_adequado"},
+    {"quem": "X", "pais": "US", "processado_em": "US", "mecanismo": "clausulas_padrao"},
+    {"quem": "X", "pais": False, "processado_em": False, "mecanismo": "pais_adequado"},     # YAML turns NO into false
 ])
 def test_accepted_sharing(sharing):
     assert found(run({"personalData": [data_file()]}, compartilhado_com=[sharing])) == set()
@@ -152,7 +152,7 @@ def test_undeclared_provider():
 
 
 def test_declared_provider_covers_the_call():
-    sharing = [{"quem": "openai", "pais": "US", "mecanismo": "clausulas_padrao"}]
+    sharing = [{"quem": "openai", "pais": "US", "processado_em": "US", "mecanismo": "clausulas_padrao"}]
     bom = run({"personalData": [data_file()], "llmApiCalls": [call(source="data/clientes.csv")]},
               compartilhado_com=sharing)
     assert found(bom) == set()
@@ -167,7 +167,7 @@ def test_file_sent_by_a_treatment_that_does_not_say_so():
     section = yaml.safe_load(GOOD)
     section["tratamentos"].append({
         **section["tratamentos"][0], "nome": "outro", "dados": "b.csv",
-        "compartilhado_com": [{"quem": "OpenAI", "pais": "US", "mecanismo": "clausulas_padrao"}]})
+        "compartilhado_com": [{"quem": "OpenAI", "pais": "US", "processado_em": "US", "mecanismo": "clausulas_padrao"}]})
     bom = run({"personalData": [data_file(), data_file("b.csv")],
                "llmApiCalls": [call(source="data/clientes.csv")]}, yaml.safe_dump(section))
     assert [(f["requirement"], f["treatment"]) for f in bom["lgpd"]["findings"]] == [("DIR-7", "crédito")]
@@ -283,7 +283,7 @@ class TestCommand:
     def test_scan_uses_the_config_of_the_scanned_project(self):
         assert "veribom lgpd init" in self.scan()
         CliRunner().invoke(main, ["lgpd", "init", "p"])
-        assert "Falta a base legal" in self.scan("--details")
+        assert "The legal basis is missing" in self.scan("--details")
 
     def test_unreadable_declaration_is_not_ignored(self):
         self.config.write_text("lgpd: [")
@@ -312,3 +312,139 @@ def test_foreign_company_declared_in_brazil():
 def test_empty_section_asks_the_basic_questions():
     bom = run({}, "tratamentos: []")
     assert found(bom) == {("GOV-0", "pending"), ("GOV-4", "pending"), ("ESC-3", "pending")}
+
+
+def sent_call(content="user_content", provider="OpenAI", fields=(), linked=True, **extra):
+    return {"provider": provider, "providerCountry": "US", "file": "app.py", "line": 3, "content": content,
+            "personalFields": [{"field": n, "category": c, "label": c, "sensitive": s, "source": "", "seenAt": "app.py:3"} for n, c, s in fields],
+            "userContent": [{"kind": "typed", "where": "app.py:1", "proven": linked, "linked": linked}]} | extra
+
+
+def app(calls, summary=None, denied=False, **treatment):
+    """A project without data files, whose only treatment shares with OpenAI."""
+    section = {"papel": "controlador", "encarregado": {"nome": "Ana", "contato": "dpo@x.br"}, "tratamentos": [{
+        "nome": "atendimento", "categorias": ["nome", "contato"], "finalidade": "Responder às perguntas dos clientes no atendimento",
+        "base_legal": "contrato", "retencao_ate": "31/12/2099", "decisao_automatizada": "Não",
+        "compartilhado_com": [{"quem": "ChatGPT", "pais": "EUA", "processado_em": "Estados Unidos", "mecanismo": "cláusulas-padrão contratuais"}], **treatment}]}
+    if denied:
+        section["tratamentos"][0].pop("compartilhado_com")
+        section["apis_sem_dados_pessoais"] = [{"quem": "OpenAI", "motivo": "só perguntas gerais"}]
+    bom = {"personalData": [], "llmApiCalls": calls, "summary": summary or {}}
+    apply_declaration(bom, section)
+    return bom
+
+
+def test_free_text_sent_to_a_company_declared_as_receiving_nothing():
+    bom = app([sent_call()], denied=True)
+    assert found(bom) == {("DIR-7", "confirm")} and "declaredBy" not in bom["llmApiCalls"][0]
+    assert found(app([sent_call()], {"userInput": "ignore"}, denied=True)) == set()          # the person said that they send none
+    assert found(app([sent_call(linked=False)], denied=True)) == set()                       # not seen: no accusation
+
+
+def test_kinds_of_data_that_the_code_sends_and_nobody_declared():
+    sent = [sent_call("personal", fields=[("symptoms", "health", True), ("resume", "person_document", False)])]
+    bom = app(sent)
+    assert found(bom) == {("BAS-2", "confirm"), ("ESC-3", "confirm")}
+    assert "app.py:3 (symptoms)" in str(bom["lgpd"]["findings"])
+    declared = {"categorias": ["saúde", "currículo", "nome"], "base_legal_sensiveis": "tutela da saúde"}
+    assert found(app(sent, **declared)) == set()
+
+
+def test_health_project_that_sends_what_people_type():
+    assert found(app([sent_call()], {"aboutHealth": True})) == {("BAS-2", "confirm")}
+    assert found(app([sent_call()])) == set()
+
+
+def test_anonymized_is_doubtful_when_people_write_freely():
+    assert found(app([sent_call()], anonimizado=True, categorias=[])) == {("ESC-6", "confirm")}
+
+
+def test_calls_of_the_tests_are_not_the_product():
+    assert found(app([sent_call("personal", fields=[("symptoms", "health", True)], file="tests/test_live.py")])) == set()
+
+
+def test_ai_that_was_not_identified_can_be_declared():
+    calls = [sent_call(provider="unknown provider", providerCountry=None)]
+    bom = app(calls)
+    assert found(bom) == {("DIR-7", "confirm")} and "unknown provider" not in str(bom["lgpd"]["findings"])
+    shared = [{"quem": "Groq", "pais": "US", "processado_em": "US", "mecanismo": "clausulas_padrao", "onde": "app.py"}]
+    assert found(app(calls, compartilhado_com=shared)) == set()
+    assert found(app([calls[0] | {"likelyProvider": "OpenAI"}])) == set()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("base_legal", "Execução de contrato"), ("base_legal", "cumprimento de obrigação legal"), ("base_legal", "art. 7º, V"), ("base_legal", "contrato de trabalho"), ("base_legal", "Procedimentos preliminares relacionados a contrato"),
+    ("categorias", ["mensagens", "fotos", "voz", "profissão"]),
+    ("retencao_ate", "31/12/2099"), ("decisao_automatizada", "não, sempre há revisão humana"), ("ha_menores", "n"),
+])
+def test_answers_as_people_write_them(key, value):
+    assert found(app([sent_call()], **{key: value})) == set()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("base_legal", "consentimento ou contrato"), ("base_legal", "sem consentimento"), ("base_legal", "não sei"), ("base_legal_sensiveis", "talvez"),
+    ("retencao_ate", "5 anos"), ("retencao_ate", "31/02/2099"), ("ha_menores", "não sei"), ("ha_menores", "talvez"),
+])
+def test_an_unclear_answer_is_asked_again_and_not_guessed(key, value):
+    """And it is said once: an answer that was not understood is not a missing one."""
+    assert [f["requirement"] for f in app([sent_call()], **{key: value})["lgpd"]["findings"]] == ["DEC"]
+
+
+def test_company_names():
+    from aibom.compliance.lgpd.rules import same_party
+    for declared, provider in (("Eleven Labs", "ElevenLabs"), ("ChatGPT", "OpenAI"), ("Open AI", "OpenAI"), ("Claude", "Anthropic"), ("Gemini", "Google"), ("Amazon", "AWS (Bedrock)"),
+                               ("Azure OpenAI", "Microsoft (Azure OpenAI)")):
+        assert same_party(declared, provider), declared
+    for declared, provider in (("OpenAI", "Microsoft (Azure OpenAI)"), ("Claude na AWS", "Anthropic"), ("AI", "OpenAI"), ("OpenRouter", "OpenAI")):
+        assert not same_party(declared, provider), declared
+
+
+@pytest.mark.parametrize("purpose,ok", [("melhorar os nossos serviços", False), ("uso interno da empresa", False), ("análise de dados dos funcionários", False), ("Prever cancelamento de assinaturas", True)])
+def test_vague_purpose(purpose, ok):
+    assert (("PRI-1", "pending") not in found(app([sent_call()], finalidade=purpose))) == ok
+
+
+def shared(processed, mechanism="clausulas_padrao", region=None, country="US"):
+    from aibom.scanner.regions import place_of
+    calls = [sent_call(region=region, regionCountry=place_of(region))]
+    entry = {"quem": "OpenAI", "pais": country, "processado_em": processed, "mecanismo": mechanism}
+    return found(app(calls, compartilhado_com=[entry]))
+
+
+def test_country_of_the_company_and_place_of_the_data_are_two_answers():
+    assert shared(None) == {("TRA-1", "pending")}                                  # the seat does not say where it is processed
+    assert shared("US") == shared(["US", "IE"]) == shared("global") == set()
+    assert shared("União Europeia", "pais_adequado") == set()
+    assert shared("US", "pais_adequado") == shared(["IE", "US"], "pais adequado") == shared("global", "pais_adequado") == {("TRA-2", "contradiction")}
+
+
+def test_foreign_company_that_processes_in_brazil():
+    assert shared("BR", None) == {("TRA-1", "pending")}                             # somebody abroad may have access
+    assert shared("BR", "sem transferência") == set()
+    assert shared("US", "sem_transferencia") == {("TRA-1", "contradiction")}
+
+
+def test_region_in_the_code_against_the_declaration():
+    assert shared("BR", region="sa-east-1") == shared("EU", region="eu-west-1") == shared("global", region="us-east-1") == set()
+    assert shared("BR", region="us-east-1") == shared("BR", region="global") == shared("US", region="eu") == {("TRA-1", "confirm")}
+
+
+def test_draft_tells_the_region_and_leaves_the_answer_open():
+    text = draft_section({"personalData": [], "llmApiCalls": [sent_call(provider="AWS (Bedrock)", region="sa-east-1")]})
+    assert 'processado_em: ""' in text and "o código usa a região sa-east-1" in text and yaml.safe_load(text)
+
+
+def test_companies_seen_only_in_tests_are_not_asked_about():
+    from aibom.scanner.llm_apis import SdkUse
+    bom = {"personalData": [], "llmApiCalls": [], "summary": {}}
+    section = yaml.safe_load(draft_section(bom))["lgpd"]
+    apply_declaration(bom, section, sdk_uses=[SdkUse("tests/a.test.ts", "Google", "x"), SdkUse("src/a.ts", "Groq", "x")])
+    assert "Groq" in str(bom["lgpd"]["findings"]) and "Google" not in str(bom["lgpd"]["findings"])
+
+
+def test_declared_place_against_what_the_company_publishes():
+    def with_(processed, **call):
+        entry = {"quem": "Cohere", "pais": "CA", "processado_em": processed, "mecanismo": "clausulas_padrao"}
+        return found(app([sent_call(provider="Cohere", **call)], compartilhado_com=[entry]))
+    assert with_("CA") == {("TRA-1", "confirm")} and with_("US") == set()
+    assert with_("CA", region="ca", regionCountry="CA") == set()                    # the code chose it

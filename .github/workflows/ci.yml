@@ -15,12 +15,16 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12"]
+        include:
+          - {os: windows-latest, python-version: "3.12"}
+          - {os: macos-latest, python-version: "3.12"}
 
     steps:
       - name: Checkout
@@ -46,6 +50,44 @@ jobs:
         run: pytest -v
 
       - name: Smoke test — scan the project itself
+        shell: bash
         run: |
           veribom scan . --no-hub --no-cve --quiet --output "${RUNNER_TEMP}/aibom-ci.json"
           python -c "import json, os; d=json.load(open(os.environ['RUNNER_TEMP'] + '/aibom-ci.json')); assert d.get('spdxVersion') == 'SPDX-3.0', 'invalid output'"
+
+  install:
+    # The one-line installers, on machines as people have them
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install on macOS and Linux
+        if: runner.os != 'Windows'
+        run: |
+          VERIBOM_FROM="$PWD" sh < install.sh
+          cd / && PATH="$HOME/.local/bin:$PATH" veribom --version
+
+      - name: Install on Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion
+          $env:VERIBOM_FROM = $PWD.Path
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          Set-Location \
+          veribom --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # A window opened later finds it too
+          $saved = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $env:Path = $saved
+          veribom --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }

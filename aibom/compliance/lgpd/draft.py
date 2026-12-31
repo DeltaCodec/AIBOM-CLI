@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from aibom.scanner.llm_apis import country_of
+from aibom.scanner.origins import TEST_FILE
 
 from .catalog import BASES_ART_7, BASES_ART_11, CATEGORIES, MECHANISMS
 
@@ -22,6 +23,8 @@ def draft_section(bom: dict, sdk_uses: list | None = None) -> str:
         f"  # base_legal: {', '.join(sorted(BASES_ART_7))}",
         f"  # base_legal_sensiveis: {', '.join(sorted(BASES_ART_11))}",
         f"  # mecanismo: {', '.join(sorted(MECHANISMS))}",
+        "  # pais é o da empresa. processado_em é onde os dados são processados: está no contrato ou na conta,",
+        "  # e pode ser um país, uma lista ou global.",
         "  tratamentos:",
     ]
     providers: dict[str, str] = {}
@@ -33,6 +36,10 @@ def draft_section(bom: dict, sdk_uses: list | None = None) -> str:
         if use.provider not in ("local model", "unknown provider"):
             providers.setdefault(use.provider, country_of(use.provider) or "")
 
+    unnamed = sorted({c["file"] for c in bom.get("llmApiCalls", []) if c["provider"] == "unknown provider"
+                      and c["content"] != "fixed" and c.get("likelyProvider") in (None, "local model") and not TEST_FILE.search(c["file"])})
+    sent = {f["category"] for c in bom.get("llmApiCalls", []) if c["provider"] != "local model" for f in c["personalFields"]}
+    seen = sorted(name for name, ids in CATEGORIES.items() if ids & sent)
     files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
     for f in files or [None]:
         columns = f["personalColumns"] if f else []
@@ -45,6 +52,8 @@ def draft_section(bom: dict, sdk_uses: list | None = None) -> str:
             lines += ["    - nome: \"\"",
                       "      dados: \"\"             # arquivo do projeto; se estiverem fora dele, use:",
                       f"      categorias: []        # {', '.join(sorted(CATEGORIES))}"]
+        if seen and not f:
+            lines.append(f"      # o código parece enviar a uma IA: {', '.join(seen)}")
         lines += ["      finalidade: \"\"        # para quê, com quais dados e para quem",
                   "      base_legal:"]
         if any(c["sensitive"] for c in columns):
@@ -53,10 +62,15 @@ def draft_section(bom: dict, sdk_uses: list | None = None) -> str:
         if "birth" in ids or not f:
             lines.append("      ha_menores:           # true ou false")
         lines.append("      decisao_automatizada: {usa: , canal_revisao: \"\"}")
-        if providers:
+        if providers or unnamed:
             lines.append("      compartilhado_com:    # apague quem não recebe estes dados")
             for name, country in sorted(providers.items()):
-                lines.append(f"        - {{quem: {q(name)}, pais: {q(country)}, mecanismo: }}")
+                where = sorted({c["region"] for c in bom.get("llmApiCalls", []) if c["provider"] == name and c.get("region")})
+                lines.append(f"        - {{quem: {q(name)}, pais: {q(country)}, processado_em: \"\", mecanismo: }}"
+                             + (f"   # o código usa a região {', '.join(where)}" if where else ""))
+            if unnamed:
+                lines += ["        # uma IA que o veribom não identificou: diga qual é",
+                          f"        - {{quem: \"\", pais: \"\", processado_em: \"\", mecanismo: , onde: {q(unnamed, ensure_ascii=False)}}}"]
     if providers:
         lines += ["  # Provedores que não recebem dado pessoal nenhum, com o motivo:",
                   "  apis_sem_dados_pessoais: []   # - {quem: OpenAI, motivo: \"...\"}"]

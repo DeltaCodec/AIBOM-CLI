@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Optional
 
-from .catalog import BASES, CATEGORIES, MECHANISMS
+from .catalog import _COMMON, BASES, CATEGORIES, MECHANISMS
+from .wording import a_day, a_place, country_code, meaning, yes_or_no
 
 _SECTION_KEYS = {"papel", "pequeno_porte", "encarregado", "canal_titular", "tratamentos",
                  "apis_sem_dados_pessoais", "nao_pessoais"}
@@ -24,6 +24,9 @@ class Sharing:
     who: str
     country: Optional[str] = None
     mechanism: Optional[str] = None
+    processed: list[str] = field(default_factory=list)  # countries where the data is processed, or "global"
+    where: list[str] = field(default_factory=list)      # files whose AI is this one, when the code does not name it
+    unclear: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -45,6 +48,7 @@ class Treatment:
     automated: Optional[bool] = None
     review_channel: str = ""
     sharing: list[Sharing] = field(default_factory=list)
+    unclear: set[str] = field(default_factory=set)      # answered, and not understood: not the same as missing
 
 
 @dataclass
@@ -57,12 +61,7 @@ class Declaration:
     no_personal_data: dict[str, str] = field(default_factory=dict)   # provider → reason
     dismissed: dict[str, str] = field(default_factory=dict)          # field name → reason
     problems: list[str] = field(default_factory=list)
-
-
-def normalize(text: Any) -> str:
-    """"Legítimo interesse" → "legitimo_interesse"."""
-    text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode()
-    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    unclear: set[str] = field(default_factory=set)
 
 
 def read_declaration(section: Any) -> Declaration:
@@ -75,6 +74,7 @@ def read_declaration(section: Any) -> Declaration:
 
     d.role = r.choice(section, "papel", {"controlador", "operador"})
     d.small = r.boolean(section, "pequeno_porte")
+    d.unclear = r.unclear
     officer = section.get("encarregado")
     if isinstance(officer, dict):
         name, contact = _text(officer.get("nome")), _text(officer.get("contato"))
@@ -82,7 +82,12 @@ def read_declaration(section: Any) -> Declaration:
         if bool(name) != bool(contact):
             d.problems.append("lgpd.encarregado: informe nome e contato")
     elif officer is not None:
-        d.problems.append("lgpd.encarregado: use nome e contato")
+        # "Ana Souza, dpo@empresa.com.br"
+        contact = re.search(r"[^\s,;<>()]+@[^\s,;<>()]+|\+?\d[\d\s().-]{7,}\d", str(officer))
+        name = re.sub(r"[\s,;<>()-]+$", "", str(officer).replace(contact[0], "")).strip() if contact else ""
+        d.officer = name
+        if not name:
+            d.problems.append("lgpd.encarregado: use nome e contato")
     d.subject_channel = _text(section.get("canal_titular"))
 
     for i, item in enumerate(r.items(section, "tratamentos"), 1):
@@ -102,10 +107,11 @@ def _treatment(item: Any, number: int, problems: list[str]) -> Treatment:
     label = _text(item.get("nome")) or label
     r = _Reader(problems, label)
     item = r.mapping(item, _TREATMENT_KEYS)
-    t = Treatment(name=label)
+    t = Treatment(name=label, unclear=r.unclear)
     t.files = [_text(f) for f in _as_list(item.get("dados")) if _text(f)]
-    t.categories = [c for c in (normalize(x) for x in _as_list(item.get("categorias")))
+    t.categories = [c for c in (meaning("categorias", x) for x in _as_list(item.get("categorias")))
                     if r.known("categorias", c, CATEGORIES)]
+    t.categories = list(dict.fromkeys(t.categories))          # "saúde" and "prontuário" are the same kind
     t.purpose = _text(item.get("finalidade"))
     t.basis = r.choice(item, "base_legal", BASES)
     t.sensitive_basis = r.choice(item, "base_legal_sensiveis", BASES)
@@ -121,6 +127,8 @@ def _treatment(item: Any, number: int, problems: list[str]) -> Treatment:
     if isinstance(automated, dict):
         automated = r.submapping(item, "decisao_automatizada", {"usa", "canal_revisao"})
         t.automated = r.boolean(automated, "usa")
+        if "usa" in r.unclear:
+            r.unclear.add("decisao_automatizada")
         t.review_channel = _text(automated.get("canal_revisao"))
     else:
         t.automated = r.boolean(item, "decisao_automatizada")
@@ -130,22 +138,35 @@ def _treatment(item: Any, number: int, problems: list[str]) -> Treatment:
         if not isinstance(entry, dict) or not _text(entry.get("quem")):
             problems.append(f"{label}: compartilhado_com precisa dizer quem recebe os dados")
             continue
-        entry = r.mapping(entry, {"quem", "pais", "mecanismo"})
+        entry = r.mapping(entry, {"quem", "pais", "processado_em", "mecanismo", "onde"})
+        unclear: set[str] = set()
         country = entry.get("pais")
         if country is False:
             country = "NO"           # YAML reads an unquoted NO (Norway) as false
-        country = _text(country).upper() or None
-        if country and not re.fullmatch(r"[A-Z]{2}", country):
+        written, country = _text(country), country_code(_text(country)) if _text(country) else None
+        if written and not country:
             problems.append(f"{label}: use o país com duas letras, como BR ou US")
-            country = None
-        t.sharing.append(Sharing(
-            _text(entry["quem"]), country, r.choice(entry, "mecanismo", MECHANISMS)))
+            unclear.add("pais")
+        processed = []
+        for place in _as_list("NO" if entry.get("processado_em") is False else entry.get("processado_em")):
+            if _text(place):
+                code = a_place(_text(place))
+                if code:
+                    processed.append(code)
+                else:
+                    problems.append(f"{label}: em processado_em use países, como BR ou US, ou global")
+                    unclear.add("processado_em")
+        r.unclear.discard("mecanismo")
+        mechanism = r.choice(entry, "mecanismo", MECHANISMS)
+        t.sharing.append(Sharing(_text(entry["quem"]), country, mechanism, processed, [_text(f) for f in _as_list(entry.get("onde")) if _text(f)],
+                                 unclear | (r.unclear & {"mecanismo"})))
     return t
 
 
 class _Reader:
     def __init__(self, problems: list[str], where: str):
         self.problems, self.where = problems, where
+        self.unclear: set[str] = set()
 
     def mapping(self, value: dict, allowed: set[str]) -> dict:
         """Report unknown keys: a typo must not silently drop an answer."""
@@ -182,15 +203,19 @@ class _Reader:
     def choice(self, item: dict, key: str, options: Any) -> Optional[str]:
         if item.get(key) in (None, ""):
             return None
-        value = normalize(item[key])
-        return value if self.known(key, value, options) else None
+        value = meaning(key, item[key], tuple(_COMMON))
+        if self.known(key, value, options):
+            return value
+        self.unclear.add(key)
+        return None
 
     def boolean(self, item: dict, key: str) -> Optional[bool]:
         value = item.get(key)
-        if value is None or isinstance(value, bool):
-            return value
-        answer = {"sim": True, "nao": False}.get(normalize(value))
+        if value is None or value == "":
+            return None
+        answer = yes_or_no(value)
         if answer is None:
+            self.unclear.add(key)
             self.problems.append(f"{self.where}: {key} precisa ser true ou false")
         return answer
 
@@ -202,11 +227,13 @@ class _Reader:
             return value.date()
         if isinstance(value, date):
             return value
-        try:
-            return date.fromisoformat(str(value))
-        except ValueError:
-            self.problems.append(f"{self.where}: {key} precisa ser uma data como 2027-12-31")
+        if str(value).strip() == "":
             return None
+        day = a_day(value)
+        if day is None:
+            self.unclear.add(key)
+            self.problems.append(f"{self.where}: {key} precisa ser uma data como 2027-12-31 ou 31/12/2027")
+        return day
 
 
 def _with_reason(item: Any, key: str, target: dict, where: str, problems: list[str]) -> None:

@@ -151,7 +151,8 @@ def _llm_apis(bom: dict) -> Row:
     flows = (bom.get("aiReview") or {}).get("flows", [])
     unread = bom.get("aiNotAnalyzed", [])
     if personal:
-        fields = {f["field"] for c in personal for f in c["personalFields"]}
+        said = {"typed": "text", "message": "messages", "file": "files", "voice": "voice", "page": "open page"}
+        fields = {said.get(f["field"], f["field"]) if f.get("category") == "user_content" else f["field"] for c in personal for f in c["personalFields"]}
         sensitive = any(f["sensitive"] for c in personal for f in c["personalFields"])
         kind = "personal data, some sensitive," if sensitive else "personal data"
         return Row("LLM APIs", "amber", f"{kind} may be sent to {names(personal)} "
@@ -177,7 +178,7 @@ def _llm_apis(bom: dict) -> Row:
     if people:
         return Row("LLM APIs", "green", f"what people send goes to {names(people)}; not reviewed, by configuration "
                                         "(user_input: ignore)")
-    return Row("LLM APIs", "green", "No personal data found in calls")
+    return Row("LLM APIs", "green", "Only fixed text in the calls that were found")
 
 
 def _lgpd(lgpd: dict) -> Row:
@@ -225,4 +226,6 @@ def _models(bom: dict) -> Row:
     if no_baseline:
         # No expected_hash configured: nothing to compare against, which is not a finding.
         return Row("Models", "green", f"{no_baseline} without integrity baseline")
+    if all(e.get("usage") for e in models):
+        return Row("Models", "green", "Listed by name, files not checked")
     return Row("Models", "green", "No problems found")

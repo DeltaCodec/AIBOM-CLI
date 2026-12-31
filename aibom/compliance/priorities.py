@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 
-from .cve import _version_key
+import requests
+
+from .cve import _version_key, clean_version
 
 ACT = "act"            # exploited in real attacks, or critical, fixable and in code that ships
 SOON = "soon"          # serious and fixable, in a package the project chose
@@ -43,6 +45,24 @@ def first_actions(bom: dict) -> list[dict]:
     return actions[:MAX_ACTIONS]
 
 
+def check_upgrades(actions: list[dict]) -> None:
+    """Point each upgrade to a version that is itself free of serious flaws, and say how many are left if none is."""
+    for a in actions:
+        if a["kind"] != "upgrade" or not a["to"]:
+            continue
+        npm = a.get("npm", False)
+        try:
+            to, left = clean_version(a["package"], "npm" if npm else "PyPI", a["to"])
+        except (requests.RequestException, ValueError):
+            a["unchecked"] = True
+            continue
+        a["left"] = left
+        if to != a["to"]:
+            a["to"] = to
+            a["command"] = _command(("npm:" if npm else "") + a["package"], to, a["files"][0] if a["files"] else "")
+            a["bigJump"] = any(_big_jump(v, to) for v in a["versions"])
+
+
 def _models(bom: dict) -> list[dict]:
     out = []
     for e in bom.get("elements", []):
@@ -80,7 +100,7 @@ def _upgrades(bom: dict) -> list[dict]:
         files = where.get((name, version), [])
         # The same package in several versions is one thing to do
         a = found.setdefault(name, {
-            "level": SOON, "kind": "upgrade", "package": name.removeprefix("npm:"), "versions": [],
+            "level": SOON, "kind": "upgrade", "package": name.removeprefix("npm:"), "npm": name.startswith("npm:"), "versions": [],
             "direct": name in chosen or not chosen, "to": target, "flaws": 0, "critical": 0, "exploited": 0, "files": [], "summary": "",
             "command": _command(name, target, files[0] if files else "") if target else None})
         a["versions"].append(version)
@@ -129,6 +149,7 @@ def _personal_data(bom: dict) -> list[dict]:
             origins = sorted((o for c in people for o in c["userContent"]), key=lambda o: not o["proven"])
             out.append({"level": REVIEW, "kind": "user_content", "origins": list(dict.fromkeys(
                             o["kind"] for o in origins)), "proven": origins[0]["proven"], "linked": any(o.get("linked", True) for o in origins),
+                        "aboutHealth": bool(bom.get("summary", {}).get("aboutHealth")),
                         "from": origins[0]["where"],
                         "providers": list(dict.fromkeys(c["provider"] for c in people)),
                         "where": f"{people[0]['file']}:{people[0]['line']}"})

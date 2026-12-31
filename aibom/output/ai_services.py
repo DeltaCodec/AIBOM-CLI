@@ -86,7 +86,8 @@ def _service(provider: str, model: str | None) -> dict:
 
 def _from_calls(provider: str, model: str | None, calls: list[dict]) -> dict:
     contents = {c["content"] for c in calls}
-    fields = {f["field"]: f for c in calls for f in c["personalFields"]}
+    # A patient_id that only looks up a record is not sent: the call says so in its content
+    fields = {f["field"]: f for c in calls if c["content"] == "personal" for f in c["personalFields"]}
     return _service(provider, model) | {
         "evidence": "call",
         "testOnly": all(_TEST_FILE.search(c["file"]) for c in calls),

@@ -11,6 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One-line installers for Windows, macOS and Linux, which leave the `veribom` command ready in any folder and do not need Python
+- Every known flaw can be read in the program and in the dashboard: CVE, severity, whether it is used in attacks, the version that fixes it and its public advisory
+- `veribom` with no command opens a full-screen program: choose the folder, scan, see what to fix and the AI of the project, with the arrows. In CI and in pipes it still prints the help
+- The dashboard has an AI tab, with each company, its models and what it receives, and the bill of materials at the top
+- The models of a project are found in lists, defaults and settings files, and not only in the call that loads them. Each one says where it is written, where it is used when the code makes it clear, and whether it is used or an option to choose from
+- A new screen for `veribom scan`: each check and what it found, the next step with one command for the upgrades that go together, and a krill that reads the project with you. It stays out of CI, files and terminals that cannot draw it
+- The LGPD rules compare the declaration with what the code sends to each AI: kinds of data that nobody declared, free text sent to a company declared as receiving none, and health projects
+- A README of its own, in English and Portuguese, with pictures of every tab; every option is in `docs/reference.md`
+- The sentence at the top says more: files that reach the AI by a search index, what is typed next to the personal data in it, and the companies to choose from when a setting decides
+- AI in n8n workflows, in the agents library of OpenAI, and in older OpenAI clients for JavaScript
+- SQL files that fill tables are read, each table on its own; surveys with questions for a header are read too
+- When the code chooses no region, what each AI company publishes about where it processes the data, with the official page and the day it was read
+- The region of an AI service, when the code writes it, apart from the country of the company; `processado_em` in the LGPD declaration says where the data is processed, and is compared with it
+- The LGPD answers can be written naturally, with dates as 31/12/2028 and countries by name
+- The version advised for an upgrade is checked too: it is never one with a serious flaw that has a fix
+- A flaw whose details could not be fetched is asked for again, and the report says so when it still fails
+- Which packages of a pnpm project are only for development
+
+- `veribom dashboard` writes one HTML page that works without a server and without the internet, in Portuguese and English: who receives the data, with the lines of code that prove it, what to do first, packages and LGPD checks. `--share` leaves the code out. It says only what was seen: calls with fixed text, or no recognised call, are not reported as "no personal data". It replaces the Dash dashboard and the `veribom[dashboard]` extra
+- The verdict and the LGPD findings are also in Portuguese
+- A project that says it is about health has its conversations marked as possible health data
 - What people type, say or upload is followed to the AI call in Python, JavaScript and TypeScript, by fixed rules, and shown with where it comes in and goes out (`userContent` in `llmApiCalls`)
 - `user_input` in `aibom.yaml`: whether that content is to review, personal or not reviewed
 - Sensitive columns are recognised with the help of the other columns of the table, including the abbreviations of public health data
@@ -39,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A scan of another folder no longer uses the `aibom.yaml` of the folder where the command runs
+- The dashboard painted a package with known flaws green when only its license was fine, and drew a chart up to 17 thousand pixels tall
+- An id used only to look up a record was shown as sent to the AI
 - Packages installed next to veribom were listed as the project's when it had no Python manifest in its root folder, which could end in "no vulnerabilities found". They are only used with `--use-environment` now
 - The same flaw listed under GHSA, PYSEC and CVE ids counts once
 - More spellings of permissive licenses are recognised; "see license in" counts as unknown
@@ -57,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The dashboard opens with where the data goes and what to do first. Its history section, which never had data, is gone
 - `ACTION REQUIRED` now means something urgent: exploited in real attacks, or critical, fixable and in use. A single license outside the allowlist, or a flaw without a fix, is `NEEDS ATTENTION`
 - The package and the command are now `veribom` (were `ai-bom`, a PyPI name that belongs to another project). The `aibom.yaml` config file, the `aibom` Python module and the `aibom-*.json` output names are unchanged. If you installed from source, run `pip uninstall ai-bom` first
 - `nonCompliantLicenses` no longer counts unknown licenses, now in `unknownLicenses`
@@ -91,6 +116,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/AIBOM-CLI/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.2.0
-[0.1.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.1.0
+[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.0
+[0.1.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.1.0

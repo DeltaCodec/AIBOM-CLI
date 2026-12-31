@@ -15,7 +15,7 @@ Only the latest minor release receives security fixes during the `0.x` series.
 
 Use one of the following private channels:
 
-- **GitHub Security Advisories** — https://github.com/DeltaCodec/AIBOM-CLI/security/advisories/new (preferred)
+- **GitHub Security Advisories** — https://github.com/DeltaCodec/veribom/security/advisories/new (preferred)
 - **Email** — moacir.js.filho@gmail.com with subject prefix `[veribom security]`
 
 Please include:
@@ -37,7 +37,7 @@ We will credit reporters in the advisory unless anonymity is requested.
 In scope:
 
 - The `veribom` Python package on PyPI
-- Code in this repository, including the Dash dashboard
+- Code in this repository, including the page written by `veribom dashboard`
 - GitHub Actions workflows in `.github/workflows/`
 
 Out of scope:

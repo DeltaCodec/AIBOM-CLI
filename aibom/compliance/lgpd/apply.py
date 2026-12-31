@@ -6,9 +6,13 @@ from fnmatch import fnmatch
 from pathlib import PurePosixPath
 from typing import Any
 
+from aibom.scanner.llm_apis import UNKNOWN
+from aibom.scanner.origins import TEST_FILE
+
 from .catalog import CATALOG_DATE
-from .declaration import Declaration, normalize, read_declaration
+from .declaration import Declaration, read_declaration
 from .rules import Facts, evaluate_rules, same_party
+from .wording import normalize
 
 
 def apply_declaration(
@@ -33,22 +37,33 @@ def apply_declaration(
         for f in files[t.name]:
             f["declaredBy"] = t.name
 
-    calls = [c for c in bom.get("llmApiCalls", []) if c["provider"] != "local model"]
+    calls = [c for c in bom.get("llmApiCalls", []) if c["provider"] != "local model" and not TEST_FILE.search(c["file"])]
+    summary = bom.get("summary", {})
+    user_input = summary.get("userInput", "review")
     for c in calls:
-        shared = [t.name for t in d.treatments for s in t.sharing if same_party(s.who, c["provider"])]
+        if c["provider"] == UNKNOWN:
+            # The company of a file is what the person says it is, or the only one of the project
+            named = [(t.name, s.who) for t in d.treatments for s in t.sharing if any(_matches(c["file"], p) for p in s.where)]
+            if named:
+                c["declaredBy"] = named[0][0]
+                continue
+        shared = [t.name for t in d.treatments for s in t.sharing
+                  if same_party(s.who, c.get("likelyProvider") or c["provider"])]
         if shared:
             c["declaredBy"] = shared[0]
-        elif c["content"] != "personal" and any(
+        elif (c["content"] not in ("personal", "user_content") or c["content"] == "user_content" and user_input == "ignore") and any(
                 same_party(who, c["provider"]) for who in d.no_personal_data):
             c["declaredBy"] = "apis_sem_dados_pessoais"
 
     seen: dict[str, list[str]] = {}
     for use in sdk_uses or []:
-        if use.provider != "local model" and all(c["provider"] != use.provider for c in calls):
+        if use.provider != "local model" and not TEST_FILE.search(use.file) and all(c["provider"] != use.provider for c in calls):
             seen.setdefault(use.provider, []).append(use.file)
 
     facts = Facts(
         seen_only=seen,
+        user_input=user_input, about_health=bool(summary.get("aboutHealth")),
+        dismissed=frozenset(normalize(n) for n in d.dismissed),
         files=files, missing=missing, calls=calls, today=today or date.today(),
         undeclared_files=[f for f in known if f["personalColumns"] and "declaredBy" not in f],
     )

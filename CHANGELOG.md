@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Models named in the address of a provider, in `ollama pull` and similar commands, in n8n workflows, in a `Modelfile`, in calls to Replicate, fal, Workers AI, Keras,
+  torchvision, timm, spaCy and others, and in settings and calls in Go, Java, Kotlin, Dart, Swift, C#, Rust, PHP and Ruby
+
+### Fixed
+
+- A dataset or a Space downloaded from Hugging Face is no longer listed as a model
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

@@ -115,10 +115,14 @@ jobs:
           Set-Location \
           veribom --version
           veribom update
+          # Ask uv and not veribom: an open veribom would be in the way of its own update
           foreach ($i in 1..30) {
             Start-Sleep 3
-            $now = "$(veribom --version 2>$null)"
-            if ($now -and $now -notmatch '0\.0\.1') { $now; exit 0 }
+            $now = "$(uv tool list 2>$null | Select-String '^veribom')"
+            if ($now -and $now -notmatch '0\.0\.1') { break }
           }
-          Write-Host "Still: $now"
+          Start-Sleep 3
+          Write-Host "uv says: $now"
+          veribom --version
+          if ("$(veribom --version)" -notmatch '0\.0\.1') { exit 0 }
           exit 1

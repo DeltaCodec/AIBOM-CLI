@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import catalog
 from . import model_forms as forms
 from .ai_traces import project_files, read
 from .code_scanner import CodeRef
@@ -42,7 +43,7 @@ _SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo
 # Names with no number at all, for a place that is known to hold a model
 _BARE = re.compile(r"(?:mistral|mixtral|codellama|llama|llava|bakllava|gemma|qwen|phi|vicuna|zephyr|tinyllama|starcoder|moondream|solar|orca-mini|deepseek-coder|"
                    r"htdemucs(?:_ft|_6s)?|mdx_extra(?:_q)?|hdemucs_mmi)")
-_FOLDER = re.compile(r"(?:models|data|weights|checkpoints|outputs?|runs|assets|src)/(?!(?:gemini|embedding|text-embedding|learnlm|gemma)-)")          # "models/ml-32m" is a folder; "models/gemini-2.0-flash" is not
+_FOLDER = re.compile(r"(?:linux|metrics|sources|username|adapter|models|data|weights|checkpoints|outputs?|runs|assets|src)/(?!(?:gemini|embedding|text-embedding|learnlm|gemma)-)")          # "models/ml-32m" is a folder; "models/gemini-2.0-flash" is not
 _NOT_A_MODEL_KEY = re.compile(r"provider|vendor|backend|engine|type|kind|family|service|client|url|host|key", re.I)
 _AI_CALL = re.compile(r"chat|llm|embed|creat|generat|complet|transcri|transla|agent|whisper|model|pipeline|infer|rerank|predict|invoke|ask|speech|tts|stream|parse|respon|openai|"
                       r"claude|anthropic|gemini|groq|ollama|mistral|run", re.I)
@@ -65,7 +66,7 @@ _COMMON = {"self", "cls", "str", "int", "bool", "dict", "list", "name", "value",
            "options", "props", "state", "text", "type", "status", "item", "items", "label", "error", "os", "environ", "env", "process", "get", "lower", "strip",
            "e", "i", "x", "s", "m", "k", "v", "c", "f", "n", "p", "none", "true", "false", "default", "title", "description", "path", "url", "message", "content",
            "len", "print", "format", "json", "join", "split", "index", "sorted", "set", "tuple", "any", "map", "filter", "find", "id", "from", "req", "res", "body"}
-_OTHER_REPO = re.compile(r"space|data_?set", re.I)          # SPACE_REPO_ID, DATASET_REPO
+_OTHER_REPO = re.compile(r"space|data_?set|experiment|schema|project|run_?name|user_?agent|platform|metric|placeholder|(?:^|_)port$", re.I)          # SPACE_REPO_ID, DATASET_REPO
 # A setting with this name and a known model as its value needs no more proof: GEMINI_MODEL = "gemini-2.5-flash"
 _SETTING = re.compile(r"(?:model|models|name_or_path|model_?id|model_?name|model_?(?:path|file|dir(?:_?name)?|version))$", re.I)
 _WEIGHTS = re.compile(r"^.*[\\/](?=[^\\/]+\.(?:gguf|ggml|pt|pth|onnx|safetensors|tflite|bin)$)")
@@ -137,7 +138,7 @@ def _plain(name: str) -> str:
 
 def looks_like_model(text: str, hub: bool = False) -> bool:
     """*hub*: also accept any "owner/name", for a place that is known to hold a model."""
-    if not text or text.endswith((":", "-", "_", "-local")) or _FOLDER.match(text) or re.match(r"O\d", text) or text.count(":") > 1 and not text.startswith(("arn:", "ft:")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
+    if not text or catalog.is_a_variable(text) or text.endswith((":", "-", "_", "-local")) or _FOLDER.match(text.lower()) or re.match(r"O\d", text) or text.count(":") > 1 and not text.startswith(("arn:", "ft:")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
         return False
     tail = _split(_BEDROCK.sub("", text))
     if hub and (_BARE.fullmatch(text) or re.fullmatch(r"[\w.-]+\.gguf|ggml-[\w.-]+\.bin", text) or _FAMILY.match(text) and re.search(r"\.(?:onnx|tflite)$", text)):
@@ -208,6 +209,8 @@ def _python(source: str, file: str, g: _Graph) -> None:
         elif isinstance(node, (ast.Await, ast.Starred, ast.NamedExpr, ast.FormattedValue)):
             yield from values(node.value, many)
         elif isinstance(node, ast.Call):
+            if any(k.arg == "repo_type" and isinstance(k.value, ast.Constant) and k.value.value in ("dataset", "space") for k in node.keywords):
+                return
             yield "id", last(node.func)
             if isinstance(node.func, ast.Attribute):
                 yield from (v for v in values(node.func.value) if v[0] == "id")

@@ -35,11 +35,16 @@ _FIELD = re.compile(r"(?:model|ckpt|modelo|llm|embed\w*|checkpoint|repo(?:_?id)?
 _PROSE = re.compile(r"placeholder|help|description|tooltip|label|example|e\.g\.|title|log(?:ger)?\.|print|console\.", re.I)
 
 
-_OTHER_FIELD = re.compile(r"(?:github|git|space|dataset|user_?model|view_?model|data_?model|metric|experiment|project|schema|placeholder|output|run_?name)\w*[\"']?\s*[:=(]\s*$|^\s*(?:def|fn|func|function)\b", re.I)
+_OTHER_FIELD = re.compile(r"(?:github|git|space|dataset|user_?model|view_?model|data_?model|metric|experiment|project|schema|placeholder|template|output|run_?name)\w*[\"']?\s*[:=(]\s*$|^\s*(?:def|fn|func|function)\b", re.I)
 # A field that can only hold a model: "repo" and "engine" are of many things
 _MODEL_FIELD = re.compile(r"(?:model|llm|embed|ckpt|checkpoint|hf_|hub_)\w*[\"'\])]*[^\"'`]{0,70}$", re.I)
 _SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo)?|turbo")
 _RUNS = re.compile(r"\b(?:ollama|llama-server|vllm|mlx_lm\S*|hf|huggingface-cli|fetch|curl|wget)\b", re.I)
+# f"{seed:.4f}", mistral_ocr_model
+_A_SOURCE_FILE = re.compile(r"/.*\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|swift|c|cc|cpp|h|rb|php|cs|md|jinja2?)(?::\d+)*[.:]?$", re.I)
+_A_FORMAT = re.compile(r":\.\d+[a-z]?$|(?<!\d)_(?:key|port|url|model|host|path|dir|file)$")
+# The source of an example or of a bug, not something that the project runs: {"repository": "fluxcd/flux2"}
+_A_REPOSITORY = re.compile(r"\b(?:repository|repo_?name|github\w*|homepage|issue\w*|source_?url)[\"']?\s*[:=]\s*[\"']?[\w.-]*/?$|github\.com/[^\s\"']*$", re.I)
 _OPTION_OF = re.compile(r"--?(?:model|m|embed\w*)[= ]+$")
 _WEIGHTS = re.compile(r"[\w./-]*[A-Za-z]{3}[\w.-]*\.(?:gguf|onnx|tflite|safetensors|pth?|bin)", re.I)
 _COMMON_WEIGHTS = re.compile(r"(?!.*\.gguf$)(?!.*(?:ggml|yolo|sam|resnet)[\w-]*\d)(?:(?:model|encoder|decoder|tokenizer|best|last|final|epoch|checkpoint|ckpt|output|test|my|unet|vae|embedding|classifier|detector|adapter|lora|weights?|pytorch|\w*_?(?:best|last|final|run|exp)\d*)"
@@ -102,7 +107,11 @@ def _names_in(text: str) -> Iterator[tuple[str, int, int]]:
         yield text, 0, len(text)
         if "/" not in text:
             return
+    # "ultralytics" of "ultralytics/yolov5" is who owns it, not a model
+    owner = text.partition("/")[0] if text.count("/") == 1 and _NAME.fullmatch(text) else ""
     for m in re.finditer(r"[^?&=\s,;|\"'`(){}\[\]\\<>$]+", text):
+        if _A_SOURCE_FILE.search(m[0]):                    # vllm/models/deepseek_v41/attention.py:14
+            continue
         at, before = m.start(), ""
         for piece in m[0].split("/"):
             if piece.isalpha() and not _SIZE.fullmatch(piece) and not (before and catalog.listed_repo(f"{before}/{piece}")):                    # one word is never the name of a model
@@ -113,7 +122,7 @@ def _names_in(text: str) -> Iterator[tuple[str, int, int]]:
                 name = re.sub(r"^[A-Z][A-Z0-9_]+:-?", "", piece)                # ${CHAT_MODEL:gpt-4o}
                 name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", name, flags=re.I)
             name = name.rstrip(".:")
-            if _NAME.fullmatch(name) and not _FILE.search(name):
+            if _NAME.fullmatch(name) and not _FILE.search(name) and not (owner and name == owner and at == 0):
                 pair = f"{before}/{name}"
                 skipped = piece.find(name)
                 yield (pair, at - len(before) - 1, at + len(name)) if before and catalog.listed_repo(pair) else (name, at + skipped, at + skipped + len(name))
@@ -131,7 +140,7 @@ def _how(name: str, before: str, whole: bool) -> str:
 @lru_cache(maxsize=100_000)
 def _by_itself(name: str) -> str:
     """What the name says without its place; "field" when only the place can tell."""
-    if name.endswith(("-", "_")) or catalog.is_other_thing(name):                     # "claude-3-" is the start of many
+    if name.endswith(("-", "_")) or _A_FORMAT.search(name) or catalog.is_other_thing(name):                     # "claude-3-" is the start of many
         return ""
     if how := catalog.known(name):
         return how
@@ -149,7 +158,7 @@ _NOT_A_CHOICE = re.compile(r"(?:prefix|suffix)\w*[\"']?\s*(?::[^=]*)?[:=]\s*[\w.
 
 
 def _role(before: str, after: str, neighbours: int, sentence: bool, key: bool) -> str:
-    if _ONE_OF.search(before) or _IS_ONE_OF.match(after) or _NOT_A_CHOICE.search(before):
+    if _A_REPOSITORY.search(before) or _ONE_OF.search(before) or _IS_ONE_OF.match(after) or _NOT_A_CHOICE.search(before):
         return MENTIONED
     if _COMPARES.search(before) or key or _PROSE.search(before[-40:]):
         return MENTIONED

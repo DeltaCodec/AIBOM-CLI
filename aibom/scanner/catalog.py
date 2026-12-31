@@ -69,6 +69,7 @@ _NOT_A_FAMILY = {"int", "uint", "fp", "float", "bf", "base", "utf", "sha", "md",
 
 
 _NOT_MODELS = {"bm25", "utf-8", "utf-16", "utf8", "sha-256", "sha256", "iso-8859-1", "latin-1", "md5", "h.264", "mp3", "mp4"}          # a formula for search, encodings
+_A_TASK = re.compile(r"(?:any|text|image|video|audio|speech|voice|document|table|visual|zero|sentence)[-_](?:to[-_](?:any|text|image|video|audio|speech|voice|3d)|generation|classification|similarity|shot[-\w]*)", re.I)
 # Ordinary words that are also the first word of some models. With only a number after them they are anything: "code_001", "LLM08", "nova-111"
 _ORDINARY = {"code", "coder", "nova", "aura", "seed", "llm", "gen", "chat", "agent", "voice", "speech", "video", "vision", "music", "robot", "math", "open", "pro", "max", "plus", "fast", "flash", "turbo",
              "ultra", "auto", "smart", "deep", "solar", "orca", "falcon", "bloom", "opt", "bark", "sora", "ray", "pixel", "cosmos", "titan", "command", "embed", "embedding", "rerank", "router"}
@@ -131,7 +132,7 @@ def _single_names() -> frozenset[str]:
 
 
 def is_other_thing(name: str) -> bool:
-    return short(name) in _NOT_MODELS
+    return short(name) in _NOT_MODELS or bool(_A_TASK.fullmatch(name))
 
 
 def listed_repo(name: str) -> bool:

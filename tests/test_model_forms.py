@@ -130,3 +130,19 @@ KEPT = [
 @pytest.mark.parametrize("file,text,model", KEPT)
 def test_not_lost_with_the_errors(tmp_path, file, text, model):
     assert any(model in n for n in names(tmp_path, file, text))
+
+
+MORE_ERRORS = [
+    ("a.py", 'from transformers import AutoModel\ndef fail(code):\n    return AutoModel.from_pretrained(code)\n\ncode = "secure-chat/invalid-key"\nreturn_({"code": "moderation/not-found"})'),
+    ("a.js", 'const TASK = "text-to-image"; const model = {tags: ["image-to-video"], kind: "text-to-video"}'),
+    ("bug.json", '{"repository": "fluxcd/flux2", "model": ""}'),
+    ("bug.json", '{"repository": "ling0322/libwaifu"}'),
+    ("a.py", 'print(f"{span:.3f}")\nmodel = f"{span:.6f}"'),
+    ("a.py", 'DB = "local/journal-2.sqlite3"\nSCORE_TEMPLATE_PATH = "model-servers/qwen3_reranker.jinja"'),
+    ("a.yaml", "template: qwen3_nothink"),
+]
+
+
+@pytest.mark.parametrize("file,text", MORE_ERRORS)
+def test_errors_of_the_second_batch(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []

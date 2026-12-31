@@ -54,7 +54,9 @@ _DEFAULTS = {"OpenAIEmbeddings": "text-embedding-ada-002", "ChatOpenAI": "gpt-3.
              "AudioTagging": "Cnn14"}
 _SHAPE = re.compile(r"[A-Za-z@][\w.:/@+-]{1,110}")
 _HUB = re.compile(r"[A-Za-z0-9][\w.-]{1,60}/[A-Za-z0-9][\w.-]{2,90}")
-_NOT_A_NAME = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
+# "secure-chat/invalid-key" has the form of a repository of the Hub: only a variable that says so holds one
+_HOLDS_A_REPO = re.compile(r"model|repo|hf|hub|ckpt|checkpoint|weights?|pretrained|base|adapter|lora|llm|embed|encoder|tokenizer|processor|pipe|(?:^|_)(?:name|path|id)$", re.I)
+_NOT_A_NAME = re.compile(r":\.\d+[a-z]?$|-(?:disabled|enabled|failed|missing|error|found|configured|required)$|_(?:key|port|url|model|host|path|dir|file)$|\.(?:sqlite3?|db|jinja2?|j2|lock|py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
                          r"^(?:application|text|image|audio|video|multipart|font|model)/|^@(?!cf/)|\.\.|^[\w.]+@|::", re.I)
 _MODEL_WORD = re.compile(r"model|name_or_path|llm|embed|checkpoint|ckpt|repo_?id|hf_?repo|(?<![a-z])(?:gpt|stt|tts|asr)(?![a-z])", re.I)
 _RELEVANT = re.compile(r"model|embed|llm|from_pretrained|ai-sdk|sentence.?transformer|@cf/|replicate|fal[-_. ]|yolo|spacy|\bTTS\b|keras|torch\.hub|insightface|deepface|ollama|whisper|generateContent|huggingface", re.I)
@@ -68,7 +70,7 @@ _COMMON = {"self", "cls", "str", "int", "bool", "dict", "list", "name", "value",
            "options", "props", "state", "text", "type", "status", "item", "items", "label", "error", "os", "environ", "env", "process", "get", "lower", "strip",
            "e", "i", "x", "s", "m", "k", "v", "c", "f", "n", "p", "none", "true", "false", "default", "title", "description", "path", "url", "message", "content",
            "len", "print", "format", "json", "join", "split", "index", "sorted", "set", "tuple", "any", "map", "filter", "find", "id", "from", "req", "res", "body"}
-_OTHER_REPO = re.compile(r"space|data_?set|experiment|schema|project|run_?name|user_?agent|platform|metric|placeholder|(?:^|_)port$", re.I)          # SPACE_REPO_ID, DATASET_REPO
+_OTHER_REPO = re.compile(r"space|data_?set|experiment|schema|project|run_?name|user_?agent|platform|metric|placeholder|template|(?:^|_)port$", re.I)          # SPACE_REPO_ID, DATASET_REPO
 # A setting with this name and a known model as its value needs no more proof: GEMINI_MODEL = "gemini-2.5-flash"
 _SETTING = re.compile(r"(?:model|models|name_or_path|model_?id|model_?name|model_?(?:path|file|dir(?:_?name)?|version))$", re.I)
 _WEIGHTS = re.compile(r"^.*[\\/](?=[^\\/]+\.(?:gguf|ggml|pt|pth|onnx|safetensors|tflite|bin)$)")
@@ -327,7 +329,7 @@ def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -
     node = _node(target, file) or _id(target)
     if kind == "id" and re.fullmatch(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+", text):
         g.written[_id(text)] = text
-    if kind == "name" and _HUB.fullmatch(text) and re.search(r"\d|[-_]", text.partition("/")[2]) and not _NOT_A_NAME.search(text) and not _FOLDER.match(text):
+    if kind == "name" and _HUB.fullmatch(text) and (_HOLDS_A_REPO.search(target) or catalog.listed_repo(text)) and re.search(r"\d|[-_]", text.partition("/")[2]) and not _NOT_A_NAME.search(text) and not _FOLDER.match(text):
         g.hubs[node].append((text, file, *rest))
     if kind == "id":
         if (source := _node(text, file)) and source != node:

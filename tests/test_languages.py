@@ -35,7 +35,7 @@ def _texts(path: str, name: str, position: int) -> set[str]:
             return build(node.body) + build(node.orelse)
         return []
 
-    for node in ast.walk(ast.parse((ROOT / path).read_text())):
+    for node in ast.walk(ast.parse((ROOT / path).read_text(encoding="utf-8"))):
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == name and len(node.args) > position:
             found |= set(build(node.args[position]))
         if name == "Row" and isinstance(node, (ast.AugAssign, ast.Assign)) and isinstance(node.value, (ast.List, ast.IfExp)):

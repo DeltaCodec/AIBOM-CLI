@@ -185,6 +185,14 @@ belong to their companies; veribom is not affiliated with them.
 
 ---
 
+### `veribom update`
+
+Installs the last version of veribom from PyPI, in the same way it was installed: uv, pipx or pip. On Windows it happens in another window, because
+an open program cannot be replaced there. `--lang` sets the language of the messages.
+
+The full-screen program also asks PyPI, at most once a day, whether there is a new version. Set `VERIBOM_NO_UPDATE_CHECK=1` to turn that off. It is
+always off when `CI` is set.
+
 ## `aibom.yaml` config reference
 
 ```yaml

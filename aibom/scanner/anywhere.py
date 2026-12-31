@@ -202,7 +202,7 @@ def find(project: str | Path) -> list[Named]:
                         # Words around it, that are not a list, a command or an address: it is written for people to read
                         # A name in quotes of its own is code inside a text, as in the workflows of n8n
                         quoted = re.search(r"[\"'](?:[\w.-]+/)*$", text[:a])
-                        words = not quoted and " " in text.strip() and not command and not _RUNS.search(text) and "://" not in text[max(0, a - 80):a] and not _OPTION_OF.search(text[:a])
+                        words = not quoted and len(text.split()) > 3 and not command and not _RUNS.search(text) and "://" not in text[max(0, a - 80):a] and not _OPTION_OF.search(text[:a])
                         sentence = words and not re.fullmatch(r"[\w.:/@+-]+(?:\s*[,|]\s*[\w.:/@+-]+)+", text.strip()) or bool(re.search(r"\w,? \w+,? $", text[:a]) or re.match(r"[,.)]* \w+ \w", text[b:]))
                         found.append((n, name, before, line[start + b:start + b + 60], how, sentence))
         for n, name, before, after, how, sentence in found:

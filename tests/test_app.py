@@ -146,3 +146,34 @@ def test_every_screen_in_any_size(project, size):
         await keys.pause()
         assert isinstance(app.screen, Home) and app.screen.query_one(Menu).region.height > 2
     drive(steps, size=size)
+
+
+FLAWS = {"npm:next==15.0.0": [
+    {"vulnId": "GHSA-aaaa-bbbb-cccc", "cveId": "CVE-2026-2", "severity": "HIGH", "cvssScore": 8.1, "summary": "[red]second", "fixVersions": ["15.5.28"]},
+    {"vulnId": "GHSA-dddd-eeee-ffff", "cveId": "CVE-2026-1", "severity": "MODERATE", "cvssScore": 5, "summary": "used in attacks", "exploited": True, "fixVersions": []}],
+    "requests==2.0": [{"vulnId": "x y/../z", "severity": None, "summary": None}]}
+
+
+def test_each_flaw_can_be_read_and_its_advisory_opened(project, monkeypatch):
+    opened = []
+    monkeypatch.setattr(program.webbrowser, "open", opened.append)
+
+    def scan(folder, out, lang, step):
+        fake(folder, out, lang, step)
+        out.write_text(json.dumps(BOM | {"cvesByPackage": FLAWS}))
+        return ""
+
+    async def steps(app, keys):
+        await keys.press("enter")
+        await until(app, keys, Result)
+        assert options(app)[1] == "2. See the flaws (3)"
+        await keys.press("2")
+        await keys.pause()
+        assert options(app) == ["1. next 15.0.0  2", "2. requests 2.0  1", "3. Back"]
+        await keys.press("1")
+        await keys.pause()
+        assert options(app)[:2] == ["1. CVE-2026-1  medium 5", "2. CVE-2026-2  high 8.1"]       # used in attacks first
+        await keys.press("2", "escape", "2", "1")                                               # the last one has no page to open
+        await keys.pause()
+    drive(steps, scan)
+    assert opened == ["https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc"]

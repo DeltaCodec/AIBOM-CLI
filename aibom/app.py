@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,7 @@ from textual.widgets.option_list import Option
 from aibom import __version__
 from aibom.compliance.verdict import evaluate
 from aibom.panel import build, render
-from aibom.report import default_language, text
+from aibom.report import advisory, default_language, flaws_by_package, text
 from aibom.terminal import (
     _READING,
     COMMAND,
@@ -46,6 +47,10 @@ _T = {
     "open": ("Abrir {}", "Open {}"), "lang": ("English", "Português"), "quit": ("Sair", "Quit"), "back": ("Voltar", "Back"),
     "todo": ("Ver o que corrigir", "See what to fix"), "ai": ("Ver a IA do projeto", "See the AI of the project"), "page": ("Abrir o painel no navegador", "Open the dashboard in the browser"),
     "save": ("Salvar o AI-BOM na pasta do projeto", "Save the AI-BOM in the folder of the project"), "again": ("Escanear de novo", "Scan again"),
+    "flaws": ("Ver as falhas ({})", "See the flaws ({})"), "flawsof": ("Falhas conhecidas", "Known flaws"), "fixed_in": ("Corrigida na versão {}", "Fixed in version {}"), "nofix": ("Sem correção conhecida", "No known fix"),
+    "attacked": ("JÁ USADA EM ATAQUES REAIS", "ALREADY USED IN REAL ATTACKS"), "more": ("e mais {}", "and {} more"), "nosum": ("Sem resumo", "No summary"),
+    "hintpkg": ("↑↓ escolher   Enter ver cada falha   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter see each flaw   Esc back   Ctrl+Q quit"),
+    "hintcve": ("↑↓ escolher   Enter abrir o aviso no navegador   PgUp PgDn rolar   Esc voltar", "↑↓ choose   Enter open the advisory in the browser   PgUp PgDn scroll   Esc back"),
     "what": ("O que você quer fazer?", "What do you want to do?"), "fix": ("O que corrigir", "What to fix"), "inside": ("A IA do projeto", "The AI of the project"),
     "hintcopy": ("↑↓ escolher   Enter copiar o comando   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter copy the command   Esc back   Ctrl+Q quit"),
     "hintread": ("↑↓ rolar   Enter ou Esc voltar   Ctrl+Q sair", "↑↓ scroll   Enter or Esc back   Ctrl+Q quit"),
@@ -338,12 +343,15 @@ class Result(Page):
 
     def items(self):
         t, todo = self.app.t, _to_do(self.bom.get("firstActions", []), self.app.lang)
-        return [("todo", f"{t('todo')} ({len(todo)})"), ("ai", t("ai")), ("page", t("page")), ("save", t("save")), ("again", t("again")), ("back", t("back"))]
+        flaws = sum(len(found) for *_, found in flaws_by_package(self.bom))
+        return [("todo", f"{t('todo')} ({len(todo)})"), *([("flaws", t("flaws", flaws))] if flaws else []), ("ai", t("ai")), ("page", t("page")), ("save", t("save")), ("again", t("again")), ("back", t("back"))]
 
     def chosen(self, key):
         app = self.app
         if key == "todo":
             app.push_screen(ToDo(self.bom))
+        elif key == "flaws":
+            app.push_screen(Flaws(self.bom))
         elif key == "ai":
             app.push_screen(AI(self.bom))
         elif key == "again":
@@ -400,6 +408,74 @@ class ToDo(Page):
             self.notify(f"{self.app.t('copied')}: {commands[0]}", markup=False)
 
 
+_SEVERITY = {"CRITICAL": ("crítica", "critical", "#e06c6c"), "HIGH": ("alta", "high", "#ee7a5f"), "MODERATE": ("média", "medium", "#f0c070"), "MEDIUM": ("média", "medium", "#f0c070"),
+             "LOW": ("baixa", "low", "#a5a59e")}
+
+
+def _severity(flaw: dict, lang: str) -> Text:
+    pt, en, color = _SEVERITY.get(str(flaw.get("severity") or "").upper(), ("sem nota", "unrated", "#a5a59e"))
+    return Text(f"{pt if lang == 'pt' else en}{' ' + str(flaw['cvssScore']) if flaw.get('cvssScore') else ''}", style=color)
+
+
+class Flaws(Page):
+    """The packages with known flaws. The one under the cursor shows its worst."""
+    HINT = "hintpkg"
+
+    def __init__(self, bom: dict) -> None:
+        super().__init__()
+        self.packages = flaws_by_package(bom)
+
+    def top(self, **_):
+        return Text(self.app.t("flawsof"), style="bold")
+
+    def body(self):
+        name, version, found = self.packages[min(self.query_one(Menu).highlighted or 0, len(self.packages) - 1)]
+        rows = Table.grid(padding=(0, 2, 0, 0))
+        for f in found[:8]:
+            rows.add_row(_severity(f, self.app.lang), Text(str(f.get("cveId") or f.get("vulnId")), no_wrap=True), Text(f.get("summary") or self.app.t("nosum"), no_wrap=True, overflow="ellipsis"))
+        return Group(Text.assemble((name, "bold"), f" {version}"), Text(), rows, Text(self.app.t("more", len(found) - 8) if len(found) > 8 else "", style="dim"))
+
+    def items(self):
+        return [*((f"pkg:{i}", Text.assemble(f"{name} {version}  ", (str(len(found)), "dim"))) for i, (name, version, found) in enumerate(self.packages)), ("back", self.app.t("back"))]
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if (event.option_index or 0) < len(self.packages):
+            self.query_one("#body", Static).update(self.body())
+
+    def chosen(self, key):
+        self.app.push_screen(PackageFlaws(*self.packages[int(key[4:])]))
+
+
+class PackageFlaws(Page):
+    HINT = "hintcve"
+
+    def __init__(self, name: str, version: str, found: list[dict]) -> None:
+        super().__init__()
+        self.package, self.found = f"{name} {version}", found
+
+    def top(self, **_):
+        return Text(self.package, style="bold")
+
+    def body(self):
+        t, f = self.app.t, self.found[min(self.query_one(Menu).highlighted or 0, len(self.found) - 1)]
+        fix = ", ".join(str(x) for x in (f.get("fixVersions") or [])[:3])
+        return Group(Text.assemble((str(f.get("cveId") or f.get("vulnId")), "bold"), "  ", _severity(f, self.app.lang)), *([Text(t("attacked"), style="bold #e06c6c")] if f.get("exploited") else []),
+                     Text(f.get("summary") or t("nosum")), Text(), Text(t("fixed_in", fix) if fix else t("nofix"), style=COMMAND if fix else ""), Text(advisory(f), style="dim"),
+                     Text(), Text(re.sub(r"(?m)^#+\s*|\*\*|`", "", str(f.get("description") or "")[:1500]).strip(), style="dim"))
+
+    def items(self):
+        return [*((f"cve:{i}", Text.assemble(f"{f.get('cveId') or f.get('vulnId')}  ", (_severity(f, self.app.lang).plain, "dim"))) for i, f in enumerate(self.found)), ("back", self.app.t("back"))]
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if (event.option_index or 0) < len(self.found):
+            self.query_one("#body", Static).update(self.body())
+            self.query_one("#read").scroll_home(animate=False)
+
+    def chosen(self, key):
+        if page := advisory(self.found[int(key[4:])]):
+            webbrowser.open(page)
+
+
 class AI(Page):
     HINT = "hintread"
 
@@ -439,7 +515,7 @@ class Veribom(App):
     Screen { background: #111110; color: #f3f3ef; padding: 1 3 0 3; }
     #read { height: 1fr; background: #111110; scrollbar-size-vertical: 1; scrollbar-color: #43433f; scrollbar-background: #111110; }
     #top { border: round #ff8fa0; padding: 1 2; margin: 0 0 1 0; width: 100%; max-width: 100; }
-    ToDo #top, AI #top { border: none; padding: 0; }
+    ToDo #top, AI #top, Flaws #top, PackageFlaws #top { border: none; padding: 0; }
     #body { width: 100%; max-width: 110; }
     Home #read, Folder #read { height: auto; }
     Home #body, Folder #body { padding: 1 2; }
@@ -449,6 +525,7 @@ class Veribom(App):
     Menu, Menu:focus { height: auto; max-height: 50%; background: #111110; background-tint: #111110 0%; border: round #5e5e5a; padding: 0 1; max-width: 100; }
     Folder Menu, Folder Menu:focus { max-height: 1fr; }
     Menu > .option-list--option-highlighted, Menu:focus > .option-list--option-highlighted { background: #ffe14d; color: #131313; text-style: bold; }
+    Menu { scrollbar-size-vertical: 1; scrollbar-color: #5e5e5a; scrollbar-color-hover: #5e5e5a; scrollbar-color-active: #5e5e5a; scrollbar-background: #111110; scrollbar-background-hover: #111110; scrollbar-background-active: #111110; }
     Menu > .option-list--option-hover { background: #292927; }
     Input { border: round #ffe14d; background: #111110; max-width: 100; }
     #hint { color: #a5a59e; height: 1; padding: 0 2; dock: bottom; }

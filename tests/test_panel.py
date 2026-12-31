@@ -222,3 +222,12 @@ def test_models_with_the_company_that_runs_them(minimal_bom):
                      "claude-sonnet-5": (True, None, ""),               # Anthropic is not in the project: nobody says who runs it
                      "org/bert-base": (True, None, "hub")}
     assert data["text"]["en"]["models"] == []
+
+
+def test_flaws_of_each_package(minimal_bom):
+    bom = minimal_bom | {"elements": [{"SPDXID": "SPDXRef-Dep-next", "name": "npm:next", "versionInfo": "15.0.0"}], "cvesByPackage": {"npm:next==15.0.0": [
+        {"vulnId": "GHSA-aaaa-bbbb-cccc", "cveId": "CVE-2026-2", "severity": "HIGH", "cvssScore": 8.1, "summary": "one", "fixVersions": ["15.5.28"]},
+        {"vulnId": 'x" onclick="', "severity": "CRITICAL", "summary": "two"}]}}
+    package, = build(bom, "en")["packages"]
+    assert package[2] == [1, 1, 0, 0] and package[5] == [
+        ['x" onclick="', "", 0, None, False, "two", []], ["CVE-2026-2", "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc", 1, 8.1, False, "one", ["15.5.28"]]]

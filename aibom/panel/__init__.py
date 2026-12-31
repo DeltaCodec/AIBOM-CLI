@@ -10,7 +10,7 @@ from pathlib import Path
 from aibom.compliance.lgpd.catalog import country_name
 from aibom.compliance.verdict import evaluate
 from aibom.messages import lgpd_text, page, verdict_text
-from aibom.report import describe, gaps, text
+from aibom.report import advisory, describe, flaws_by_package, gaps, text
 from aibom.scanner.ai_review import redact
 from aibom.scanner.llm_apis import LOCAL, UNKNOWN
 from aibom.scanner.origins import TEST_FILE
@@ -440,16 +440,24 @@ def _also(providers: list[dict], flows: list[dict], pt: bool) -> list[list]:
     return out
 
 
+def _severity(flaw: dict) -> int:
+    return {"CRITICAL": 0, "HIGH": 1, "MODERATE": 2, "MEDIUM": 2}.get(str(flaw.get("severity") or "").upper(), 3)
+
+
 def _packages(bom: dict) -> list[list]:
-    """[name, version, [critical, high, medium, low], license, needs review]"""
+    """[name, version, [critical, high, medium, low], license, needs review, flaws]
+    A flaw is [CVE, page, severity 0 to 3, score, used in attacks, summary, versions that fix it]."""
+    listed = {(n, v): [[f.get("cveId") or f.get("vulnId") or "", advisory(f), _severity(f), f.get("cvssScore"), bool(f.get("exploited")), f.get("summary") or "",
+                        [str(x) for x in f.get("fixVersions") or []][:3]] for f in found] for n, v, found in flaws_by_package(bom)}
     flaws: dict[tuple[str, str], list[int]] = {}
     for key, found in bom.get("cvesByPackage", {}).items():
         name, _, version = key.partition("==")
         count = flaws.setdefault((name, version), [0, 0, 0, 0])
         for f in found:
-            count[{"CRITICAL": 0, "HIGH": 1, "MODERATE": 2, "MEDIUM": 2}.get(str(f.get("severity") or "").upper(), 3)] += 1
+            count[_severity(f)] += 1
     out = [[e.get("name", "—").removeprefix("npm:"), e.get("versionInfo") or "", flaws.get((e.get("name", ""), e.get("versionInfo") or ""), [0] * 4),
-            e.get("licenseConcluded") or "", e.get("complianceStatus") == "non-compliant"]
+            e.get("licenseConcluded") or "", e.get("complianceStatus") == "non-compliant",
+            listed.get((e.get("name", "").removeprefix("npm:"), e.get("versionInfo") or ""), [])]
            for e in bom.get("elements", []) if e.get("SPDXID", "").startswith("SPDXRef-Dep-")]
     return sorted(out, key=lambda p: (-sum(p[2]), not p[4], p[0].lower()))
 

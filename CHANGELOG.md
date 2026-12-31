@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Every known flaw can be read in the program and in the dashboard: CVE, severity, whether it is used in attacks, the version that fixes it and its public advisory
 - `veribom` with no command opens a full-screen program: choose the folder, scan, see what to fix and the AI of the project, with the arrows. In CI and in pipes it still prints the help
 - The dashboard has an AI tab, with each company, its models and what it receives, and the bill of materials at the top
 - The models of a project are found in lists, defaults and settings files, and not only in the call that loads them. Each one says where it is written, where it is used when the code makes it clear, and whether it is used or an option to choose from

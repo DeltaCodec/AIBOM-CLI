@@ -317,6 +317,25 @@ def _plural_level(level: str, n: int, lang: str) -> str:
     return {ACT: "urgente" if n == 1 else "urgentes", SOON: "para breve", REVIEW: "a revisar"}[level]
 
 
+def flaws_by_package(bom: dict) -> list[tuple[str, str, list[dict]]]:
+    """(package, version, flaws), the worst first: used in attacks, then by severity and score."""
+    def weight(f: dict) -> tuple:
+        rank = {"CRITICAL": 0, "HIGH": 1, "MODERATE": 2, "MEDIUM": 2}.get(str(f.get("severity") or "").upper(), 3)
+        return not f.get("exploited"), rank, -(f.get("cvssScore") or 0)
+    out = []
+    for key, found in bom.get("cvesByPackage", {}).items():
+        if found:
+            name, _, version = key.partition("==")
+            out.append((name.removeprefix("npm:"), version, sorted(found, key=weight)))
+    return sorted(out, key=lambda p: (weight(p[2][0]), -len(p[2])))
+
+
+def advisory(flaw: dict) -> str:
+    """The public page of the flaw."""
+    name = str(flaw.get("vulnId") or "")
+    return f"https://osv.dev/vulnerability/{name}" if re.fullmatch(r"[\w.:-]{3,60}", name) else ""
+
+
 def gaps(bom: dict, lang: str) -> list[str]:
     """What the scan could not check, so that silence is not taken for approval."""
     pt = lang == "pt"

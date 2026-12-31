@@ -287,10 +287,21 @@ def _grouped(issues: list[str]) -> list[str]:
     return [issue if n == 1 else f"{issue} ({n} times)" for issue, n in count.items()]
 
 
-@click.group()
+@click.group(invoke_without_command=True)
 @click.version_option(__version__, prog_name="veribom")
-def main():
-    """AI Bill of Materials generator for ML projects."""
+@click.pass_context
+def main(ctx: click.Context):
+    """Lists the AI inside a project, and the data each company receives.
+
+    With no command, in a terminal, it opens as a full-screen program.
+    """
+    if ctx.invoked_subcommand:
+        return
+    if sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+        from aibom.app import start
+        start()
+    else:
+        click.echo(ctx.get_help())
 
 
 def _accepts(plan: Plan, lang: str) -> bool:

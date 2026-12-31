@@ -1,0 +1,511 @@
+"""veribom as a program of its own: it takes the whole terminal, and everything is chosen with the arrows.
+
+It runs the same `scan` as the command line, and keeps the results in ~/.veribom, outside the scanned project."""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+from rich.console import Group
+from rich.table import Table
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.containers import VerticalScroll
+from textual.screen import Screen
+from textual.widgets import Input, OptionList, Static
+from textual.widgets.option_list import Option
+
+from aibom import __version__
+from aibom.compliance.verdict import evaluate
+from aibom.panel import build, render
+from aibom.report import default_language, text
+from aibom.terminal import (
+    _READING,
+    COMMAND,
+    GOOD,
+    LEVEL_COLOR,
+    PINK,
+    UNKNOWN,
+    Steps,
+    _checks,
+    _to_do,
+    krill,
+)
+
+_T = {
+    "scan": ("Escanear esta pasta", "Scan this folder"), "folder": ("Escolher outra pasta", "Choose another folder"), "choose": ("Escolher a pasta do projeto", "Choose the folder of the project"),
+    "open": ("Abrir {}", "Open {}"), "lang": ("English", "Português"), "quit": ("Sair", "Quit"), "back": ("Voltar", "Back"),
+    "todo": ("Ver o que corrigir", "See what to fix"), "ai": ("Ver a IA do projeto", "See the AI of the project"), "page": ("Abrir o painel no navegador", "Open the dashboard in the browser"),
+    "save": ("Salvar o AI-BOM na pasta do projeto", "Save the AI-BOM in the folder of the project"), "again": ("Escanear de novo", "Scan again"),
+    "what": ("O que você quer fazer?", "What do you want to do?"), "fix": ("O que corrigir", "What to fix"), "inside": ("A IA do projeto", "The AI of the project"),
+    "hintcopy": ("↑↓ escolher   Enter copiar o comando   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter copy the command   Esc back   Ctrl+Q quit"),
+    "hintread": ("↑↓ rolar   Enter ou Esc voltar   Ctrl+Q sair", "↑↓ scroll   Enter or Esc back   Ctrl+Q quit"),
+    "hintres": ("↑↓ escolher   Enter confirmar   PgUp PgDn rolar   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter confirm   PgUp PgDn scroll   Esc back   Ctrl+Q quit"),
+    "hint": ("↑↓ escolher   Enter confirmar   Esc voltar   Ctrl+Q sair", "↑↓ choose   Enter confirm   Esc back   Ctrl+Q quit"),
+    "wait": ("Ctrl+Q sair", "Ctrl+Q quit"), "kept": ("O código não sai da sua máquina", "Your code does not leave this computer"),
+    "here": ("Escanear {}", "Scan {}"), "type": ("Digitar ou colar um caminho", "Type or paste a path"), "path": ("Cole aqui a pasta do projeto e aperte Enter", "Paste the folder of the project here and press Enter"),
+    "nofolder": ("Não achei essa pasta", "That folder was not found"), "which": ("Qual projeto?", "Which project?"), "copy": ("Copiar o comando", "Copy the command"), "copied": ("Copiado", "Copied"),
+    "saved": ("Salvo em {}", "Saved in {}"), "opened": ("Painel aberto no navegador", "Dashboard opened in the browser"), "failed": ("O scan parou com um erro", "The scan stopped with an error"),
+    "unread": ("Não consegui abrir esse resultado", "That result could not be opened"), "nosave": ("Não consegui salvar em {}", "Could not save in {}"),
+    "nothing": ("Nada a corrigir nos pontos verificados", "Nothing to fix in the points checked"), "models": ("Modelos", "Models"), "gets": ("Recebe", "Receives"),
+    "unseen": ("o código não mostra", "the code does not show"), "fixed": ("só texto fixo", "only fixed text"), "noai": ("Nenhuma IA encontrada", "No AI was found"), "other": ("Modelos sem empresa identificada", "Models with no company identified"),
+    "options": ("{} opções para escolher", "{} options to choose from"), "nomodel": ("o código não diz qual", "the code does not say which"),
+}
+_KINDS = {"typed": ("o que digitam", "what people type"), "message": ("mensagens", "messages"), "file": ("arquivos", "files"), "voice": ("voz", "voice"), "page": ("página aberta", "open page")}
+
+
+def home() -> Path:
+    return Path.home() / ".veribom"
+
+
+class Store:
+    """The language and the last results, in ~/.veribom. Without them the program still works."""
+
+    def __init__(self) -> None:
+        try:
+            self.data = json.loads((home() / "app.json").read_text(encoding="utf-8"))
+            assert isinstance(self.data, dict)
+        except (OSError, ValueError, AssertionError):
+            self.data = {}
+
+    def save(self, **more) -> None:
+        self.data |= more
+        try:
+            home().mkdir(parents=True, exist_ok=True)
+            (home() / "app.json").write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    @property
+    def recent(self) -> list[dict]:
+        found = self.data.get("recent")
+        return [r for r in found if isinstance(r, dict) and Path(str(r.get("file"))).is_file()] if isinstance(found, list) else []
+
+
+def result_file(project: Path) -> Path:
+    return home() / "results" / f"{project.name or 'project'}-{hashlib.sha256(str(project).encode()).hexdigest()[:8]}.json"
+
+
+def is_a_project(folder: Path) -> bool:
+    """The folder where a terminal opens by itself is not one: scanning it would read everything the person has."""
+    system = Path(sys.executable).anchor
+    return folder != Path.home() and folder != Path(folder.anchor) and "system32" not in str(folder).lower() and str(folder) != system
+
+
+def _under(line: Text, first: bool) -> Table:
+    """A line below its title. If it is long, the rest of it stays under its beginning."""
+    row = Table.grid(padding=(0, 1, 0, 0))
+    row.add_row(Text("  └" if first else "   ", style="dim"), line)
+    return row
+
+
+class Menu(OptionList):
+    """Options numbered as they are shown. The number chooses too."""
+
+    def fill(self, items: list[tuple[str, str]]) -> None:
+        self.clear_options()
+        for i, (key, label) in enumerate(items, 1):
+            self.add_option(Option(Text.assemble((f"{i}. ", "dim"), label), id=f"{i}|{key}"))
+        self.highlighted = 0
+
+    # The pages keys, and the arrows when there is nothing to choose, move what is being read
+    def action_page_up(self) -> None:
+        self.screen.query_one("#read").scroll_page_up()
+
+    def action_page_down(self) -> None:
+        self.screen.query_one("#read").scroll_page_down()
+
+    def action_cursor_up(self) -> None:
+        super().action_cursor_up() if self.option_count > 1 else self.screen.query_one("#read").scroll_up()
+
+    def action_cursor_down(self) -> None:
+        super().action_cursor_down() if self.option_count > 1 else self.screen.query_one("#read").scroll_down()
+
+    def on_key(self, event) -> None:
+        if event.character and event.character.isdigit() and 0 < int(event.character) <= self.option_count:
+            self.highlighted = int(event.character) - 1
+            self.action_select()
+            event.stop()
+
+
+class Page(Screen):
+    """What there is to read above, what can be chosen below."""
+    BINDINGS = [("escape", "back", ""), ("ctrl+q", "app.quit", "")]
+    HINT = "hint"
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="read", can_focus=False):
+            yield Static(id="top")
+            yield Static(id="body")
+        yield Menu(id="menu")
+        yield Static(id="hint")
+
+    def on_mount(self) -> None:
+        self.draw()
+        self.query_one(Menu).focus()
+
+    def draw(self) -> None:
+        self.query_one("#top", Static).update(self.top())
+        self.query_one("#body", Static).update(self.body())
+        self.query_one("#hint", Static).update(Text(self.app.t(self.HINT)))
+        self.query_one(Menu).fill(self.items())
+
+    def top(self, status: Text | None = None, name: str = "", pose: str = "calm", step: int = 0) -> Group:
+        from aibom.terminal import _beside
+        return _beside(krill(pose, step), Text.assemble(("veribom ", "bold"), (__version__, "dim")), Text(name or str(Path.cwd())), status or Text(self.app.t("kept"), style="dim"))
+
+    def body(self):
+        return ""
+
+    def items(self) -> list[tuple[str, str]]:
+        return []
+
+    def chosen(self, key: str) -> None:
+        pass
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        key = str(event.option.id).partition("|")[2]
+        if key == "back":
+            self.action_back()
+        else:
+            self.chosen(key)
+
+    def action_back(self) -> None:
+        self.app.pop_screen() if len(self.app.screen_stack) > 2 else self.app.exit()
+
+    def on_resize(self) -> None:
+        self.set_class(self.app.size.height < 36, "low")
+
+
+class Home(Page):
+    def body(self):
+        return Text(self.app.t("what"), style="bold")
+
+    def items(self):
+        t, here = self.app.t, Path.cwd()
+        first = [("scan", t("scan")), ("folder", t("folder"))] if is_a_project(here) else [("folder", t("choose"))]
+        opened = [(f"open:{i}", Text.assemble(t("open", str(r.get("name"))), (f"  {str(r.get('when'))}", "dim"))) for i, r in enumerate(self.app.store.recent[:4])]
+        return [*first, *opened, ("lang", t("lang")), ("quit", t("quit"))]
+
+    def chosen(self, key):
+        if key == "scan":
+            self.app.push_screen(Scanning(Path.cwd()))
+        elif key == "folder":
+            self.app.push_screen(Folder(Path.cwd()))
+        elif key == "lang":
+            self.app.lang = "en" if self.app.lang == "pt" else "pt"
+            self.app.store.save(lang=self.app.lang)
+            self.draw()
+        elif key == "quit":
+            self.app.exit()
+        elif key.startswith("open:"):
+            r = self.app.store.recent[int(key[5:])]
+            self.app.show_result(Path(r["file"]), Path(str(r.get("path"))))
+
+    def on_screen_resume(self) -> None:
+        self.draw()
+
+
+class Folder(Page):
+    """Walk to the folder of the project, without typing cd."""
+
+    def __init__(self, folder: Path) -> None:
+        super().__init__()
+        self.folder = folder
+
+    def compose(self) -> ComposeResult:
+        yield from super().compose()
+        yield Input(id="typed")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self.query_one(Input).display = False
+
+    def body(self):
+        return Text(self.app.t("which"), style="bold")
+
+    def top(self, **_):
+        return super().top(name=str(self.folder))
+
+    def items(self):
+        t = self.app.t
+        try:
+            inside = sorted((p for p in self.folder.iterdir() if p.is_dir() and not p.name.startswith((".", "$"))), key=lambda p: p.name.lower())
+        except OSError:
+            inside = []
+        return [*([("here", t("here", self.folder.name))] if is_a_project(self.folder) else []), ("type", t("type")), *([("up", "..")] if self.folder.parent != self.folder else []),
+                *((f"in:{p.name}", f"{p.name}/") for p in inside)]
+
+    def chosen(self, key):
+        if key == "here":
+            self.app.switch_screen(Scanning(self.folder))
+        elif key == "type":
+            field = self.query_one(Input)
+            field.placeholder, field.display = self.app.t("path"), True
+            field.focus()
+        else:
+            self.folder = self.folder.parent if key == "up" else self.folder / key[3:]
+            self.draw()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        folder = Path(event.value.strip().strip("\"'")).expanduser()
+        if event.value.strip() and folder.is_dir():
+            self.app.switch_screen(Scanning(folder.resolve()))
+        else:
+            self.notify(self.app.t("nofolder"), severity="warning", markup=False)
+
+    def action_back(self) -> None:
+        field = self.query_one(Input)
+        if field.display:
+            field.display = False
+            self.query_one(Menu).focus()
+        else:
+            super().action_back()
+
+
+class Scanning(Page):
+    HINT = "wait"
+
+    def __init__(self, project: Path) -> None:
+        super().__init__()
+        self.project, self.steps, self.began, self.error = project, [], time.monotonic(), ""
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self.query_one(Menu).display = False
+        self.clock = self.set_interval(1 / 6, self.tick)
+        threading.Thread(target=self.work, daemon=True).start()       # leaving the program does not wait for it
+
+    def work(self) -> None:
+        app, out = self.app, result_file(self.project)
+        error = app.scan(self.project, out, lambda step: self.steps.append(step))
+        try:
+            app.call_from_thread(self.finished, out, error)
+        except RuntimeError:
+            pass                          # the program was closed meanwhile
+
+    def tick(self) -> None:
+        frame = int((time.monotonic() - self.began) * 6)
+        self.query_one("#top", Static).update(super().top(Text(f"{frame // 6}s", style="dim"), str(self.project), _READING[frame % len(_READING)], frame // 2))
+        *done, now = self.steps or [""]
+        self.query_one("#body", Static).update(Group(*(Text.assemble(("● ", GOOD), (d, "dim")) for d in done),
+                                                     Text.assemble(("● " if frame // 3 % 2 else "○ ", PINK), (now + "." * (frame // 2 % 4), "bold"))))
+
+    def finished(self, out: Path, error: str) -> None:
+        self.clock.stop()
+        if not error:
+            self.app.remember(self.project, out)
+            self.app.show_result(out, self.project, switch=True)
+            return
+        self.error = error
+        self.query_one("#body", Static).update(Group(Text(self.app.t("failed"), style="bold #e06c6c"), Text(error)))
+        menu = self.query_one(Menu)
+        menu.display = True
+        menu.fill([("back", self.app.t("back"))])
+        menu.focus()
+
+    def action_back(self) -> None:
+        if self.error:
+            super().action_back()
+
+
+class Result(Page):
+    HINT = "hintres"
+
+    def __init__(self, bom: dict, project: Path, file: Path) -> None:
+        super().__init__()
+        self.bom, self.project, self.file = bom, project, file
+
+    def top(self, **_):
+        verdict = evaluate(self.bom).overall
+        color = {"COMPLIANT": GOOD, "NOT VERIFIED": UNKNOWN, "ACTION REQUIRED": "#e06c6c"}.get(verdict, "#f0c070")
+        return super().top(status=Text(text(verdict, self.app.lang), style=f"bold {color}"), name=self.project.name or str(self.project))
+
+    def body(self):
+        out = []
+        for title, color, found in _checks(self.bom, self.app.lang):
+            out += [Text.assemble(("● ", color), (title, "bold")), *(_under(line, i == 0) for i, line in enumerate(found)), Text()]
+        return Group(*out)
+
+    def items(self):
+        t, todo = self.app.t, _to_do(self.bom.get("firstActions", []), self.app.lang)
+        return [("todo", f"{t('todo')} ({len(todo)})"), ("ai", t("ai")), ("page", t("page")), ("save", t("save")), ("again", t("again")), ("back", t("back"))]
+
+    def chosen(self, key):
+        app = self.app
+        if key == "todo":
+            app.push_screen(ToDo(self.bom))
+        elif key == "ai":
+            app.push_screen(AI(self.bom))
+        elif key == "again":
+            app.switch_screen(Scanning(self.project))
+        elif key == "page":
+            page = self.file.with_suffix(".html")
+            try:
+                page.write_text(render(self.bom, app.lang, self.project if self.project.is_dir() else None), encoding="utf-8")
+            except OSError:
+                self.notify(app.t("nosave", page), severity="error", markup=False)
+                return
+            webbrowser.open(page.resolve().as_uri())
+            self.notify(app.t("opened"), markup=False)
+        elif key == "save":
+            target = self.project / f"aibom-{datetime.now():%Y%m%d-%H%M%S}.json"
+            try:
+                shutil.copyfile(self.file, target)
+                self.notify(app.t("saved", target), markup=False)
+            except OSError:
+                self.notify(app.t("nosave", target), severity="error", markup=False)
+
+
+class ToDo(Page):
+    HINT = "hintcopy"
+
+    def __init__(self, bom: dict) -> None:
+        super().__init__()
+        self.bom = bom
+
+    def top(self, **_):
+        return Text(self.app.t("fix"), style="bold")
+
+    def tasks(self):
+        return _to_do(self.bom.get("firstActions", []), self.app.lang)
+
+    def body(self):
+        if not (tasks := self.tasks()):
+            return self.app.t("nothing")
+        level, title, notes, commands = tasks[min(self.query_one(Menu).highlighted or 0, len(tasks) - 1)]
+        return Group(Text.assemble(("● ", LEVEL_COLOR[level]), (title, "bold"), "  ", (text(level, self.app.lang), LEVEL_COLOR[level])), Text(),
+                     *(Text(n) for n in notes), Text(), *(Text(c, style=COMMAND) for c in commands))
+
+    def items(self):
+        return [*((f"task:{i}", title) for i, (_, title, *_) in enumerate(self.tasks())), ("back", self.app.t("back"))]
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if (event.option_index or 0) < len(self.tasks()):
+            self.query_one("#body", Static).update(self.body())
+
+    def chosen(self, key):
+        commands = self.tasks()[int(key[5:])][3]
+        if commands:
+            self.app.copy("\n".join(commands))
+            self.notify(f"{self.app.t('copied')}: {commands[0]}", markup=False)
+
+
+class AI(Page):
+    HINT = "hintread"
+
+    def __init__(self, bom: dict) -> None:
+        super().__init__()
+        self.bom = bom
+
+    def top(self, **_):
+        return Text(self.app.t("inside"), style="bold")
+
+    def body(self):
+        t, en, data = self.app.t, self.app.lang == "en", build(self.bom, self.app.lang)
+        out = []
+
+        def models(found: list[dict]) -> str:
+            used, options = [m["name"] for m in found if m["used"]], sum(not m["used"] for m in found)
+            return ", ".join([*used, *([t("options", options)] if options else [])]) or t("nomodel")
+        for i, p in enumerate(data["providers"]):
+            flows, own = [f for f in data["flows"] if f["provider"] == i], [m for m in data["models"] if m["provider"] == i]
+            if not flows and not own:
+                continue
+            gets = dict.fromkeys([*(_KINDS[k][en] for f in flows for k in f["kinds"] if k in _KINDS), *(x[2 if en else 1] for f in flows for x in f["fields"])])
+            out += [Text.assemble(("● ", PINK), (p["label"][en], "bold"), "  ", (p["place"][en] if p["place"] else "", "dim")), _under(Text.assemble((f"{t('models')}: ", "dim"), models(own)), True),
+                    _under(Text.assemble((f"{t('gets')}: ", "dim"), ", ".join(gets) or t("fixed" if flows and all(f["state"] == "fixed" for f in flows) else "unseen")), False), Text()]
+        if rest := [m for m in data["models"] if m["provider"] is None]:
+            out += [Text.assemble(("● ", UNKNOWN), (t("other"), "bold")), _under(Text(models(rest)), True)]
+        return Group(*out) if out else t("noai")
+
+    def items(self):
+        return [("back", self.app.t("back"))]
+
+
+class Veribom(App):
+    TITLE = "veribom"
+    ENABLE_COMMAND_PALETTE = False
+    CSS = """
+    Screen { background: #111110; color: #f3f3ef; padding: 1 3 0 3; }
+    #read { height: 1fr; background: #111110; scrollbar-size-vertical: 1; scrollbar-color: #43433f; scrollbar-background: #111110; }
+    #top { border: round #ff8fa0; padding: 1 2; margin: 0 0 1 0; width: 100%; max-width: 100; }
+    ToDo #top, AI #top { border: none; padding: 0; }
+    #body { width: 100%; max-width: 110; }
+    Home #read, Folder #read { height: auto; }
+    Home #body, Folder #body { padding: 1 2; }
+    .low #top { padding: 0 2; }
+    .low #body { padding-top: 0; }
+    Home.low #body, Folder.low #body { padding: 0 2; }
+    Menu, Menu:focus { height: auto; max-height: 50%; background: #111110; background-tint: #111110 0%; border: round #5e5e5a; padding: 0 1; max-width: 100; }
+    Folder Menu, Folder Menu:focus { max-height: 1fr; }
+    Menu > .option-list--option-highlighted, Menu:focus > .option-list--option-highlighted { background: #ffe14d; color: #131313; text-style: bold; }
+    Menu > .option-list--option-hover { background: #292927; }
+    Input { border: round #ffe14d; background: #111110; max-width: 100; }
+    #hint { color: #a5a59e; height: 1; padding: 0 2; dock: bottom; }
+    Toast { background: #232321; }
+    """
+
+    def __init__(self, scan: Callable[[Path, Path, str, Callable[[str], None]], str], lang: str | None = None) -> None:
+        super().__init__()
+        self.store, self._scan = Store(), scan
+        saved = self.store.data.get("lang")
+        self.lang = lang or (saved if saved in ("pt", "en") else default_language())
+
+    def t(self, key: str, *what) -> str:
+        return _T[key][self.lang == "en"].format(*what)
+
+    def on_mount(self) -> None:
+        self.push_screen(Home())
+
+    def scan(self, project: Path, out: Path, step: Callable[[str], None]) -> str:
+        return self._scan(project, out, self.lang, step)
+
+    def remember(self, project: Path, file: Path) -> None:
+        before = [r for r in self.store.recent if r.get("file") != str(file)]
+        self.store.save(recent=[{"name": project.name, "path": str(project), "file": str(file), "when": f"{datetime.now():%d/%m %H:%M}"}, *before][:8])
+
+    def show_result(self, file: Path, project: Path, switch: bool = False) -> None:
+        try:
+            page = Result(json.loads(file.read_text(encoding="utf-8")), project, file)
+        except (OSError, ValueError):
+            self.notify(self.t("unread"), severity="error", markup=False)
+            return
+        self.switch_screen(page) if switch else self.push_screen(page)
+
+    def copy(self, what: str) -> None:
+        """With the program of the system, because an old Windows terminal has no way to be asked for it."""
+        program = {"win32": ["clip"], "darwin": ["pbcopy"]}.get(sys.platform)
+        try:
+            subprocess.run(program or [], input=what.encode(), check=True, timeout=5) if program else self.copy_to_clipboard(what)
+        except (OSError, subprocess.SubprocessError):
+            self.copy_to_clipboard(what)
+
+
+def run_scan(project: Path, out: Path, lang: str, step: Callable[[str], None]) -> str:
+    """The same scan as `veribom scan`. Returns what went wrong, or ""."""
+    from aibom.cli import main
+    Steps.listener = staticmethod(step)
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        main.main(args=["scan", str(project), "--lang", lang, "--quiet", "--no-audit", "--output", str(out)], prog_name="veribom", standalone_mode=False)
+    except SystemExit as e:
+        return "" if not e.code else str(e.code)
+    except Exception as e:                       # whatever it is, the person sees it instead of losing the screen
+        return f"{type(e).__name__}: {e}"
+    finally:
+        Steps.listener = None
+    return ""
+
+
+def start(lang: str | None = None) -> None:
+    Veribom(run_scan, lang).run()

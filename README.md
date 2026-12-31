@@ -25,13 +25,15 @@ upgrade first, and compares what you declare under the LGPD, the Brazilian priva
 
 ```bash
 pip install veribom
-veribom scan .
-veribom dashboard
+veribom
 ```
 
-<img src="docs/images/terminal-en.png" alt="The result in the terminal, beside a small pink krill: where the data goes, the models found, the flaws in the packages, the LGPD and the next step." width="100%">
+It opens in the whole terminal, and you choose with the arrows: scan, see what to fix, see the AI of the project, or open the dashboard in the browser.
+The results are kept in `~/.veribom`, outside your project.
 
-The last command opens one HTML page. It works without a server and without the internet.
+<img src="docs/images/terminal-en.png" alt="veribom in the whole terminal, with a small pink krill: where the data goes, the models found, the flaws in the packages, the LGPD, and a menu of what to do." width="100%">
+
+The dashboard is one HTML page that works without a server and without the internet. If you prefer commands, use `veribom scan .` and `veribom dashboard`.
 
 ## What you see
 

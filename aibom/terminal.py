@@ -16,7 +16,7 @@ from aibom.compliance.priorities import ACT, MAX_ACTIONS, REVIEW, SOON
 from aibom.panel import SAFE_COMMAND, sentence
 from aibom.report import ai_use, contents, describe, gaps, text
 
-PINK, MARK = "#ff8fa0", "bold black on #ffe14d"
+PINK, MARK = "#ff8fa0", "bold #131313 on #ffe14d"
 COMMAND = "bold #e5b800"        # readable on a dark and on a light background
 LEVEL_COLOR = {ACT: "#e06c6c", SOON: "#f0c070", REVIEW: "#f0c070"}
 GOOD, UNKNOWN = "#7dd3b0", "#78b4f0"
@@ -76,6 +76,7 @@ _STEPS = {
 
 class Steps:
     """The step a scan is at. It leaves nothing behind, and prints nothing when nobody is looking."""
+    listener = None             # who else wants to know: the full-screen program
 
     def __init__(self, console: Console, name: str, lang: str, quiet: bool = False):
         self._name, self._pt, self._began = name, lang == "pt", time.monotonic()
@@ -87,6 +88,8 @@ class Steps:
         if self._step:
             self._done.append(self._step)
         self._step = _STEPS[step][not self._pt].format(detail)
+        if Steps.listener:
+            Steps.listener(self._step)
 
     def start(self) -> None:
         if self._on:

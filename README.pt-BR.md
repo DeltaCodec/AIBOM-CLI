@@ -25,13 +25,15 @@ atualizar primeiro e compara o que você declara para a LGPD com o que o código
 
 ```bash
 pip install veribom
-veribom scan .
-veribom dashboard
+veribom
 ```
 
-<img src="docs/images/terminal-pt.png" alt="O resultado no terminal, ao lado de um pequeno krill cor-de-rosa: para onde vão os dados, os modelos encontrados, as falhas nas bibliotecas, a LGPD e o próximo passo." width="100%">
+Ele abre no terminal inteiro, e você escolhe com as setas: escanear, ver o que corrigir, ver a IA do projeto ou abrir o painel no navegador.
+Os resultados ficam em `~/.veribom`, fora do seu projeto.
 
-O último comando abre uma página HTML. Ela funciona sem servidor e sem internet.
+<img src="docs/images/terminal-pt.png" alt="O veribom no terminal inteiro, com um pequeno krill cor-de-rosa: para onde vão os dados, os modelos encontrados, as falhas nas bibliotecas, a LGPD e um menu com o que fazer." width="100%">
+
+O painel é uma página HTML que funciona sem servidor e sem internet. Se preferir comandos, use `veribom scan .` e `veribom dashboard`.
 
 ## O que você vê
 

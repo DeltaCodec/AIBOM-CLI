@@ -34,6 +34,7 @@ dependencies = [
     "packaging>=24.0",
     "cvss>=3.6",
     "tomli>=2.0; python_version < '3.11'",
+    "textual>=1.0",
     "tree-sitter>=0.23",
     "tree-sitter-typescript>=0.23",
 ]

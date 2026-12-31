@@ -10,6 +10,8 @@ from typing import Optional
 import requests
 
 from aibom import __version__
+from aibom.scanner.family import NOT_READ, RELATIONS, Member, trace
+from aibom.scanner.training_summary import look_all, nearest
 
 HF_API_BASE = "https://huggingface.co/api/models"
 _REQUEST_TIMEOUT = 10
@@ -17,6 +19,9 @@ _RATE_LIMIT_DELAY = 0.5  # seconds between requests
 
 # Only allow model IDs matching HF's own naming rules: optional org/name or just name
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]*(/[A-Za-z0-9][A-Za-z0-9._\-]*)?$")
+
+# Names that a gateway also uses, of models with a page on the Hub
+_OPEN = re.compile(r"(?:google/(?:\w*gemma|flan|vit|bert|siglip)|openai/(?:whisper|clip|gpt-oss)|mistralai/[A-Z])")
 
 
 def _validate_model_id(model_id: str) -> bool:
@@ -36,7 +41,9 @@ class HFModelCard:
     base_model: Optional[str] = None
     base_model_relation: Optional[str] = None  # "finetune", "quantization", "merge", etc.
     training_datasets: list[str] = field(default_factory=list)
-    datasets_from: Optional[str] = None  # base model whose card declares training_datasets
+    origins: dict[str, str] = field(default_factory=dict)  # every model it was made from, and how
+    inherited: list[tuple[str, str]] = field(default_factory=list)  # (dataset, model of the line that declares it)
+    cited: list[tuple[str, str]] = field(default_factory=list)  # the same, for those only linked in the text of a page
     tags: list[str] = field(default_factory=list)
     pipeline_tag: Optional[str] = None
     library_name: Optional[str] = None
@@ -68,19 +75,42 @@ def enrich_models(models: list, quiet: bool = False) -> dict[str, HFModelCard]:
     return cards
 
 
-def inherit_training_datasets(cards: dict[str, HFModelCard], depth: int = 3) -> None:
-    """Fill in training_datasets from the closest base model that declares them.
+def trace_training(models: list, cards: dict[str, HFModelCard]) -> None:
+    """Follow each used model back to those it was made from, with what each one says of its training."""
+    def of_the_hub(m) -> bool:
+        return m.level != "option" and _validate_model_id(m.source_id) and (m.source == "huggingface" or bool(_OPEN.match(m.source_id)))
 
-    Most fine-tuned and quantized models say nothing about training data themselves.
-    """
-    for card in cards.values():
-        if card.training_datasets or not card.base_model or not _validate_model_id(card.base_model):
-            continue
-        for ancestor in resolve_lineage(card.base_model, depth):
-            if ancestor.training_datasets:
-                card.training_datasets = ancestor.training_datasets
-                card.datasets_from = ancestor.model_id
-                break
+    def read(name: str) -> Optional[Member]:
+        card = cards.get(name) or _fetch_model_card(name)
+        if not card:
+            return None
+        return Member(name, True, card.training_datasets, card.origins)
+
+    families = trace(sorted({m.source_id for m in models if of_the_hub(m)}), read)
+    pages = look_all({n for f in families.values() for n in f.members})
+    for name, family in families.items():
+        for n, member in family.members.items():
+            member.summary, member.read = pages[n].url, pages[n].state != NOT_READ
+            listed = {d.lower() for d in member.datasets}
+            member.cited = [d for d in pages[n].datasets if d.lower() not in listed]
+        family.settle()
+        if card := cards.get(name):
+            card.inherited = [(d, m.model) for m in family.members.values() if m.model != name for d in m.datasets]
+            card.cited = [(d, m.model) for m in family.members.values() if not m.copy for d in m.cited]
+    for m in models:
+        m.family = families.get(m.source_id) if of_the_hub(m) else None
+        m.training_summary = nearest(m.source_id, list(m.family.members), pages) if m.family else None
+
+
+def _origins(model_id: str, declared: object, tags: list) -> dict[str, str]:
+    """{model it was made from: how}. The Hub works out how, and writes it in the tags: base_model:finetune:org/name."""
+    how = {}
+    for tag in tags:
+        parts = str(tag).split(":", 2)
+        if len(parts) == 3 and parts[0] == "base_model" and parts[1] in RELATIONS:
+            how[parts[2]] = parts[1]
+    names = [d.get("name") if isinstance(d, dict) else d for d in (declared if isinstance(declared, list) else [declared])]
+    return {n: how.get(n, "") for n in names if _validate_model_id(n) and n != model_id}
 
 
 def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
@@ -103,6 +133,7 @@ def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
     tags = data.get("tags") or []
 
     base_model = card_data.get("base_model")
+    origins = _origins(model_id, base_model, tags)
     base_model_relation = None
     if isinstance(base_model, list):
         # newer card format: list of {name, relation}
@@ -115,6 +146,7 @@ def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
     datasets = card_data.get("datasets") or []
     if isinstance(datasets, str):
         datasets = [datasets]
+    datasets = [d for d in datasets if isinstance(d, str) and d] if isinstance(datasets, list) else []
 
     license_val = card_data.get("license") or data.get("license")
 
@@ -123,6 +155,7 @@ def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
         license=license_val,
         base_model=base_model,
         base_model_relation=base_model_relation,
+        origins=origins,
         training_datasets=datasets,
         tags=tags,
         pipeline_tag=data.get("pipeline_tag"),
@@ -132,30 +165,3 @@ def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
         private=data.get("private", False),
         raw=data,
     )
-
-
-def resolve_lineage(model_id: str, depth: int = 3) -> list[HFModelCard]:
-    """
-    Walk base_model chain up to `depth` hops.
-    Returns list ordered from the queried model to its root ancestor.
-    """
-    lineage: list[HFModelCard] = []
-    seen: set[str] = set()
-    current_id = model_id
-
-    for _ in range(depth):
-        if current_id in seen:
-            break
-        seen.add(current_id)
-        card = _fetch_model_card(current_id)
-        if not card:
-            break
-        lineage.append(card)
-        if not card.base_model or card.base_model == current_id:
-            break
-        if not _validate_model_id(card.base_model):
-            break
-        current_id = card.base_model
-        time.sleep(_RATE_LIMIT_DELAY)
-
-    return lineage

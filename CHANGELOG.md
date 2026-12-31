@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- For each Hugging Face model, what it and every model it was made from say about their training: the datasets they list, those that the text of their page says they were trained on, and the public summary the EU AI Act asks for. One sentence says whether it is declared along the whole line, in part or not at all, and the dashboard opens the line
+- The SPDX export says what each model descends from and what it was trained on
+
 ## [0.2.1] - 2026-12-31
 
 ### Added

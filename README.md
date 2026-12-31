@@ -90,6 +90,7 @@ The dashboard is one HTML page that works without a server and without the inter
 | **Who receives it** | The company, its country, the region the code asks for, and what the company publishes about where it processes the data |
 | **Files with personal data** | Columns of CSV, JSON, Parquet and SQL files, and whether the file is in Git |
 | **Packages** | Known flaws, the ones already used in attacks first, and the version that fixes them. Licenses too |
+| **What models were trained on** | For Hugging Face models, the datasets and the public summary that each one and the models it was made from declare |
 | **Model files and datasets** | Unsafe pickles, tampered files, EU AI Act risk class, origin of the training data |
 | **LGPD** | `veribom lgpd init` writes a draft. You answer, and each scan compares the answers with the code |
 

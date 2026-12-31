@@ -7,7 +7,6 @@ import pytest
 
 from aibom.compliance.gdpr import flag_gdpr
 from aibom.compliance.verdict import evaluate
-from aibom.scanner import hub
 from aibom.scanner.datasets import (
     _KNOWN_DATASET_META,
     Dataset,
@@ -182,20 +181,15 @@ def test_training_data_of_a_model_does_not_affect_the_verdict(minimal_bom):
     assert evaluate(minimal_bom).overall == "COMPLIANT"
 
 
-def test_training_data_is_inherited_from_the_base_model(monkeypatch):
-    base = HFModelCard(model_id="org/base", training_datasets=["c4"])
-    middle = HFModelCard(model_id="org/middle", base_model="org/base")
+def test_training_data_of_the_whole_line_counts():
     hub_cards = {
-        "org/chat": HFModelCard(model_id="org/chat", base_model="org/middle"),
+        "org/chat": HFModelCard(model_id="org/chat", training_datasets=["org/questions"], inherited=[("c4", "org/base")]),
         "org/silent": HFModelCard(model_id="org/silent"),
     }
-    monkeypatch.setattr(hub, "_RATE_LIMIT_DELAY", 0)
-    monkeypatch.setattr(hub, "_fetch_model_card",
-                        {"org/base": base, "org/middle": middle}.get)
-    hub.inherit_training_datasets(hub_cards)
-    assert hub_cards["org/chat"].datasets_from == "org/base"
     models = [SimpleNamespace(name=n, source_id=n) for n in hub_cards]
     assert get_provenance_gaps(models, hub_cards) == ["org/silent"]
+    found = {d.name: d.notes for d in enrich_datasets_from_model_cards([], models, hub_cards)}
+    assert found == {"org/questions": "Listed in org/chat model card", "c4": "Listed in the model card of org/base, base of org/chat"}
 
 
 @pytest.mark.parametrize("columns,sensitive", [

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>Português</b> · <a href="docs/reference.md">Referência (em inglês)</a> · <a href="CHANGELOG.md">Mudanças</a>
+  <a href="README.md">English</a> · <b>Português</b> · <a href="https://deltacodec.github.io/AIBOM-CLI/">Site</a> · <a href="docs/reference.md">Referência (em inglês)</a> · <a href="CHANGELOG.md">Mudanças</a>
 </p>
 
 <p align="center">

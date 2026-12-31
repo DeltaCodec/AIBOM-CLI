@@ -6,7 +6,8 @@
 *{box-sizing:border-box;margin:0}body{background:transparent}
 #hero{--bg:#f6f6f4;--ink:#131313;--soft:#5e5e5a;--code:#151515;--edge:transparent;width:1280px;height:560px;position:relative;overflow:hidden;border-radius:28px;background:var(--bg);color:var(--ink);font-family:SG;-webkit-font-smoothing:antialiased}
 .dark #hero{--bg:#1a1a19;--ink:#f3f3ef;--soft:#a5a59e;--code:#0c0c0b;--edge:#30302d}
-.logo{position:absolute;left:56px;top:44px;font-size:34px;font-weight:750;letter-spacing:-.045em}
+.logo{position:absolute;left:56px;top:40px;font-size:37px;font-weight:750;letter-spacing:-.045em;display:flex;align-items:center;gap:15px;line-height:1}.logo img{width:54px}.dark .logo img{outline:1px solid #30302d;border-radius:12px}
+.logo mark{display:inline;padding:0 .08em .05em;margin:0 0 0 .02em;background:#ffe14d;border-radius:.07em .16em .08em .13em}.logo mark::before{content:none}
 h1{position:absolute;left:56px;top:138px;width:630px;font-size:50px;line-height:1.18;font-weight:600;letter-spacing:-.03em}
 mark{background:none;color:#131313;position:relative;padding:0 .1em;margin:0 -.04em;isolation:isolate;white-space:nowrap;display:inline-block}
 mark::before{content:"";position:absolute;z-index:-1;inset:.12em -.02em -.03em;background:#ffe14d;border-radius:.05em .14em .07em .12em;transform:skewX(-3deg)}
@@ -15,7 +16,7 @@ p{position:absolute;left:56px;bottom:46px;width:560px;font-size:20.5px;line-heig
 .code header{color:#8d8d86;font-size:15.5px;padding:0 30px 22px}.code div{height:38px;display:flex;align-items:center;padding-left:30px;white-space:pre}
 .code i{font-style:normal;color:#77776f;width:40px}.code .hit{background:#ffe14d;color:#131313;margin-left:14px;padding-left:16px;border-radius:7px 0 0 7px;font-weight:500}.code .hit i{color:#131313}
 .tag{position:absolute;left:0;font:600 16px SG;background:var(--bg);color:var(--ink);border-radius:9px;padding:8px 13px;transform:translateX(calc(-100% + 10px));box-shadow:0 8px 24px -10px #000a}.dark .tag{background:#f3f3ef;color:#131313}
-</style><body><div id="hero"><span class="logo">veribom</span><h1></h1><p></p><div class="code"></div></div>
+</style><body><div id="hero"><div class="logo"><img src="../site/icon.svg" alt=""><span>veri<mark>bom</mark></span></div><h1></h1><p></p><div class="code"></div></div>
 <script>
 const q=new URLSearchParams(location.search),pt=q.get("lang")=="pt";if(q.get("theme")=="dark")document.body.className="dark";
 document.querySelector("#hero").lang=pt?"pt":"en";

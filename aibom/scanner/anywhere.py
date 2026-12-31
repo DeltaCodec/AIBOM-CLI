@@ -18,7 +18,7 @@ USED, OPTION, MENTIONED = "used", "option", "mentioned"
 
 _NOT_READ = {".md", ".mdx", ".rst", ".txt", ".lock", ".svg", ".css", ".scss", ".csv", ".tsv", ".map", ".log", ".po", ".xml", ".sum", ".jsonl", ".patch", ".diff", ".arb", ".xcstrings", ".strings"}
 _NOT_FILES = re.compile(r"(?:^|/)(?:package(?:-lock)?|tsconfig[\w.]*|composer|tokenizer\w*|vocab\w*|\w*CHANGELOG\w*|.*[.-]lock)\.(?:json|ya?ml)$|\.min\.\w+$|(?:^|/)(?:locales?|i18n|docs?)/", re.I)
-_NOT_THE_PRODUCT = re.compile(r"(?:^|/)(?:examples?|benchmarks?|bench|evals?|evaluation|notebooks?|\\w*Tests?|src/(?:test|androidTest))/|_test\.go$|Tests?\.(?:java|kt|cs|swift|php)$|_spec\.rb$|\.stories\.\w+$", re.I)
+_NOT_THE_PRODUCT = re.compile(r"(?:^|/)(?:examples?|benchmarks?|bench|evals?|evaluation|notebooks?|playwright|cypress|\\w*Tests?|src/(?:test|androidTest))/|_test\.go$|Tests?\.(?:java|kt|cs|swift|php)$|_spec\.rb$|\.stories\.\w+$", re.I)
 _PLAIN = {".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".example", ".properties", ".sample", ".tfvars"}      # a value needs no quotes
 _COMMANDS = {".sh", ".bash", ".ps1", ".bat", ".cmd", ".mk", ".service"}
 _COMMENT = re.compile(r"^\s*(?:#(?!!)|//|\*|/\*|<!--|--\s|;|\"\"\"|'''|rem\b)", re.I)
@@ -105,7 +105,7 @@ def _names(text: str) -> Iterator[tuple[str, int, int]]:
 
 def _how(name: str, before: str, whole: bool) -> str:
     """Why *name* is a model: the catalogue says so, it is a file of weights, or it is the value of a field that can only hold one."""
-    if name.endswith(("-", "_")):                     # "claude-3-" is the start of many
+    if name.endswith(("-", "_")) or catalog.is_other_thing(name):                     # "claude-3-" is the start of many
         return ""
     if how := catalog.known(name):
         return how

@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Models named in the address of a provider, in `ollama pull` and similar commands, in n8n workflows, in a `Modelfile`, in calls to Replicate, fal, Workers AI, Keras,
-  torchvision, timm, spaCy and others, and in settings and calls in Go, Java, Kotlin, Dart, Swift, C#, Rust, PHP and Ruby
+- Models are found in any language, by a catalogue of 44,000 that exist, which comes with veribom and works offline. A version newer than the catalogue is recognised by its family
+- Each call to an AI says which model it receives: identified, one of several, set outside the code, or not known, with the place in the code (`modelOfCalls`)
 
 ### Fixed
 

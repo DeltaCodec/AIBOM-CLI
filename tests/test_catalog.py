@@ -41,3 +41,17 @@ def test_command_address_and_weights(tmp_path):
     (tmp_path / "run.sh").write_text("ollama pull llama3.2:3b\n# ollama pull mistral\n")
     (tmp_path / "a.rs").write_text('let u = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";\nlet f = "Some-New-Thing-7B-Q4_K_M.gguf";')
     assert {m.name for m in find(tmp_path)} == {"llama3.2:3b", "gemini-2.0-flash", "Some-New-Thing-7B-Q4_K_M.gguf"}
+
+
+@pytest.mark.parametrize("text", ['json.dumps(body, model="x").encode("utf-8")', 'embed = load("bm25")'])
+def test_encodings_and_formulas(tmp_path, text):
+    (tmp_path / "a.py").write_text(text)
+    assert find(tmp_path) == []
+
+
+def test_a_minified_file_does_not_stop_the_scan(tmp_path):
+    import time
+    (tmp_path / "a.js").write_text('var model="gpt-4o-mini";' + 'a.b-c.d_e/f-g,"x",' * 20_000)
+    start = time.monotonic()
+    find(tmp_path)
+    assert time.monotonic() - start < 10

@@ -67,6 +67,7 @@ def _index() -> _Index:
 _NOT_A_FAMILY = {"int", "uint", "fp", "float", "bf", "base", "utf", "sha", "md", "bit", "text", "image", "audio", "video", "version", "model", "api", "test", "my", "new", "step", "stage", "epoch", "batch", "layer", "level", "part", "phase", "page", "run", "exp", "sample", "small", "large", "medium", "tiny"}
 
 
+_NOT_MODELS = {"bm25", "utf-8", "utf-16", "utf8", "sha-256", "sha256", "iso-8859-1", "latin-1", "md5", "h.264", "mp3", "mp4"}          # a formula for search, encodings
 # Programs and parts of them: "claude-code", "gemini-cli", "openai-api-key"
 _A_PROGRAM = {"code", "cli", "desktop", "sdk", "api", "agent", "agents", "app", "plugin", "server", "mcp", "client", "bot", "key", "proxy", "provider", "adapter", "service", "runtime", "local"}
 
@@ -80,13 +81,15 @@ def known(name: str) -> str:
     if len(tail) < 2 or not re.search(r"[a-z]{2}", tail) or not re.fullmatch(r"[\w.:+-]+", tail):
         return ""
     shape = _shape(tail)
-    if not shape or len(shape) < 2 or shape[-1] in _A_PROGRAM and "#" not in shape or shape[0] in _NOT_A_FAMILY and "#" in shape[1:2]:
+    if tail in _NOT_MODELS or not shape or len(shape) < 2 or shape[-1] in _A_PROGRAM and "#" not in shape or shape[0] in _NOT_A_FAMILY and "#" in shape[1:2]:
         return ""
     if tail in index.hosted or tail in index.tails:
         # "product-shot" is the name of somebody's model, and of many other things: without a number, it must be of a family
         numbered = shape[0] in index.roots and index.shapes.get((shape[0], "#"), 0) >= 5
         if "#" in shape or numbered or index.shapes.get(shape[:2], 0) >= 5:
             return "listed"
+    if "#" not in shape and index.shapes.get((shape[0], "#"), 0) >= 5 and index.shapes.get(shape[:2], 0) >= 5 and all(w in index.words for w in shape):
+        return "family"                                        # "bge-large", the short name of bge-large-en-v1.5
     # A family of open models that no company sells must be a large one, and say more than a number: "yolov8n"
     own = len(shape) > 2 and len(shape[0]) > 3 and index.shapes.get((shape[0], "#"), 0) >= 10
     if "#" not in shape or not own and shape[0] not in index.roots or shape[0] in _NOT_A_FAMILY or "+" in tail:
@@ -94,6 +97,10 @@ def known(name: str) -> str:
     # A new version or size of a family: it starts as others do, and the rest are words that models use
     start = next((end for end in range(len(shape), 1, -1) if index.shapes.get(shape[:end], 0) >= 2 and "#" in shape[:end]), 0)
     return "family" if start and all(w == "#" or w in index.words for w in shape[start:]) else ""
+
+
+def is_other_thing(name: str) -> bool:
+    return short(name) in _NOT_MODELS
 
 
 def listed_repo(name: str) -> bool:

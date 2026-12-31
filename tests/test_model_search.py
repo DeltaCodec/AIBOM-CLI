@@ -45,6 +45,7 @@ def test_any_language(tmp_path):
     (tmp_path / "a.go").write_text(go)
     found = search(str(tmp_path))
     assert [(a.state, a.models, a.line) for a in models_of_calls(found, [], {"a.go": go})] == [("likely", ["gpt-4o-mini"], 4)]
+    assert models_of_calls(found, [], {"c.go": "// It speaks to /chat/completions"}) == []
     assert models_of_calls(found, [], {"b.go": 'import "github.com/sashabaranov/go-openai"'}) == []          # importing is not calling
 
 
@@ -55,5 +56,5 @@ def test_what_the_call_says_itself(tmp_path):
 
 def test_line_of_the_report():
     calls = [{"state": "named"}, {"state": "likely"}, {"state": "choice"}, {"state": "setting", "file": "a.py", "line": 9, "setting": "CHAT_MODEL"}, {"state": "unknown", "file": "b.py", "line": 3}]
-    assert calls_line(calls, "pt") == "2 de 5 com o modelo identificado · 1 entre vários modelos · sem resposta em a.py:9 (CHAT_MODEL) (+1)"
-    assert calls_line(calls[:1], "en") == "1 of 1 with the model identified"
+    assert calls_line(calls, "pt") == "1 de 5 com o modelo confirmado · 1 com o modelo provável · 1 entre vários modelos · sem resposta em a.py:9 (CHAT_MODEL) (+1)"
+    assert calls_line(calls[:1], "en") == "1 of 1 with the model confirmed"

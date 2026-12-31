@@ -86,8 +86,11 @@ def calls_line(calls: list[dict], lang: str) -> str:
     pt = lang == "pt"
     missing = [c for c in calls if c["state"] in ("unknown", "setting")]
     several = sum(c["state"] == "choice" for c in calls)
-    one = len(calls) - len(missing) - several
-    parts = [f"{one} de {len(calls)} com o modelo identificado" if pt else f"{one} of {len(calls)} with the model identified"]
+    likely = sum(c["state"] == "likely" for c in calls)
+    one = len(calls) - len(missing) - several - likely
+    parts = [f"{one} de {len(calls)} com o modelo confirmado" if pt else f"{one} of {len(calls)} with the model confirmed"]
+    if likely:
+        parts.append(f"{likely} com o modelo provável" if pt else f"{likely} with a likely model")
     if several:
         parts.append(f"{several} entre vários modelos" if pt else f"{several} among several models")
     if missing:

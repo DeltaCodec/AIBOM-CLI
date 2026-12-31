@@ -9,7 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from . import catalog
-from .anywhere import MENTIONED, Named, find
+from .anywhere import _COMMENT, MENTIONED, Named, find
 from .model_names import OPTION, USED, ModelUse, _Graph, _reached, build_graph, given_at
 from .origins import TEST_FILE
 
@@ -84,7 +84,9 @@ def models_of_calls(found: Search, calls: list, unread: dict[str, str]) -> list[
     out = [_answer(found, c.file, c.line, c.provider, c.model, by_file, uses) for c in calls if not TEST_FILE.search(c.file)]
     covered = {c.file for c in out}
     for file, text in unread.items():
-        if file not in covered and not TEST_FILE.search(file) and (m := _CALLS.search(text)):
+        # Not in a comment, that only speaks of a call
+        m = next((m for m in _CALLS.finditer(text) if not _COMMENT.match(text[text.rfind("\n", 0, m.start()) + 1:])), None)
+        if m and file not in covered and not TEST_FILE.search(file):
             out.append(_answer(found, file, text.count("\n", 0, m.start()) + 1, "", None, by_file, uses))
     return out
 

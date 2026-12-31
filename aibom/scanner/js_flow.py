@@ -974,7 +974,7 @@ class _Project:
             if sum(len(fn.sent) for f in self.files.values() for fn in f.functions) == before:
                 break
         out = []
-        for fn, call, client, value in sinks + passed:
+        for i, (fn, call, client, value) in enumerate(sinks + passed):
             resolved = resolve_model_id(client.model) if client.model else None
             fields = {k: v for k, v in value.fields.items()}
             if fields and all(v.category in ("address", "online_id") for v in fields.values()):
@@ -985,7 +985,7 @@ class _Project:
                 file=fn.file.path, line=call.start_point[0] + 1, provider=client.provider,
                 country=_COUNTRY.get(client.provider), model=client.model,
                 floating_alias=resolved.floating_alias if resolved and resolved.resolved else None,
-                content=content, fields=list(fields.values()), origins=list(value.origins.values()), host=client.host))
+                content=content, fields=list(fields.values()), origins=list(value.origins.values()), host=client.host, passes_on=i >= len(sinks)))
             if content == "undetermined":
                 connected = self._connected(fn)
                 if connected or value.named:

@@ -101,12 +101,14 @@ def _is_api(url: str) -> bool:
     return host != "openrouter.ai" or "/api" in url
 
 
-def project_files(root: Path, suffixes: set[str]):
+def project_files(root: Path, suffixes: set[str], *names_too: re.Pattern):
+    """The files with one of the *suffixes*, or whose path matches one of *names_too*."""
     for folder, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d not in {"dist", "build", ".next", "vendor"})
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and (d not in {"dist", "build", ".next", "vendor"} or d == "build" and (Path(folder) / d / "__init__.py").is_file()))
         for name in sorted(names):
             path = Path(folder) / name
-            if path.suffix.lower() in suffixes and not name.endswith((".min.js", ".d.ts")) and not path.is_symlink():
+            wanted = path.suffix.lower() in suffixes or any(p.search(name) for p in names_too)
+            if wanted and not name.endswith((".min.js", ".d.ts")) and not path.is_symlink():
                 try:
                     if path.stat().st_size <= _MAX_BYTES:
                         yield path, path.relative_to(root).as_posix()

@@ -23,7 +23,7 @@ _TEXT = {
         NOT_VERIFIED: "VERIFICAÇÃO INCOMPLETA", COMPLIANT: "NADA PENDENTE NO QUE FOI VERIFICADO",
         ACT: "urgente", SOON: "em breve", REVIEW: "revisar",
         "nothing": "Nada a fazer nos pontos verificados.",
-        "libraries": "Bibliotecas", "models": "Modelos",
+        "libraries": "Bibliotecas", "models": "Modelos", "calls": "Chamadas de IA",
         "datasets": "Datasets", "personal": "Dados pessoais", "flaws": "Falhas conhecidas",
         "licenses": "Licenças", "lgpd": "LGPD", "none": "nenhum encontrado",
     },
@@ -32,7 +32,7 @@ _TEXT = {
         COMPLIANT: "NOTHING PENDING IN WHAT WAS CHECKED",
         ACT: "urgent", SOON: "soon", REVIEW: "review",
         "nothing": "Nothing to do in the points checked.",
-        "libraries": "Packages", "models": "Models",
+        "libraries": "Packages", "models": "Models", "calls": "Calls to AI",
         "datasets": "Datasets", "personal": "Personal data", "flaws": "Known flaws",
         "licenses": "Licenses", "lgpd": "LGPD", "none": "none found",
     },
@@ -79,6 +79,25 @@ def default_language() -> str:
         if os.environ.get(name):
             return "pt" if os.environ[name].lower().startswith("pt") else "en"
     return "en"
+
+
+def calls_line(calls: list[dict], lang: str) -> str:
+    """How many calls to an AI have a known model, and where the first one without it is. What is missing is never left out."""
+    pt = lang == "pt"
+    missing = [c for c in calls if c["state"] in ("unknown", "setting")]
+    several = sum(c["state"] == "choice" for c in calls)
+    likely = sum(c["state"] == "likely" for c in calls)
+    one = len(calls) - len(missing) - several - likely
+    parts = [f"{one} de {len(calls)} com o modelo confirmado" if pt else f"{one} of {len(calls)} with the model confirmed"]
+    if likely:
+        parts.append(f"{likely} com o modelo provável" if pt else f"{likely} with a likely model")
+    if several:
+        parts.append(f"{several} entre vários modelos" if pt else f"{several} among several models")
+    if missing:
+        c = missing[0]
+        where = f"{c['file']}:{c['line']}" + (f" ({c['setting']})" if c.get("setting") else "") + (f" (+{len(missing) - 1})" if len(missing) > 1 else "")
+        parts.append(f"sem resposta em {where}" if pt else f"no answer at {where}")
+    return " · ".join(parts)
 
 
 def text(key: str, lang: str) -> str:
@@ -294,6 +313,8 @@ def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
         shown = ", ".join(e["name"] for e in models[:4]) + (f" (+{len(models) - 4})" if len(models) > 4 else "")
         more = f"{_count(options, 'opção para escolher', 'opções para escolher')}" if pt else f"{_count(options, 'option', 'options')} to choose from"
         out.append((t["models"], " · ".join(x for x in (shown, more if options else "") if x)))
+    if calls := bom.get("modelOfCalls"):
+        out.append((t["calls"], calls_line(calls, lang)))
     files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
     if files:
         columns = list(dict.fromkeys(c["column"] for f in files for c in f["personalColumns"]))

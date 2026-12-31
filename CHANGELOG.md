@@ -9,8 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Models are found in any language, by a catalogue of 44,000 that exist, which comes with veribom and works offline. A version newer than the catalogue is recognised by its family
+- Each call to an AI says which model it receives: identified, one of several, set outside the code, or not known, with the place in the code (`modelOfCalls`)
 - For each Hugging Face model, what it and every model it was made from say about their training: the datasets they list, those that the text of their page says they were trained on, and the public summary the EU AI Act asks for. One sentence says whether it is declared along the whole line, in part or not at all, and the dashboard opens the line
 - The SPDX export says what each model descends from and what it was trained on
+
+### Fixed
+
+- A dataset or a Space downloaded from Hugging Face is no longer listed as a model
 
 ## [0.2.1] - 2026-12-31
 

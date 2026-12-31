@@ -264,8 +264,12 @@ The main output contains:
 A model of Hugging Face has two more fields:
 
 - `trainingLine` — what the model and those it was made from say of their training. `models` starts with the model itself, and each one has a `state`
-  (`declares`, `silent` or `not read`), its `datasets`, the `summary` it publishes, the models it was `madeFrom` and how, and `copy` when it is only
+  (`declares`, `silent` or `not read`), its `datasets`, those only `citedInText` as training data, the `summary` it publishes, the models it was `madeFrom` and how, and `copy` when it is only
   another format of the same model. `verdict` is `all`, `part`, `none` or `not read`; `cut` says that the line was longer than 8 generations or 30 models
 - `trainingSummary` — the public summary of training content, of the model or of the closest one it was made from: `published`, `not found` or `not read`, and when it was checked
 
 It is what the authors wrote on Hugging Face, and it cannot be checked that it is all they used.
+A page that describes several models at once may give one of them data that was only for another.
+
+With `--spdx`, the same goes out in the words of the standard: `trainedOn` (marked `incomplete`), `descendantOf`, `hasVariant` for a copy, and the public summary
+as `documentation`. The models that others were made from are listed too, outside what the project contains.

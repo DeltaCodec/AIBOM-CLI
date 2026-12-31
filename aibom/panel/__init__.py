@@ -368,7 +368,7 @@ def _training(model: dict) -> dict | None:
         for i, origin in enumerate(m.get("madeFrom") or {}):
             add(origin, side or i > 0)                         # the first origin goes on with the line, the others join it here
         url = str(m.get("summary") or "")
-        rows.append({"model": name, "side": side, "state": m["state"], "datasets": [str(d) for d in m.get("datasets", [])], "copy": bool(m.get("copy")),
+        rows.append({"model": name, "side": side, "state": m["state"], "datasets": [str(d) for d in (*m.get("datasets", []), *m.get("citedInText", []))], "copy": bool(m.get("copy")),
                      "summary": url if url.startswith(("https://", "http://")) else ""})
     add(line["models"][0]["model"], False)
     texts = [family.brief(line, "pt"), family.brief(line, "en")]

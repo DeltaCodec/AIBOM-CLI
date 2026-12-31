@@ -36,20 +36,29 @@ def is_copy(model: str, origin: str) -> bool:
 class Member:
     model: str
     read: bool = False
-    datasets: list[str] = field(default_factory=list)
+    datasets: list[str] = field(default_factory=list)          # in the field of the page made for them
     origins: dict[str, str] = field(default_factory=dict)      # {model it was made from: how, one of RELATIONS or ""}
     summary: str = ""                                           # address of its public summary of training content
     copy: bool = False                                          # the same model in another format: it was not trained again
+    cited: list[str] = field(default_factory=list)             # only linked in its text, as something it was trained on
 
     @property
     def state(self) -> str:
-        return DECLARES if self.datasets or self.summary else SILENT if self.read else NOT_READ
+        return DECLARES if self.datasets or self.cited or self.summary else SILENT if self.read else NOT_READ
 
 
 @dataclass
 class Family:
     members: dict[str, Member]                                  # the first is the model itself
     cut: bool = False                                           # there were more than are kept here
+
+    def settle(self) -> None:
+        """Tell the copies, once what each page says is known."""
+        for m in self.members.values():
+            parents = [self.members[o] for o in m.origins if o in self.members]
+            converted = bool(m.origins) and all(how == "quantized" and is_copy(m.model, o) for o, how in m.origins.items())
+            # A converted copy often repeats the data of the original. If it says more than the original does, that is worth keeping
+            m.copy = converted and any(p.read for p in parents) and {d.lower() for d in (*m.datasets, *m.cited)} <= {d.lower() for p in parents for d in (*p.datasets, *p.cited)}
 
     @property
     def trained(self) -> list[Member]:
@@ -62,7 +71,7 @@ class Family:
 
     def as_dict(self) -> dict:
         return {"verdict": self.verdict, **({"cut": True} if self.cut else {}), "models": [
-            {"model": m.model, "state": m.state, **({"datasets": m.datasets} if m.datasets else {}), **({"madeFrom": m.origins} if m.origins else {}),
+            {"model": m.model, "state": m.state, **({"datasets": m.datasets} if m.datasets else {}), **({"citedInText": m.cited} if m.cited else {}), **({"madeFrom": m.origins} if m.origins else {}),
              **({"summary": m.summary} if m.summary else {}), **({"copy": True} if m.copy else {})} for m in self.members.values()]}
 
 
@@ -89,12 +98,9 @@ def _family(name: str, known: dict[str, Member]) -> Family:
             continue
         members[one] = known[one]
         line += known[one].origins
-    for m in members.values():
-        parents = [members[o] for o in m.origins if o in members]
-        converted = bool(m.origins) and all(how == "quantized" and is_copy(m.model, o) for o, how in m.origins.items())
-        # A converted copy often repeats the data of the original. If it says more than the original does, that is worth keeping
-        m.copy = converted and any(p.read for p in parents) and set(m.datasets) <= {d for p in parents for d in p.datasets}
-    return Family(members, cut)
+    family = Family(members, cut)
+    family.settle()
+    return family
 
 
 _T = {
@@ -115,7 +121,7 @@ def sentence(line: dict, lang: str) -> str:
     def say(key: str, *a, **k) -> str:
         return _T[key][lang == "en"].format(*a, **k)
     trained = [m for m in line["models"] if not m.get("copy")]
-    n = len({d for m in trained for d in m.get("datasets", [])})
+    n = len({d for m in trained for d in (*m.get("datasets", []), *m.get("citedInText", []))})
     if line["verdict"] in (NONE, NOT_READ):
         return say("alone" if line["verdict"] == NONE and len(trained) == 1 else line["verdict"])
     # Who starts the line comes first: most of what a model knows was learned there
@@ -148,7 +154,7 @@ def brief(line: dict, lang: str) -> tuple[str, str]:
     """What fits in a row of a list, and the title of its details."""
     en = lang == "en"
     trained = [m for m in line["models"] if not m.get("copy")]
-    n, total = len({d for m in trained for d in m.get("datasets", [])}), len(trained)
+    n, total = len({d for m in trained for d in (*m.get("datasets", []), *m.get("citedInText", []))}), len(trained)
     papers = len({m["summary"] for m in trained if m.get("summary")})
     paper = ("Public training summary" if en else "Resumo público do treino") if papers == 1 else f"{papers} public summaries" if en else f"{papers} resumos públicos"
     sets = f"{n} dataset{'s' * (n != 1)}"

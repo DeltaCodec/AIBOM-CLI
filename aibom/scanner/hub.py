@@ -43,6 +43,7 @@ class HFModelCard:
     training_datasets: list[str] = field(default_factory=list)
     origins: dict[str, str] = field(default_factory=dict)  # every model it was made from, and how
     inherited: list[tuple[str, str]] = field(default_factory=list)  # (dataset, model of the line that declares it)
+    cited: list[tuple[str, str]] = field(default_factory=list)  # the same, for those only linked in the text of a page
     tags: list[str] = field(default_factory=list)
     pipeline_tag: Optional[str] = None
     library_name: Optional[str] = None
@@ -90,8 +91,12 @@ def trace_training(models: list, cards: dict[str, HFModelCard]) -> None:
     for name, family in families.items():
         for n, member in family.members.items():
             member.summary, member.read = pages[n].url, pages[n].state != NOT_READ
+            listed = {d.lower() for d in member.datasets}
+            member.cited = [d for d in pages[n].datasets if d.lower() not in listed]
+        family.settle()
         if card := cards.get(name):
             card.inherited = [(d, m.model) for m in family.members.values() if m.model != name for d in m.datasets]
+            card.cited = [(d, m.model) for m in family.members.values() if not m.copy for d in m.cited]
     for m in models:
         m.family = families.get(m.source_id) if of_the_hub(m) else None
         m.training_summary = nearest(m.source_id, list(m.family.members), pages) if m.family else None

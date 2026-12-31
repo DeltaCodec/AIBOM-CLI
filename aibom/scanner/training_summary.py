@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 import requests
 
 from aibom import __version__
+from aibom.scanner import cited_data
 
 PAGE = "https://huggingface.co/{}/raw/main/README.md"
 PUBLISHED, NOT_FOUND, NOT_READ = "published", "not found", "not read"
@@ -26,6 +27,7 @@ class TrainingSummary:
     state: str
     url: str = ""
     model: str = ""           # the page where it was found: the model itself or the one it was made from
+    datasets: tuple[str, ...] = ()       # those the text of the page says it was trained on
 
     def as_dict(self, checked: str) -> dict:
         return {"state": self.state, **({"url": self.url, "foundIn": self.model} if self.url else {}), "checked": checked}
@@ -99,7 +101,8 @@ def look(model: str) -> TrainingSummary:
     if page is None:
         return TrainingSummary(NOT_READ)
     url = find(page, f"https://huggingface.co/{model}")
-    return TrainingSummary(PUBLISHED, url, model) if url else TrainingSummary(NOT_FOUND)
+    cited = tuple(cited_data.find(page))
+    return TrainingSummary(PUBLISHED, url, model, cited) if url else TrainingSummary(NOT_FOUND, datasets=cited)
 
 
 def look_all(models: Iterable[str]) -> dict[str, TrainingSummary]:

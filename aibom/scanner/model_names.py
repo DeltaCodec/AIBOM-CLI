@@ -28,9 +28,17 @@ _FAMILY = re.compile(
     r"rerank-|grok-|kimi-|moonshot-|glm-\d|chatglm|yi-\d|baichuan|internlm|falcon-|starcoder|bloom[z-]|flan-|t5-|(?:distil|ro|de|al|mo[bd]ern)?berta?[-\d]|bert-|"
     r"distil|electra-|xlm-|xlnet-|bart-|all-(?:minilm|mpnet|distilroberta)|paraphrase-|multi-qa|msmarco|bge-|gte-|(?:multilingual-)?e5-|nomic-embed|mxbai|jina-|"
     r"snowflake-arctic|voyage-|stable-(?:diffusion|video|audio|code)|sdxl|sd-turbo|sd3|flux[.-]|dreamshaper|z-image|kandinsky|segformer|sam2?[-.]|clip-vit|vit-|"
-    r"blip|siglip|detr-|yolo|dinov|wav2vec|hubert-|parakeet|canary-|bark-|xtts|kokoro|speecht5|musicgen|minimax-|abab|ernie-|hunyuan|doubao-|sonar(?:-|$)|"
+    r"blip|siglip|detr-|d-?fine-|rf-?detr|yolo|dinov|wav2vec|hubert-|parakeet|canary-|bark-|xtts|kokoro|speecht5|musicgen|minimax-|abab|ernie-|hunyuan|doubao-|sonar(?:-|$)|"
     r"nova-(?:\d|lite|pro|micro|sonic)|eleven_|aura-|scribe_|sabi[aá]|smollm|smolvlm|olmo|granite|nemotron|solar-|zephyr|vicuna|openhermes|hermes-|orca-|llava|moondream|minicpm)",
     re.I)
+# A name with no number needs more than the family: "deepseek-chat" is a model, "deepseek-response" is not
+_NO_NUMBER = re.compile(r"[a-z]+(?:[-_:](?:chat|coder?|reasoner|large|small|medium|tiny|base|mini|nano|micro|latest|pro|flash|lite|turbo|max|plus|long|vl|vision|embed|embedding|"
+                        r"text|instruct|preview|beta|fast|free|image|exp|multilingual|english|uncased|cased|nemo|cn|it|audio|realtime|oss|sonic|omni|m|s|l|x|n|r|a))+(?:-v)?", re.I)
+_BEDROCK = re.compile(r"(?:[a-z]{2,6}\.)?(?:anthropic|amazon|meta|mistral|cohere|deepseek|qwen|openai|google|ai21|stability)\.(?=[a-z])")
+_SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo)?|turbo")
+# What a library uses when the project names no model
+_DEFAULTS = {"OpenAIEmbeddings": "text-embedding-ada-002", "ChatOpenAI": "gpt-3.5-turbo", "HuggingFaceEmbeddings": "sentence-transformers/all-mpnet-base-v2",
+             "AudioTagging": "Cnn14"}
 _SHAPE = re.compile(r"[A-Za-z@][\w.:/@+-]{1,110}")
 _HUB = re.compile(r"[A-Za-z0-9][\w.-]{1,60}/[A-Za-z0-9][\w.-]{2,90}")
 _NOT_A_NAME = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
@@ -73,6 +81,8 @@ class _Graph:
     defined: set[str] = field(default_factory=set)
     params: dict[str, list[str]] = field(default_factory=dict)
     calls: list[tuple] = field(default_factory=list)
+    sizes: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))   # identifier: the sizes ("base") it may hold
+    whisper: dict[str, str] = field(default_factory=dict)                              # the uses that take a size of Whisper
 
 
 def _id(name: str) -> str:
@@ -90,7 +100,9 @@ def looks_like_model(text: str, hub: bool = False) -> bool:
     """*hub*: also accept any "owner/name", for a place that is known to hold a model."""
     if not text or text.endswith(":") or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
         return False
-    tail = _split(text)
+    tail = _split(_BEDROCK.sub("", text))
+    if not re.search(r"\d", tail) and "/" not in text and not _NO_NUMBER.fullmatch(tail):
+        return False
     known = _FAMILY.match(tail) and (re.search(r"[\d/:-]", text) is not None) and not re.fullmatch(r"[a-z]+[-_](?:api|key|models?|service|client|provider|server|runtime|code|cli|cpp|cn|io|ai|cloud|local|agent|tool|proxy)", tail, re.I)
     return bool(known) or hub and bool(_HUB.fullmatch(text)) and bool(re.search(r"\d|-", tail))
 
@@ -194,6 +206,8 @@ def _python(source: str, file: str, g: _Graph) -> None:
             name = last(node.func)
             given = [("", i, a) for i, a in enumerate(node.args)] + [(k.arg or "", -1, k.value) for k in node.keywords]
             g.calls.append((name, file, node.lineno, [(key, i, list(values(a))) for key, i, a in given], _whisper(node, last)))
+        elif isinstance(node, ast.List) and [x.value for x in node.elts[:2] if isinstance(x, ast.Constant)] in (["ollama", "run"], ["ollama", "pull"]) and len(node.elts) > 2:
+            g.calls.append(("", file, node.lineno, [("model", -1, list(values(node.elts[2])))], False))
         elif isinstance(node, ast.Dict):
             keys = {k.value: v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)}
             for k, v in keys.items():
@@ -217,6 +231,8 @@ def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -
             g.sources[_id(target)].add(_id(text))
     elif looks_like_model(text, hub=bool(_MODEL_WORD.search(target))):
         g.names[_id(target)].append((text, file, *rest))
+    elif _SIZE.fullmatch(text) and _MODEL_WORD.search(target + "model" * ("whisper" in target.lower())):
+        g.sizes[_id(target)].append((f"whisper-{text}", file, *rest))
 
 
 # ── JavaScript and TypeScript ─────────────────────────────────────────────────
@@ -414,6 +430,8 @@ def _connect(g: _Graph) -> None:
     """Join the arguments of each call: to the parameters of a function of the project, or, in a library, to a use."""
     for name, file, line, given, whisper in g.calls:
         inside = name in g.defined
+        if name in _DEFAULTS and not inside and not any(k.lower() in _MODEL_ARGS | {"", "checkpoint_path"} for k, _, found in given if k != "checkpoint_path"):
+            g.direct.append((_DEFAULTS[name], file, line, False))
         params = g.params.get(name, [])
         for key, position, found in given:
             if inside:
@@ -429,19 +447,28 @@ def _connect(g: _Graph) -> None:
                 if kind == "id":
                     if _id(text) not in _COMMON:
                         g.sinks.setdefault(_id(text), at)
-                elif whisper and re.fullmatch(r"tiny|base|small|medium|large(?:-v\d)?|turbo|(?:tiny|base|small|medium)\.en", text):
+                        if whisper:
+                            g.whisper.setdefault(_id(text), at)
+                elif whisper and _SIZE.fullmatch(text):
                     g.direct.append((f"whisper-{text}", file, *rest))
                 elif looks_like_model(text, hub=True):
                     g.direct.append((text, file, *rest))
 
 
-def _reached(g: _Graph) -> list[ModelUse]:
-    seen, queue = dict(g.sinks), list(g.sinks)
+def _back(g: _Graph, uses: dict[str, str]) -> dict[str, str]:
+    seen, queue = dict(uses), list(uses)
     while queue:
         for source in g.sources.get(here := queue.pop(0), ()):
             if source not in seen:
                 seen[source] = seen[here]
                 queue.append(source)
+    return seen
+
+
+def _reached(g: _Graph) -> list[ModelUse]:
+    seen = _back(g, g.sinks)
+    for ident in _back(g, g.whisper):
+        g.names[ident] += g.sizes.get(ident, [])
     per_file: dict[str, set[str]] = defaultdict(set)
     for found in [*g.names.values(), g.direct]:
         for name, file, *_ in found:
@@ -453,7 +480,7 @@ def _reached(g: _Graph) -> list[ModelUse]:
             together[ident, file].add(name.lower())
 
     def add(name: str, file: str, line: int, many: bool, at: str) -> None:
-        if len(per_file[file]) > _CATALOGUE:
+        if many and len(per_file[file]) > _CATALOGUE:
             return
         key = name.lower().removesuffix(":latest")
         use = ModelUse(name.removesuffix(":latest"), OPTION if many else USED, file, line, at)

@@ -22,15 +22,15 @@ _NOT_THE_PRODUCT = re.compile(r"(?:^|/)(?:examples?|benchmarks?|bench|evals?|eva
 _PLAIN = {".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".example", ".properties", ".sample", ".tfvars"}      # a value needs no quotes
 _COMMANDS = {".sh", ".bash", ".ps1", ".bat", ".cmd", ".mk", ".service"}
 _COMMENT = re.compile(r"^\s*(?:#(?!!)|//|\*|/\*|<!--|--\s|;|\"\"\"|'''|rem\b)", re.I)
-_QUOTED = re.compile(r"""(["'`])((?:(?!\1)[^\\\n]|\\.){2,400}?)\1""")
+_QUOTED = re.compile(r"""(["'`])((?:(?!\1)[^\\\n]|\\.){0,400}?)\1""")
 _VALUE = re.compile(r"""^\s*(?:export\s+|-\s+|ENV\s+|ARG\s+)?["']?[\w.-]*["']?\s*[:=]\s*["']?([\w@][\w.:/@+-]+)|^\s*-\s+["']?([\w@][\w.:/@+-]+)["']?\s*$|[{,]\s*\w+:\s*["']?([\w@][\w.:/@+-]+)""")
 _NAME = re.compile(r"@?[A-Za-z0-9][\w.:/@+-]{1,110}")
-_FILE = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|exe|zip|gz|wav|mp3|mp4)$", re.I)
+_FILE = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|ps1|bat|cmd|exe|zip|gz|wav|mp3|mp4)$", re.I)
 
 # What the line does with the name, in the words that every language uses
 _COMPARES = re.compile(r"[!=]==?\s*$|(?:contains|includes|starts_?with|ends_?with|has_?(?:prefix|suffix)|equals|matches|index_?of|replace\w*|test|match|split|strip|in)\s*\(?\s*\[?\s*$|\bcase\s*$|\bin\s*\(\s*$", re.I)
 _TABLE = re.compile(r"^\s*(?::(?!:)|=>|\]\s*=|\)\s*=>)")                                                      # "gpt-4o": 2.5 is a table about models
-_FIELD = re.compile(r"(?:model|modelo|llm|embed\w*|checkpoint|repo(?:_?id)?|engine|deployment)(?:_?(?:id|name|path|file|dir|slug|version))?[\"'\])]*\s*(?::\s*\w+\s*=|:?=>?|:|\(|,|\|\||\?\?)\s*[^\"'`]{0,60}$", re.I)
+_FIELD = re.compile(r"(?:model|ckpt|modelo|llm|embed\w*|checkpoint|repo(?:_?id)?|engine|deployment)(?:_?(?:id|name|path|file|dir|slug|version))?[\"'\])]*\s*(?::\s*\w+\s*=|:?=>?|:|\(|,|\|\||\?\?)\s*[^\"'`]{0,60}$", re.I)
 _PROSE = re.compile(r"placeholder|help|description|tooltip|label|example|e\.g\.|title|log(?:ger)?\.|print|console\.", re.I)
 
 
@@ -40,8 +40,8 @@ _RUNS = re.compile(r"\b(?:ollama|llama-server|vllm|mlx_lm\S*|hf|huggingface-cli|
 _WEIGHTS = re.compile(r"[\w./-]*[A-Za-z]{3}[\w.-]*\.(?:gguf|onnx|tflite|safetensors|pth?|bin)", re.I)
 _COMMON_WEIGHTS = re.compile(r"(?!.*\.gguf$)(?!.*(?:ggml|yolo|sam|resnet)[\w-]*\d)(?:(?:model|encoder|decoder|tokenizer|best|last|final|epoch|checkpoint|ckpt|output|test|my|unet|vae|embedding|classifier|detector|adapter|lora|weights?|pytorch|\w*_?(?:best|last|final|run|exp)\d*)"
                              r"(?:[_.-].*)?\.|[^\d]*\.(?:pth?|bin|safetensors)$|.*\.bin$)", re.I)
-_SLUG = re.compile(r"(?=[^\d]*\d)(?:[\w.-]+/)?[A-Za-z][A-Za-z0-9]*(?:[-._:][A-Za-z0-9]+)+|[A-Za-z][\w.-]+/(?=[\w.-]*[\d-])[A-Za-z][\w.-]+")
-_NOT_A_SLUG = re.compile(r"^(?:models?|data|datasets?|weights|checkpoints|outputs?|runs|assets|src|\.)/|https?:|localhost|\d+\.\d+\.\d+\.\d+|\.(?:com|org|io|ai|net|dev)\b|:\d{4,5}$|^(?:your|my|the|some|test|mock|fake|dummy)[-_/]", re.I)
+_SLUG = re.compile(r"(?=[^\d]*\d)(?:[\w.-]+/)?[a-z][A-Za-z0-9]*(?:[-._:][A-Za-z0-9]+)+|[A-Za-z][\w.-]+/(?=[\w.-]*[\d-])[A-Za-z][\w.-]+")
+_NOT_A_SLUG = re.compile(r"^(?:models?|data|datasets?|weights|checkpoints|outputs?|runs|saves|merged|assets|src|\.)/|https?:|localhost|\d+\.\d+\.\d+\.\d+|\.(?:com|org|io|ai|net|dev)\b|:\d{4,5}$|^(?:your|my|the|some|test|mock|fake|dummy)[-_/]", re.I)
 
 
 @dataclass
@@ -87,22 +87,26 @@ def _values(line: str, plain: bool, command: bool) -> Iterator[tuple[int, int, s
 
 def _names(text: str) -> Iterator[tuple[str, int, int]]:
     """(name, start, end) of what may be a model in a value: all of it, or a part of an address, a command or a file path."""
-    if _NAME.fullmatch(text) and not _FILE.search(text):
+    if _NAME.fullmatch(text) and not _FILE.search(text) and "://" not in text:
         yield text, 0, len(text)
         if "/" not in text:
             return
     for m in re.finditer(r"[^?&=\s,;|\"'`(){}\[\]\\<>$]+", text):
         at, before = m.start(), ""
         for piece in m[0].split("/"):
-            name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", piece, flags=re.I).rstrip(".:")
+            name = re.sub(r"^[A-Z][A-Z0-9_]+:-?", "", piece)                    # ${CHAT_MODEL:gpt-4o}
+            name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", name, flags=re.I).rstrip(".:")
             if _NAME.fullmatch(name) and not _FILE.search(name):
                 pair = f"{before}/{name}"
-                yield (pair, at - len(before) - 1, at + len(name)) if before and catalog.listed_repo(pair) else (name, at, at + len(name))
+                skipped = piece.find(name)
+                yield (pair, at - len(before) - 1, at + len(name)) if before and catalog.listed_repo(pair) else (name, at + skipped, at + skipped + len(name))
             at, before = at + len(piece) + 1, piece
 
 
 def _how(name: str, before: str, whole: bool) -> str:
     """Why *name* is a model: the catalogue says so, it is a file of weights, or it is the value of a field that can only hold one."""
+    if name.endswith(("-", "_")):                     # "claude-3-" is the start of many
+        return ""
     if how := catalog.known(name):
         return how
     if _WEIGHTS.fullmatch(name) and not _COMMON_WEIGHTS.match(name.rsplit("/", 1)[-1]):
@@ -112,8 +116,15 @@ def _how(name: str, before: str, whole: bool) -> str:
     return ""
 
 
-def _role(before: str, after: str, neighbours: int) -> str:
-    if _COMPARES.search(before) or _TABLE.match(after) or _PROSE.search(before[-40:]):
+# if any(tag in model for tag in ("gemma-4", "qwen3")), ["gpt-4o", "o3"].includes(model)
+_ONE_OF = re.compile(r"\bin\s*[(\[{][^)\]}]*$|\b(?:contains|includes|matches|starts_?with|ends_?with|has_?(?:prefix|suffix))\w*\s*\([^)]*$|\b(?:echo|printf|Write-Host)\b[^;&|]*$", re.I)
+_IS_ONE_OF = re.compile(r"^[^\]]*\]\s*\.(?:includes|some|find|indexOf|contains)\b")
+
+
+def _role(before: str, after: str, neighbours: int, sentence: bool, key: bool) -> str:
+    if _ONE_OF.search(before) or _IS_ONE_OF.match(after):
+        return MENTIONED
+    if _COMPARES.search(before) or key or _PROSE.search(before[-40:]):
         return MENTIONED
     if _RUNS.search(before[-60:]):
         return USED
@@ -121,7 +132,7 @@ def _role(before: str, after: str, neighbours: int) -> str:
         return OPTION
     if _FIELD.search(before):
         return USED
-    return MENTIONED if re.search(r"\w \w+ \w", before[-25:]) or re.match(r"[,.]? \w+ \w", after) else OPTION          # in the middle of a sentence
+    return MENTIONED if sentence else OPTION
 
 
 def find(project: str | Path) -> list[Named]:
@@ -133,8 +144,10 @@ def find(project: str | Path) -> list[Named]:
             continue
         plain = path.suffix.lower() in _PLAIN or path.name.startswith((".env", "Modelfile"))
         command = path.suffix.lower() in _COMMANDS or path.name.startswith(("Dockerfile", "Makefile", "Procfile", "Modelfile"))
-        found: list[tuple[int, str, str, str, str]] = []          # (line, name, what is before it, what is after it, how)
+        found: list[tuple[int, str, str, str, str, bool]] = []          # (line, name, what is before it, what is after it, how, in a sentence)
         text_of = read(path)
+        if path.suffix == ".rs":
+            text_of = re.split(r"(?m)^\s*#\[cfg\(test\)\]", text_of)[0]          # its tests are in the same file
         whisper = "whisper" in text_of.lower()
         for n, line in enumerate(text_of.splitlines(), 1):
             if len(line) > 100_000 or _COMMENT.match(line) or not re.search(r"[a-z]{2}", line, re.I):
@@ -147,10 +160,13 @@ def find(project: str | Path) -> list[Named]:
                     else:
                         how = _how(name, before, len(name) == len(text))
                     if how:
-                        found.append((n, name, before, line[start + b:start + b + 60], how))
-        for n, name, before, after, how in found:
+                        sentence = bool(re.search(r"\w,? \w+,? $", text[:a]) or re.match(r"[,.)]* \w+ \w", text[b:]))
+                        found.append((n, name, before, line[start + b:start + b + 60], how, sentence))
+        for n, name, before, after, how, sentence in found:
             around = len({catalog.short(f[1]) for f in found if abs(f[0] - n) <= 2})
-            role = _role(before, after.lstrip("\"'`") if after[:1] in "\"'`" else after, around)
+            closed = after[:1] in "\"'`"
+            rest = after.lstrip("\"'`") if closed else after
+            role = _role(before, rest, around, sentence, key=closed and bool(_TABLE.match(rest)))
             if role == USED and _NOT_THE_PRODUCT.search(rel):
                 role = MENTIONED
             key = catalog.short(name)

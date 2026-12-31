@@ -1,14 +1,14 @@
 """The documented ways of naming a model: each one must be found, and what only looks like one must not."""
 import pytest
 
-from aibom.scanner.model_names import find_models
+from aibom.scanner.model_search import search
 
 
 def names(tmp_path, file, text):
     path = tmp_path / file
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
-    return [m.name for m in find_models(str(tmp_path))]
+    return [m.name for m in search(str(tmp_path)).models]
 
 
 FOUND = [

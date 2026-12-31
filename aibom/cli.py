@@ -68,6 +68,7 @@ from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
 from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 from aibom.scanner.model_names import model_refs
+from aibom.scanner.model_search import NAMED, models_of_calls, search
 from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
 from aibom.terminal import LEVEL_COLOR, Steps, print_report
@@ -455,8 +456,10 @@ def scan(
         steps.now("models")
         progress.update(t, description="Scanning source code for model/dataset references...")
         model_code_refs, dataset_code_refs = scan_code_refs(project_path)
+        model_search = None
         if not is_model_dir_scan:
-            model_code_refs = model_refs(project_path, model_code_refs)
+            model_search = search(project_path)
+            model_code_refs = model_refs(model_search.models, model_code_refs)
         audit.record("code_refs_scanned", models=len(model_code_refs), datasets=len(dataset_code_refs))
 
         hf_cache_models = []
@@ -561,6 +564,10 @@ def scan(
         sdk_uses += [u for u in addresses if (u.provider, u.file) not in known]
         name_likely_providers(llm_calls, sdk_uses)
         not_analyzed = sorted(set(traces) - analyzed)
+        call_models = models_of_calls(model_search, llm_calls, {f: traces[f] for f in not_analyzed}) if model_search else []
+        answers = {(a.file, a.line, a.provider): a.models[0] for a in call_models if a.state == NAMED}
+        for c in llm_calls:
+            c.model = c.model or answers.get((c.file, c.line, c.provider))
         audit.record("llm_apis_scanned", calls=len(llm_calls), notAnalyzed=len(not_analyzed))
         review = None
         if ai_review and traces:
@@ -638,6 +645,7 @@ def scan(
 
         bom["scanIssues"] = _grouped(bom["scanIssues"])
         bom["aiNotAnalyzed"] = not_analyzed
+        bom["modelOfCalls"] = [a.as_dict() for a in call_models]
         if review:
             bom["aiReview"] = review.to_dict()
         bom["summary"]["userInput"] = user_input

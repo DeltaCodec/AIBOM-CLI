@@ -53,7 +53,6 @@ _SHAPE = re.compile(r"[A-Za-z@][\w.:/@+-]{1,110}")
 _HUB = re.compile(r"[A-Za-z0-9][\w.-]{1,60}/[A-Za-z0-9][\w.-]{2,90}")
 _NOT_A_NAME = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
                          r"^(?:application|text|image|audio|video|multipart|font|model)/|^@(?!cf/)|\.\.|^[\w.]+@|::", re.I)
-_CONSTANT = re.compile(r"(?:[A-Z\d]+_)*MODEL(?:_NAME|_ID)?")          # MODEL_NAME = "pinecone-sparse-english-v0"
 _MODEL_WORD = re.compile(r"model|name_or_path|llm|embed|checkpoint|ckpt|repo_?id|hf_?repo|(?<![a-z])(?:gpt|stt|tts|asr)(?![a-z])", re.I)
 _RELEVANT = re.compile(r"model|embed|llm|from_pretrained|ai-sdk|sentence.?transformer|@cf/|replicate|fal[-_. ]|yolo|spacy|\bTTS\b|keras|torch\.hub|insightface|deepface|ollama|whisper|generateContent|huggingface", re.I)
 # The first argument of these is a model
@@ -75,10 +74,8 @@ _IN_FILE = {"name", "value", "default", "item", "path", "id", "size"}
 _CONFIG = {".json", ".yaml", ".yml", ".toml", ".env", ".example", ".ini", ".cfg"}
 _NOT_CONFIG = re.compile(r"(?:lock|package|tsconfig|composer|manifest)[^/]*\.(?:json|ya?ml|toml)$|(?:^|/)(?:locales?|i18n|messages|node_modules|docs?|examples?|\.github|\.vscode|fixtures?|public|data)/", re.I)
 _NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|benchmarks?|evals?|notebooks?)/|(?:^|/)(?:bench\w*|eval\w*)\.py$|\.(?:stories|d)\.[jt]sx?$", re.I)
-_FIELDS = {"model", "modelId", "model_id", "modelName", "model_name"}
 _CATALOGUE = 40           # a file with more names than this is a list of what exists, not of what the project uses
 _SELLERS = {"openai", "google", "anthropic", "x-ai", "cohere", "mistralai", "deepseek", "groq", "perplexity"}
-_GATEWAY = _SELLERS | {"meta-llama", "qwen", "moonshotai", "z-ai", "minimax", "nvidia", "microsoft", "amazon"}
 _CODE_JS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svelte", ".vue"}
 _READ = {".py", ".ipynb", ".html"} | _CODE_JS | _CONFIG
 
@@ -108,7 +105,8 @@ class _Graph:
     sizes: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))   # identifier: the sizes ("base") it may hold
     hubs: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))    # identifier: the "owner/name" it holds, whatever it is
     loaded: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))    # the uses that can only take a model: from_pretrained(x)
-    whisper_files: set[str] = field(default_factory=set)                               # those that mention Whisper
+    at: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))      # file:line of a use: [("id" or "name", text)] given as the model
+    written: dict[str, str] = field(default_factory=dict)                              # identifier: as it is written, for those that name a setting
     unsure: set[str] = field(default_factory=set)                                      # the uses that may not be of AI: Note(model=x)
     whisper: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))   # the uses that take a size of Whisper
 
@@ -142,7 +140,7 @@ def looks_like_model(text: str, hub: bool = False) -> bool:
     if not text or text.endswith((":", "-", "_", "-local")) or _FOLDER.match(text) or re.match(r"O\d", text) or text.count(":") > 1 and not text.startswith(("arn:", "ft:")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
         return False
     tail = _split(_BEDROCK.sub("", text))
-    if hub and (_BARE.fullmatch(text) or re.fullmatch(r"[\w.-]+\.gguf|ggml-[\w.-]+\.bin", text) or _FAMILY.match(text) and re.search(r"\.(?:onnx|tflite)$", text) or forms.NAMED_WEIGHTS.fullmatch(text)):
+    if hub and (_BARE.fullmatch(text) or re.fullmatch(r"[\w.-]+\.gguf|ggml-[\w.-]+\.bin", text) or _FAMILY.match(text) and re.search(r"\.(?:onnx|tflite)$", text)):
         return True
     if not re.search(r"\d", tail) and "/" not in text and not _NO_NUMBER.fullmatch(tail):
         return False
@@ -152,11 +150,11 @@ def looks_like_model(text: str, hub: bool = False) -> bool:
 
 # ── Python ────────────────────────────────────────────────────────────────────
 
-def model_refs(project_path: str, literal: list[CodeRef]) -> list[CodeRef]:
-    """The models of the project, with those written in a from_pretrained() call (*literal*) that were not reached."""
+def model_refs(models: list[ModelUse], literal: list[CodeRef]) -> list[CodeRef]:
+    """The *models* of the project, with those written in a from_pretrained() call (*literal*) that were not reached."""
     refs = []
     loaded = {r.name.lower() for r in literal}
-    for m in find_models(project_path):
+    for m in models:
         owner = m.name.partition("/")[0].lower() if _HUB.fullmatch(m.name) else ""
         # "openai/gpt-4o" is the name of a hosted model in a gateway, not a repository
         source = "huggingface" if m.name.lower() in loaded or owner and owner not in _SELLERS | {"gemini", "models", "groq", "ollama", "openrouter"} else (
@@ -274,7 +272,6 @@ def _python(source: str, file: str, g: _Graph) -> None:
                 name = "gradio_client"
             given = [("", i, a) for i, a in enumerate(node.args)] + [(k.arg or "", -1, k.value) for k in node.keywords]
             base = last(node.func.value) if isinstance(node.func, ast.Attribute) else ""
-            _field(g, [x for k in node.keywords if k.arg in ("repo", "hf_repo", "repo_id") for x in values(k.value)], file)
             plain = {(key or i): a.value if isinstance(a, ast.Constant) else ... for key, i, a in given}
             if found := forms.pretrained(name, base, plain, source):
                 g.direct.append((found, file, node.lineno, False))
@@ -291,26 +288,9 @@ def _python(source: str, file: str, g: _Graph) -> None:
             for k, v in keys.items():
                 if isinstance(k, str) and _id(k) not in _COMMON:
                     feed(k, v)
-            _field(g, [x for k in _FIELDS & set(keys) for x in values(keys[k])], file)
-            if "id" in keys and len(keys) > 1:
-                _choice(g, list(values(keys["id"])), file)
             # The body of a request: {"model": x, "messages": ...}
             if "model" in keys and forms.BODY & set(keys):
                 g.calls.append((_BODY, file, node.lineno, [("model", -1, list(values(keys["model"])))], False))
-
-
-def _field(g: _Graph, found: list[tuple], file: str) -> None:
-    """{"model": "openai/gpt-5-mini"} in the code: a field that can only be a model, with a name that looks like one."""
-    for kind, text, *rest in found:
-        if kind == "name" and looks_like_model(text) and "." not in text.partition("/")[0]:
-            g.settings.append((_plain(text), file, *rest))
-
-
-def _choice(g: _Graph, found: list[tuple], file: str) -> None:
-    """[{"id": "openai/gpt-4o", "label": ...}]: the full name of a hosted model, whatever the list is called."""
-    for kind, text, *rest in found:
-        if kind == "name" and text.partition("/")[0] in _GATEWAY and looks_like_model(text):
-            g.settings.append((text, file, rest[0], True))
 
 
 def _run(g: _Graph, found: list[tuple], file: str, line: int) -> None:
@@ -334,6 +314,8 @@ def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -
     if not target or _HELP.search(target) or _OTHER_REPO.search(target):
         return
     node = _node(target, file) or _id(target)
+    if kind == "id" and re.fullmatch(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+", text):
+        g.written[_id(text)] = text
     if kind == "name" and _HUB.fullmatch(text) and re.search(r"\d|[-_]", text.partition("/")[2]) and not _NOT_A_NAME.search(text) and not _FOLDER.match(text):
         g.hubs[node].append((text, file, *rest))
     if kind == "id":
@@ -345,13 +327,8 @@ def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -
         bare = _id(target) in ("model", "models", "modelid", "modelname")
         if _SETTING.search(target) and looks_like_model(text) and (not bare or Path(file).suffix in _CONFIG):
             g.settings.append((text, file, *rest))
-    elif _CONSTANT.fullmatch(target) and Path(file).suffix not in _CONFIG and forms.SLUG.fullmatch(text) and not _NOT_A_NAME.search(text):
-        g.names[node].append((text, file, *rest))
-        g.settings.append((text, file, *rest))
     elif _SIZE.fullmatch(text) and _MODEL_WORD.search(target + "model" * ("whisper" in target.lower())):
         g.sizes[node].append((f"whisper-{text}", file, *rest))
-        if _CONSTANT.fullmatch(target) and file in g.whisper_files:           # DEFAULT_MODEL = "large-v3-turbo"
-            g.settings.append((f"whisper-{text}", file, *rest))
 
 
 # ── JavaScript and TypeScript ─────────────────────────────────────────────────
@@ -461,10 +438,6 @@ def _javascript(source: str, file: str, typescript: bool, g: _Graph) -> None:
         elif node.type == "object":
             inside = {_string(p.child_by_field_name("key")) or _text(p.child_by_field_name("key")): p.child_by_field_name("value") for p in node.named_children if p.type == "pair"}
             keys = {*inside, *(_text(p) for p in node.named_children if p.type == "shorthand_property_identifier")}
-            in_list = node.parent is not None and node.parent.type == "array" and node.parent.named_child_count > 1
-            _field(g, [x for k in _FIELDS & set(inside) for x in values(inside[k], in_list)], file)
-            if in_list and "id" in inside:
-                _choice(g, list(values(inside["id"])), file)
             if "model" in inside and forms.BODY & keys:
                 g.calls.append((_BODY, file, node.start_point[0] + 1, [("model", -1, list(values(inside["model"])))], False))
         elif node.type in ("call_expression", "new_expression"):
@@ -517,7 +490,6 @@ def _settings(text: str, file: str, g: _Graph) -> None:
     for n, line in enumerate(text.splitlines(), 1):
         if line.lstrip().startswith(("#", "//", ";")):
             continue
-        _choice(g, [("name", x, n, True) for x in forms.named(line)], file)
         if m := _LINE.match(line):
             key, value = m[1].rsplit(".", 1)[-1], m[2].split(" #")[0].strip()
             default = re.search(r"\$\{\w+:?-([^}]*)\}", value)
@@ -537,22 +509,26 @@ def _notebook(text: str) -> str:
 
 
 def find_models(project_path: str) -> list[ModelUse]:
+    return _reached(build_graph(project_path))
+
+
+def build_graph(project_path: str) -> _Graph:
+    """What each identifier of the project may hold, and the calls that take a model."""
     root = Path(project_path).resolve()
     g = _Graph()
     settings: list[tuple[str, str]] = []
     code: list[str] = []
-    for path, rel in project_files(root, {".py", ".ipynb", ".html"} | _CODE_JS | _CONFIG | forms.OTHER_CODE | forms.COMMANDS, forms.COMMAND_FILES, forms.MODELFILE):
+    for path, rel in project_files(root, _READ):
         config = path.suffix in _CONFIG
-        if TEST_FILE.search(rel) or _NOT_PRODUCT.search(rel) or forms.OTHER_TESTS.search(rel):
+        if TEST_FILE.search(rel) or _NOT_PRODUCT.search(rel) or config and _NOT_CONFIG.search(rel):
             continue
         text = read(path)
-        _forms(text, rel, path.suffix, g)
-        if path.suffix not in _READ or config and _NOT_CONFIG.search(rel):
-            continue
         if not config:
             code.append(text)
         if not _RELEVANT.search(text) or len(text) > 300 * (text.count("\n") + 1):      # a minified file is not the project's code
             continue
+        if not config:
+            _forms(text, rel, g)
         try:
             if config:
                 settings.append((text, rel))
@@ -570,44 +546,16 @@ def find_models(project_path: str) -> list[ModelUse]:
         if rel.count("/") < 2 or name.startswith((".env", "docker-compose", "compose", "application", "appsettings")) or any(name in c for c in code):
             _settings(text, rel, g)
     _connect(g)
-    return _reached(g)
+    return g
 
 
-def _forms(text: str, file: str, suffix: str, g: _Graph) -> None:
-    """What needs no search: see model_forms."""
-    found: list[tuple[str, int, bool]] = []           # (name, line, whether it must also look like a model)
-    if suffix not in _CONFIG and "whisper" in text.lower():
-        g.whisper_files.add(file)
-    if suffix not in _CONFIG or suffix in (".env", ".example"):
-        for kind, name, line, strict in forms.addresses(text):
-            if kind == "name":
-                found.append((name, line, strict))
-            elif node := _node(name, file):
-                g.sinks[node].append(f"{file}:{line}")
-    if suffix in forms.COMMANDS or forms.COMMAND_FILES.search(file):
-        found += [(n, line, False) for n, line in forms.commands(text)]
-    if suffix == ".rs":
-        text = re.split(r"(?m)^\s*#\[cfg\(test\)\]", text)[0]          # its tests are in the same file
-    if suffix in forms.OTHER_CODE:
-        found += [(n, line, True) for n, line in forms.said(text, suffix == ".properties")]
-        for name, line in [*forms.listed(text), *((n, k) for n, k in forms.literals(text) if (re.search(r"\d", n) or _NO_NUMBER.fullmatch(n)) and not re.match(r"[A-Z][^/]*$|.*\.[a-z]+_", n))]:
-            if looks_like_model(name):
-                g.direct.append((_plain(name), file, line, True))
-    if suffix in forms.OTHER_CODE | _CODE_JS | {".py"}:
-        found += [(n, line, True) for n, line in forms.weights(text)]
-    if suffix in (".yaml", ".yml") and not _NOT_CONFIG.search(file):
-        found += [(n, line, True) for n, line in forms.flow(text) if looks_like_model(n)]
-    if forms.MODELFILE.search(file):
-        found += [(n, line, True) for n, line in forms.modelfile(text)]
-    if suffix == ".json" and '"nodes"' in text or suffix == ".json" and '"__rl"' in text:
-        try:
-            found += [(n, line, True) for n, line in forms.workflow(text)]
-        except (ValueError, RecursionError):
-            pass
-    for name, line, strict in found:
-        name = _WEIGHTS.sub("", name)
-        if looks_like_model(name, hub=True) or not strict and not _NOT_A_NAME.search(name):
-            g.direct.append((_plain(name), file, line, False))
+def _forms(text: str, file: str, g: _Graph) -> None:
+    """The variables that go to the address of a provider: ".../models/${MODEL}:generateContent"."""
+    for name, line in forms.addresses(text):
+        if node := _node(name, file):
+            at = f"{file}:{line}"
+            g.sinks[node].append(at)
+            g.at[at].append(("id", node, file))
 
 
 def _connect(g: _Graph) -> None:
@@ -629,6 +577,7 @@ def _connect(g: _Graph) -> None:
             if not (key.lower() in _MODEL_ARGS or name in _LOADERS and position == 0):
                 continue
             at = f"{file}:{line}"
+            g.at[at] += [(kind, _node(text, file) if kind == "id" else _plain(text), file) for kind, text, *_ in found]
             if name and name != _BODY and name not in _LOADERS and not _AI_CALL.search(name):
                 g.unsure.add(at)
             for kind, text, *rest in found:
@@ -644,6 +593,33 @@ def _connect(g: _Graph) -> None:
                 elif looks_like_model(text := _WEIGHTS.sub("", text), hub=True) or _HUB.fullmatch(text) and not _NOT_A_NAME.search(text) and name in _LOADERS or (
                         name == _BODY and forms.SLUG.fullmatch(text) and not _NOT_A_NAME.search(text)):
                     g.direct.append((_plain(text), file, *rest))
+
+
+def given_at(g: _Graph, at: str) -> tuple[dict[str, tuple[str, int]], list[str]]:
+    """What the use at *at* (file:line) may receive as its model: {name: where it is written}, and the settings it may come from."""
+    file = at.rpartition(":")[0]
+    names: dict[str, tuple[str, int]] = {}
+    seen: set[str] = set()
+    queue = []
+    for kind, text, _ in g.at.get(at, []):
+        if kind == "id":
+            queue.append(text)
+        elif looks_like_model(text, hub=True):
+            names[text] = (file, int(at.rpartition(":")[2]))
+    settings = []
+    while queue:
+        if not (here := queue.pop(0)) or here in seen:
+            continue
+        seen.add(here)
+        # "model" is in every file: from another one it says nothing of this call
+        found = [x for x in g.names.get(here, []) if here not in ("model", "models", "modelid", "modelname", "llm") or x[1] == file]
+        for name, where, line, *_ in found:
+            names.setdefault(name, (where, line))
+        if here in g.written:
+            settings.append(g.written[here])
+        if not found:
+            queue += g.sources.get(here, ())
+    return names, settings
 
 
 def _back(g: _Graph, uses: dict[str, list[str]]) -> dict[str, str]:

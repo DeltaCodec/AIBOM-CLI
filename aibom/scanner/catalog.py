@@ -14,7 +14,7 @@ from pathlib import Path
 
 _DATA = Path(__file__).parents[1] / "data" / "model_catalog.json.gz"
 _WEIGHTS = re.compile(r"\.(?:gguf|ggml|onnx|tflite|safetensors|pth?|bin|mlpackage)$", re.I)
-_VENDOR = re.compile(r"^(?:(?:[a-z]{2,6}\.)?(?:anthropic|amazon|meta|mistral|cohere|deepseek|qwen|openai|google|ai21|stability)\.(?=[a-z])|(?:openai|anthropic|google|groq|ollama|mistral|xai|cohere|azure|bedrock):)")
+_VENDOR = re.compile(r"^(?:(?:[a-z]{2,6}\.)?(?:anthropic|amazon|meta|mistral|cohere|deepseek|qwen|openai|google|ai21|stability)\.(?=[a-z])|(?:openai|anthropic|google|groq|ollama|mistral|xai|cohere|azure|bedrock):(?=[a-z]))")
 _PIECES = re.compile(r"\d+(?:\.\d+)*|[a-z]+")
 
 
@@ -87,7 +87,9 @@ def known(name: str) -> str:
         numbered = shape[0] in index.roots and index.shapes.get((shape[0], "#"), 0) >= 5
         if "#" in shape or numbered or index.shapes.get(shape[:2], 0) >= 5:
             return "listed"
-    if "#" not in shape or shape[0] not in index.roots or shape[0] in _NOT_A_FAMILY or "+" in tail:
+    # A family of open models that no company sells must be a large one, and say more than a number: "yolov8n"
+    own = len(shape) > 2 and len(shape[0]) > 3 and index.shapes.get((shape[0], "#"), 0) >= 10
+    if "#" not in shape or not own and shape[0] not in index.roots or shape[0] in _NOT_A_FAMILY or "+" in tail:
         return ""
     # A new version or size of a family: it starts as others do, and the rest are words that models use
     start = next((end for end in range(len(shape), 1, -1) if index.shapes.get(shape[:end], 0) >= 2 and "#" in shape[:end]), 0)

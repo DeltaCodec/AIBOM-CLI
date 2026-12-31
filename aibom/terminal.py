@@ -176,7 +176,7 @@ def _checks(bom: dict, lang: str) -> list[tuple[str, str, list[Text]]]:
             [said, *([Text("".join(words for words, _ in also).strip(), style="dim")] if also else []),
              *(Text(line, style="dim") for line in (ai_use(bom, lang) if bom.get("aiReview") else []))])]     # said by the language model
     if value := found.get(text("models", lang)):
-        out.append(("Procurei os modelos de IA" if pt else "Looked for AI models", LEVEL_COLOR[ACT] if bad else GOOD, [Text(value)]))
+        out.append(("Procurei os modelos de IA" if pt else "Looked for AI models", LEVEL_COLOR[ACT] if bad else GOOD, [Text(value), *([Text(f"{text('calls', lang)}: {found[text('calls', lang)]}", style="dim")] if text("calls", lang) in found else [])]))
     packages = sum(e.get("SPDXID", "").startswith("SPDXRef-Dep-") for e in bom.get("elements", []))
     unread = sum(bom.get("summary", {}).get("cveNotChecked", {}).values())
     if text("flaws", lang) in found:

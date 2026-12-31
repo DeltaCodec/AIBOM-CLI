@@ -84,11 +84,15 @@ def default_language() -> str:
 def calls_line(calls: list[dict], lang: str) -> str:
     """How many calls to an AI have a known model, and where the first one without it is. What is missing is never left out."""
     pt = lang == "pt"
-    missing = [c for c in calls if c["state"] in ("unknown", "setting")]
+    calls = [c for c in calls if c["state"] != "not_ai"]
+    missing = [c for c in calls if c["state"] in ("unknown", "setting", "suggested")]
+    answered = sum(c["state"] == "answered" for c in calls)
     several = sum(c["state"] == "choice" for c in calls)
     likely = sum(c["state"] == "likely" for c in calls)
-    one = len(calls) - len(missing) - several - likely
+    one = len(calls) - len(missing) - several - likely - answered
     parts = [f"{one} de {len(calls)} com o modelo confirmado" if pt else f"{one} of {len(calls)} with the model confirmed"]
+    if answered:
+        parts.append(f"{_count(answered, 'respondida', 'respondidas')} à mão" if pt else f"{answered} answered by hand")
     if likely:
         parts.append(f"{likely} com o modelo provável" if pt else f"{likely} with a likely model")
     if several:
@@ -97,6 +101,8 @@ def calls_line(calls: list[dict], lang: str) -> str:
         c = missing[0]
         where = f"{c['file']}:{c['line']}" + (f" ({c['setting']})" if c.get("setting") else "") + (f" (+{len(missing) - 1})" if len(missing) > 1 else "")
         parts.append(f"sem resposta em {where}" if pt else f"no answer at {where}")
+    if suggested := sum(c["state"] == "suggested" for c in calls):
+        parts.append(f"{_count(suggested, 'sugestão', 'sugestões')} do Claude para conferir" if pt else f"{_count(suggested, 'suggestion', 'suggestions')} from Claude to check")
     return " · ".join(parts)
 
 

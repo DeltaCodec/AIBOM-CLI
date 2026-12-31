@@ -25,7 +25,7 @@ from textual.screen import Screen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from aibom import __version__, updates
+from aibom import __version__, answers, updates
 from aibom.compliance.verdict import evaluate
 from aibom.panel import build, render
 from aibom.report import advisory, default_language, flaws_by_package, text
@@ -61,6 +61,10 @@ _T = {
     "wait": ("Ctrl+Q sair", "Ctrl+Q quit"), "kept": ("O código não sai da sua máquina", "Your code does not leave this computer"),
     "here": ("Escanear {}", "Scan {}"), "type": ("Digitar ou colar um caminho", "Type or paste a path"), "path": ("Cole aqui a pasta do projeto e aperte Enter", "Paste the folder of the project here and press Enter"),
     "nofolder": ("Não achei essa pasta", "That folder was not found"), "which": ("Qual projeto?", "Which project?"), "copy": ("Copiar o comando", "Copy the command"), "copied": ("Copiado", "Copied"),
+    "ask": ("Responder sobre as chamadas de IA ({})", "Answer about the calls to AI ({})"), "asking": ("Chamada {} de {} sem modelo", "Call {} of {} with no model"), "whichmodel": ("Que modelo esta chamada recebe?", "Which model does this call receive?"),
+    "comes": ("O nome pode vir de {}, fora do código", "The name may come from {}, outside the code"), "typemodel": ("Digitar o nome do modelo", "Type the name of the model"), "modelname": ("Nome do modelo, e Enter", "Name of the model, and Enter"),
+    "varies": ("Muda: quem usa escolhe, ou é definido fora do código", "It changes: whoever uses it chooses, or it is set outside the code"), "notai": ("Não é uma chamada de IA", "It is not a call to an AI"), "skip": ("Pular", "Skip"),
+    "says": ("O Claude sugere: {}", "Claude suggests: {}"), "accept": ("Aceitar: {}", "Accept: {}"), "kepthere": ("Respostas salvas em {}", "Answers saved in {}"), "badname": ("Isso não parece o nome de um modelo", "That does not look like the name of a model"),
     "saved": ("Salvo em {}", "Saved in {}"), "opened": ("Painel aberto no navegador", "Dashboard opened in the browser"), "failed": ("O scan parou com um erro", "The scan stopped with an error"),
     "unread": ("Não consegui abrir esse resultado", "That result could not be opened"), "nosave": ("Não consegui salvar em {}", "Could not save in {}"),
     "nothing": ("Nada a corrigir nos pontos verificados", "Nothing to fix in the points checked"), "models": ("Modelos", "Models"), "gets": ("Recebe", "Receives"),
@@ -336,7 +340,7 @@ class Result(Page):
 
     def __init__(self, bom: dict, project: Path, file: Path) -> None:
         super().__init__()
-        self.bom, self.project, self.file = bom, project, file
+        self.bom, self.project, self.file, self.asked = bom, project, file, False
 
     def top(self, **_):
         verdict = evaluate(self.bom).overall
@@ -352,12 +356,32 @@ class Result(Page):
     def items(self):
         t, todo = self.app.t, _to_do(self.bom.get("firstActions", []), self.app.lang)
         flaws = sum(len(found) for *_, found in flaws_by_package(self.bom))
-        return [("todo", f"{t('todo')} ({len(todo)})"), *([("flaws", t("flaws", flaws))] if flaws else []), ("ai", t("ai")), ("page", t("page")), ("save", t("save")), ("again", t("again")), ("back", t("back"))]
+        left = len(self.left()) if self.project.is_dir() else 0
+        return [("todo", f"{t('todo')} ({len(todo)})"), *([("ask", t("ask", left))] if left else []), *([("flaws", t("flaws", flaws))] if flaws else []), ("ai", t("ai")), ("page", t("page")), ("save", t("save")), ("again", t("again")), ("back", t("back"))]
+
+    def left(self) -> list[dict]:
+        found = [e for e in self.bom.get("elements", []) if e.get("type") == "ai_model" and not e.get("isTrainingScript")]
+        models = [(e["name"], str(e.get("writtenAt", "")).rpartition(":")[0]) for e in sorted(found, key=lambda e: e.get("usage") == "option")]
+        return answers.questions(self.project, [c for c in self.bom.get("modelOfCalls", []) if c.get("id")], models)
+
+    def on_screen_resume(self) -> None:
+        """After the questions: show what was answered, and keep it in the result."""
+        if (calls := self.bom.get("modelOfCalls")) and self.asked:
+            self.asked = False
+            answers.apply(self.project, calls)
+            try:
+                self.file.write_text(json.dumps(self.bom, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
+            self.draw()
 
     def chosen(self, key):
         app = self.app
         if key == "todo":
             app.push_screen(ToDo(self.bom))
+        elif key == "ask":
+            self.asked = True
+            app.push_screen(Ask(self.project, self.left()))
         elif key == "flaws":
             app.push_screen(Flaws(self.bom))
         elif key == "ai":
@@ -380,6 +404,98 @@ class Result(Page):
                 self.notify(app.t("saved", target), markup=False)
             except OSError:
                 self.notify(app.t("nosave", target), severity="error", markup=False)
+
+
+class Ask(Page):
+    """One call at a time: the code around it, and what it may receive."""
+
+    def __init__(self, project: Path, left: list[dict]) -> None:
+        super().__init__()
+        self.project, self.left, self.at, self.saved = project, left, 0, 0
+
+    def compose(self) -> ComposeResult:
+        yield from super().compose()
+        yield Input(id="typed")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self.query_one(Input).display = False
+
+    @property
+    def now(self) -> dict:
+        return self.left[self.at]
+
+    def top(self, **_):
+        return Text(self.app.t("asking", self.at + 1, len(self.left)), style="bold")
+
+    def said(self) -> str:
+        """What Claude suggested for this call, in words."""
+        q, t = self.now, self.app.t
+        return "" if q["state"] != answers.SUGGESTED else t("notai") if q.get("suggestsNotAi") else ", ".join(q.get("models", [])) or t("varies")
+
+    def body(self):
+        q, t = self.now, self.app.t
+        code = [Text.assemble((f"{row['line']:>5}  ", PINK if row["line"] == q["line"] else "dim"), (row["text"], "bold" if row["line"] == q["line"] else "dim"), no_wrap=True, overflow="ellipsis") for row in q["code"]]
+        notes = [Text(t("comes", q["setting"]))] if q.get("setting") else []
+        if self.said():
+            notes.append(Text.assemble(t("says", self.said()), (f"  {q['why']}" if q.get("why") else "", "dim")))
+        return Group(Text(f"{q['file']}:{q['line']}", style=COMMAND), Text(), *code, Text(), *notes, Text(t("whichmodel"), style="bold"))
+
+    def items(self):
+        t = self.app.t
+        return [*([("accept", t("accept", self.said()))] if self.said() else []), *((f"model:{m}", m) for m in self.now["candidates"] if not self.said() or m not in self.now.get("models", [])),
+                ("type", t("typemodel")), ("varies", t("varies")), ("notai", t("notai")), ("skip", t("skip")), ("back", t("back"))]
+
+    def chosen(self, key):
+        if key == "type":
+            field = self.query_one(Input)
+            field.placeholder, field.display, field.value = self.app.t("modelname"), True, ""
+            field.focus()
+        elif key == "skip":
+            self.following()
+        elif key == "accept":
+            q = self.now
+            self.keep(models=tuple(q.get("models", [])), varies=bool(q.get("varies")), not_ai=bool(q.get("suggestsNotAi")), why=q.get("why", ""))
+        else:
+            self.keep(models=(key[6:],) if key.startswith("model:") else (), varies=key == "varies", not_ai=key == "notai")
+
+    def keep(self, **what) -> bool:
+        try:
+            answers.save(self.project, self.now, by=answers.PERSON, **what)
+        except answers.BadAnswer as error:
+            self.notify(self.app.t("badname") if what.get("models") and "name of a model" in str(error) else str(error), severity="warning", markup=False)
+            return False
+        except OSError:
+            self.notify(self.app.t("nosave", self.project / answers.FILE), severity="error", markup=False)
+            return False
+        self.saved += 1
+        self.following()
+        return True
+
+    def following(self) -> None:
+        if self.at + 1 < len(self.left):
+            self.at += 1
+            self.draw()
+            self.query_one("#read").scroll_home(animate=False)
+        else:
+            self.leave()
+
+    def leave(self) -> None:
+        if self.saved:
+            self.app.notify(self.app.t("kepthere", self.project / answers.FILE), markup=False)
+        super().action_back()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.value.strip() and self.keep(models=(event.value.strip(),)):
+            self.close_field()
+
+    def close_field(self) -> None:
+        if self.is_attached:
+            self.query_one(Input).display = False
+            self.query_one(Menu).focus()
+
+    def action_back(self) -> None:
+        self.close_field() if self.query_one(Input).display else self.leave()
 
 
 class ToDo(Page):
@@ -529,7 +645,7 @@ class Veribom(App):
     Screen { background: #111110; color: #f3f3ef; padding: 1 3 0 3; }
     #read { height: 1fr; background: #111110; scrollbar-size-vertical: 1; scrollbar-color: #43433f; scrollbar-background: #111110; }
     #top { border: round #ff8fa0; padding: 1 2; margin: 0 0 1 0; width: 100%; max-width: 100; }
-    ToDo #top, AI #top, Flaws #top, PackageFlaws #top { border: none; padding: 0; }
+    ToDo #top, Ask #top, AI #top, Flaws #top, PackageFlaws #top { border: none; padding: 0; }
     #body { width: 100%; max-width: 110; }
     Home #read, Folder #read { height: auto; }
     Home #body, Folder #body { padding: 1 2; }
@@ -546,8 +662,9 @@ class Veribom(App):
     Toast { background: #232321; }
     """
 
-    def __init__(self, scan: Callable[[Path, Path, str, Callable[[str], None]], str], lang: str | None = None) -> None:
+    def __init__(self, scan: Callable[[Path, Path, str, Callable[[str], None]], str], lang: str | None = None, first: Screen | None = None) -> None:
         super().__init__()
+        self.first = first
         self.store, self._scan = Store(), scan
         saved = self.store.data.get("lang")
         self.lang = lang or (saved if saved in ("pt", "en") else default_language())
@@ -559,8 +676,8 @@ class Veribom(App):
         return _T[key][self.lang == "en"].format(*what)
 
     def on_mount(self) -> None:
-        self.push_screen(Home())
-        if updates.allowed() and updates.due(self.store.data.get("update")):
+        self.push_screen(self.first or Home())
+        if not self.first and updates.allowed() and updates.due(self.store.data.get("update")):
             threading.Thread(target=self.look_for_update, daemon=True).start()
 
     def look_for_update(self) -> None:
@@ -619,6 +736,10 @@ def run_scan(project: Path, out: Path, lang: str, step: Callable[[str], None]) -
     finally:
         Steps.listener = None
     return ""
+
+
+def start_asking(project: Path, left: list[dict], lang: str) -> None:
+    Veribom(run_scan, lang, Ask(project, left)).run()
 
 
 def start(lang: str | None = None) -> None:

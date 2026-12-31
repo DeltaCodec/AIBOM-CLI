@@ -20,7 +20,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.rule import Rule
 from rich.table import Table
 
-from aibom import __version__
+from aibom import __version__, answers
 from aibom.banner import print_banner
 from aibom.compliance import (
     FAIL_ON,
@@ -48,6 +48,7 @@ from aibom.output import (
 )
 from aibom.report import LANGUAGES, default_language, describe, text
 from aibom.scanner import (
+    catalog,
     classify_eu_ai_act,
     detect_frameworks,
     enrich_datasets_from_model_cards,
@@ -68,7 +69,8 @@ from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
 from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 from aibom.scanner.model_names import model_refs
-from aibom.scanner.model_search import NAMED, models_of_calls, search
+from aibom.scanner.model_search import NAMED, calls_of, models_of_calls, search
+from aibom.scanner.models import ModelFile
 from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
 from aibom.terminal import LEVEL_COLOR, Steps, print_report
@@ -565,9 +567,19 @@ def scan(
         name_likely_providers(llm_calls, sdk_uses)
         not_analyzed = sorted(set(traces) - analyzed)
         call_models = models_of_calls(model_search, llm_calls, {f: traces[f] for f in not_analyzed}) if model_search else []
-        answers = {(a.file, a.line, a.provider): a.models[0] for a in call_models if a.state == NAMED}
+        confirmed = {(a.file, a.line, a.provider): a.models[0] for a in call_models if a.state == NAMED}
         for c in llm_calls:
-            c.model = c.model or answers.get((c.file, c.line, c.provider))
+            c.model = c.model or confirmed.get((c.file, c.line, c.provider))
+        # What was answered by hand, for the calls that the code does not explain
+        model_of_calls = [a.as_dict() for a in call_models]
+        if old := answers.apply(project_p, model_of_calls, scan_issues):
+            scan_issues.append(f"{answers.FILE}: {old} answer(s) match no call of the code any more")
+        listed = {m.name.lower() for m in models if m.level != "option"}
+        for name, file, line in answers.models_said(model_of_calls):
+            if name.lower() not in listed:
+                listed.add(name.lower())
+                models = [m for m in models if m.name.lower() != name.lower()]
+                models.append(ModelFile(name=name, path=file, size_bytes=0, source_id=name, detection_method="answer", level="used", line=line, used_at=f"{file}:{line}"))
         audit.record("llm_apis_scanned", calls=len(llm_calls), notAnalyzed=len(not_analyzed))
         review = None
         if ai_review and traces:
@@ -645,7 +657,7 @@ def scan(
 
         bom["scanIssues"] = _grouped(bom["scanIssues"])
         bom["aiNotAnalyzed"] = not_analyzed
-        bom["modelOfCalls"] = [a.as_dict() for a in call_models]
+        bom["modelOfCalls"] = model_of_calls
         if review:
             bom["aiReview"] = review.to_dict()
         bom["summary"]["userInput"] = user_input
@@ -812,6 +824,63 @@ def resolve(model_ids: tuple[str, ...]):
         console.print()
 
     sys.exit(exit_code)
+
+
+@main.command()
+@click.argument("project_path", default=".", type=click.Path(exists=True, file_okay=False))
+@click.option("--all", "every", is_flag=True, help="Ask also about the calls that have a likely model, or several")
+@click.option("--json", "as_json", is_flag=True, help="Print the questions with the code around each one, for another program to answer")
+@click.option("--check", is_flag=True, help="Ask nothing: exit with 1 if a call to an AI has no answer")
+@click.option("--lang", type=click.Choice(LANGUAGES), default=None, help="Language of the questions")
+def ask(project_path: str, every: bool, as_json: bool, check: bool, lang: Optional[str]):
+    """Ask only what the code does not say: the model of each call to an AI that has none.
+
+    The answers are kept in veribom-answers.yaml, in the project.
+    """
+    root, lang, issues = Path(project_path).resolve(), lang or default_language(), []
+    calls, models = calls_of(str(root))
+    answers.apply(root, calls, issues)
+    left = answers.questions(root, calls, models, every)
+    for issue in issues:
+        click.echo(issue, err=True)
+    if as_json:
+        click.echo(json.dumps({"calls": len(calls), "questions": left}, ensure_ascii=False, indent=1))
+    elif not check and left and sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+        from aibom.app import start_asking
+        start_asking(root, left, lang)
+    elif not left:
+        click.echo("Todas as chamadas de IA têm resposta." if lang == "pt" else "Every call to an AI has an answer.")
+    else:
+        for q in left:
+            click.echo(f"{q['id']}  {q['file']}:{q['line']}" + (f"  {q['setting']}" if q.get("setting") else ""))
+    if check and (left or issues):
+        sys.exit(1)
+
+
+@main.command()
+@click.argument("question")
+@click.option("--model", "models", multiple=True, help="The model it receives; repeat it for each one it may receive")
+@click.option("--varies", is_flag=True, help="The person who uses the project chooses, or it changes outside the code")
+@click.option("--not-ai", is_flag=True, help="It is not a call to an AI")
+@click.option("--by", type=click.Choice([answers.PERSON, answers.CLAUDE]), default=answers.PERSON, show_default=True,
+              help="Who says it. From claude it is a suggestion, that counts when a person accepts it")
+@click.option("--why", default="", help="Where it was seen, in a few words")
+@click.option("--path", "project_path", default=".", type=click.Path(exists=True, file_okay=False), help="Folder of the project")
+def answer(question: str, models: tuple[str, ...], varies: bool, not_ai: bool, by: str, why: str, project_path: str):
+    """Answer one QUESTION of `veribom ask`, by its id."""
+    root = Path(project_path).resolve()
+    calls, _ = calls_of(str(root))
+    answers.identify(root, calls)
+    call = next((c for c in calls if c["id"] == question), None)
+    if call is None:
+        raise click.ClickException(f"no call to an AI has the id {question}; `veribom ask` lists them")
+    try:
+        answers.save(root, call, by=by, models=models, varies=varies, not_ai=not_ai, why=why)
+    except answers.BadAnswer as error:
+        raise click.ClickException(str(error)) from None
+    unknown = [m for m in models if not catalog.known(m)]
+    click.echo(f"{call['file']}:{call['line']}: {'suggested' if by == answers.CLAUDE else 'saved'} in {answers.FILE}"
+               + (f" (not in the catalogue of models: {', '.join(unknown)})" if unknown else ""))
 
 
 @main.group()

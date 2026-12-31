@@ -17,7 +17,7 @@ from .personal_data import _SKIP_DIRS
 USED, OPTION, MENTIONED = "used", "option", "mentioned"
 
 _NOT_READ = {".md", ".mdx", ".rst", ".txt", ".lock", ".svg", ".css", ".scss", ".csv", ".tsv", ".map", ".log", ".po", ".xml", ".sum", ".jsonl", ".patch", ".diff", ".arb", ".xcstrings", ".strings"}
-_NOT_FILES = re.compile(r"(?:^|/)(?:package(?:-lock)?|tsconfig[\w.]*|composer|tokenizer\w*|vocab\w*|\w*CHANGELOG\w*|.*[.-]lock)\.(?:json|ya?ml)$|\.min\.\w+$|(?:^|/)(?:locales?|i18n|docs?)/", re.I)
+_NOT_FILES = re.compile(r"(?:^|/)veribom-answers\.yaml$|(?:^|/)(?:package(?:-lock)?|tsconfig[\w.]*|composer|tokenizer\w*|vocab\w*|\w*CHANGELOG\w*|.*[.-]lock)\.(?:json|ya?ml)$|\.min\.\w+$|(?:^|/)(?:locales?|i18n|docs?)/", re.I)
 _NOT_THE_PRODUCT = re.compile(r"(?:^|/)(?:examples?|benchmarks?|bench|evals?|evaluation|notebooks?|playwright|cypress|\\w*Tests?|src/(?:test|androidTest))/|_test\.go$|Tests?\.(?:java|kt|cs|swift|php)$|_spec\.rb$|\.stories\.\w+$", re.I)
 _PLAIN = {".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".example", ".properties", ".sample", ".tfvars"}      # a value needs no quotes
 _COMMANDS = {".sh", ".bash", ".ps1", ".bat", ".cmd", ".mk", ".service"}

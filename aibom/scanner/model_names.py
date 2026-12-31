@@ -37,6 +37,12 @@ _NO_NUMBER = re.compile(r"[a-z]+(?:[-_:](?:chat|coder?|reasoner|large|small|medi
                         r"text|instruct|preview|beta|fast|free|image|exp|multilingual|english|uncased|cased|nemo|cn|it|audio|realtime|oss|sonic|omni|m|s|l|x|n|r|a))+(?:-v)?", re.I)
 _BEDROCK = re.compile(r"(?:[a-z]{2,6}\.)?(?:anthropic|amazon|meta|mistral|cohere|deepseek|qwen|openai|google|ai21|stability)\.(?=[a-z])")
 _SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo)?|turbo")
+# Names with no number at all, for a place that is known to hold a model
+_BARE = re.compile(r"(?:mistral|mixtral|codellama|llama|llava|bakllava|gemma|qwen|phi|vicuna|zephyr|tinyllama|starcoder|moondream|solar|orca-mini|deepseek-coder|"
+                   r"htdemucs(?:_ft|_6s)?|mdx_extra(?:_q)?|hdemucs_mmi)")
+_NOT_A_MODEL_KEY = re.compile(r"provider|vendor|backend|engine|type|kind|family|service|client|url|host|key", re.I)
+_AI_CALL = re.compile(r"chat|llm|embed|creat|generat|complet|transcri|transla|agent|whisper|model|pipeline|infer|rerank|predict|invoke|ask|speech|tts|stream|parse|respon|openai|"
+                      r"claude|anthropic|gemini|groq|ollama|mistral|run", re.I)
 # What a library uses when the project names no model
 _DEFAULTS = {"OpenAIEmbeddings": "text-embedding-ada-002", "ChatOpenAI": "gpt-3.5-turbo", "HuggingFaceEmbeddings": "sentence-transformers/all-mpnet-base-v2",
              "AudioTagging": "Cnn14"}
@@ -48,7 +54,7 @@ _MODEL_WORD = re.compile(r"model|llm|embed|checkpoint|ckpt|repo_?id|hf_?repo|(?<
 _RELEVANT = re.compile(r"model|embed|llm|from_pretrained|ai-sdk|sentence.?transformer", re.I)
 # The first argument of these is a model
 _LOADERS = {"from_pretrained", "load_model", "SentenceTransformer", "CrossEncoder", "WhisperModel", "snapshot_download", "hf_hub_download", "InferenceClient",
-            "BatchedInferencePipeline", "init_chat_model", "GenerativeModel", "YOLO", "TextEmbedding", "download_model", "get_model"}
+            "BatchedInferencePipeline", "init_chat_model", "GenerativeModel", "YOLO", "TextEmbedding", "download_model", "get_model", "gradio_client"}
 _MODEL_ARGS = {"model", "model_name", "model_id", "modelid", "modelname", "model_path", "model_name_or_path", "pretrained_model_name_or_path", "repo_id", "hf_repo",
                "path_or_hf_repo", "embedding_model", "embed_model", "llm", "llm_model", "checkpoint", "deployment_name", "azure_deployment", "engine", "embedding_model_name"}
 # Too common to carry a path from one part of a project to another
@@ -80,12 +86,13 @@ class _Graph:
     sources: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))     # identifier: the ones its value comes from
     names: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))   # identifier: [(model, file, line, in a list)]
     direct: list[tuple] = field(default_factory=list)                                  # (model, file, line, in a list), written at the place of use
-    sinks: dict[str, str] = field(default_factory=dict)                                # identifier: file:line of a use
+    sinks: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))      # identifier: file:line of each use
     defined: set[str] = field(default_factory=set)
     params: dict[str, list[str]] = field(default_factory=dict)
     calls: list[tuple] = field(default_factory=list)
     sizes: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))   # identifier: the sizes ("base") it may hold
-    whisper: dict[str, str] = field(default_factory=dict)                              # the uses that take a size of Whisper
+    unsure: set[str] = field(default_factory=set)                                      # the uses that may not be of AI: Note(model=x)
+    whisper: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))   # the uses that take a size of Whisper
 
 
 def _id(name: str) -> str:
@@ -107,9 +114,11 @@ def _split(name: str) -> str:
 
 def looks_like_model(text: str, hub: bool = False) -> bool:
     """*hub*: also accept any "owner/name", for a place that is known to hold a model."""
-    if not text or text.endswith(":") or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
+    if not text or text.endswith((":", "-local")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
         return False
     tail = _split(_BEDROCK.sub("", text))
+    if hub and (_BARE.fullmatch(text) or re.fullmatch(r"[\w.-]+\.gguf", text)):
+        return True
     if not re.search(r"\d", tail) and "/" not in text and not _NO_NUMBER.fullmatch(tail):
         return False
     known = _FAMILY.match(tail) and (re.search(r"[\d/:-]", text) is not None) and not re.fullmatch(r"[a-z]+[-_](?:api|key|models?|service|client|provider|server|runtime|code|cli|cpp|cn|io|ai|cloud|local|agent|tool|proxy)", tail, re.I)
@@ -161,6 +170,8 @@ def _python(source: str, file: str, g: _Graph) -> None:
         elif isinstance(node, ast.Dict):
             for x in node.values:                          # a name as a key is a table about models: prices, limits
                 yield from values(x, many or len(node.values) > 1)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):          # FOLDER / "model.gguf"
+            yield from (v for v in values(node.right, many) if v[0] == "name")
         elif isinstance(node, ast.IfExp):
             yield from values(node.body, many)
             yield from values(node.orelse, many)
@@ -227,8 +238,13 @@ def _python(source: str, file: str, g: _Graph) -> None:
             g.params[node.name] = fields
         elif isinstance(node, ast.Call):
             name = last(node.func)
+            if name == "Client" and "gradio_client" in source:            # a model served as a Space
+                name = "gradio_client"
             given = [("", i, a) for i, a in enumerate(node.args)] + [(k.arg or "", -1, k.value) for k in node.keywords]
             g.calls.append((name, file, node.lineno, [(key, i, list(values(a))) for key, i, a in given], _whisper(node, last)))
+        elif isinstance(node, ast.List) and any(isinstance(x, ast.Constant) and x.value in ("-m", "--model") for x in node.elts[:-1]):
+            at = next(i for i, x in enumerate(node.elts) if isinstance(x, ast.Constant) and x.value in ("-m", "--model"))
+            g.calls.append(("", file, node.lineno, [("model", -1, list(values(node.elts[at + 1])))], False))      # ["llama-server", "-m", FILE]
         elif isinstance(node, ast.List) and [x.value for x in node.elts[:2] if isinstance(x, ast.Constant)] in (["ollama", "run"], ["ollama", "pull"]) and len(node.elts) > 2:
             g.calls.append(("", file, node.lineno, [("model", -1, list(values(node.elts[2])))], False))
         elif isinstance(node, ast.Dict):
@@ -256,7 +272,7 @@ def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -
     if kind == "id":
         if (source := _node(text, file)) and source != node:
             g.sources[node].add(source)
-    elif looks_like_model(text, hub=bool(_MODEL_WORD.search(target))):
+    elif looks_like_model(text, hub=bool(_MODEL_WORD.search(target)) and not _NOT_A_MODEL_KEY.search(target)):
         g.names[node].append((text, file, *rest))
     elif _SIZE.fullmatch(text) and _MODEL_WORD.search(target + "model" * ("whisper" in target.lower())):
         g.sizes[node].append((f"whisper-{text}", file, *rest))
@@ -470,19 +486,22 @@ def _connect(g: _Graph) -> None:
             if not (key.lower() in _MODEL_ARGS or name in _LOADERS and position == 0):
                 continue
             at = f"{file}:{line}"
+            if name and name not in _LOADERS and not _AI_CALL.search(name):
+                g.unsure.add(at)
             for kind, text, *rest in found:
                 if kind == "id":
                     if node := _node(text, file):
-                        g.sinks.setdefault(node, at)
+                        g.sinks[node].append(at)
                         if whisper:
-                            g.whisper.setdefault(node, at)
+                            g.whisper[node].append(at)
                 elif whisper and _SIZE.fullmatch(text):
                     g.direct.append((f"whisper-{text}", file, *rest))
                 elif looks_like_model(text, hub=True) or _HUB.fullmatch(text) and not _NOT_A_NAME.search(text) and name in _LOADERS:
                     g.direct.append((text, file, *rest))
 
 
-def _back(g: _Graph, uses: dict[str, str]) -> dict[str, str]:
+def _back(g: _Graph, uses: dict[str, list[str]]) -> dict[str, list[str]]:
+    """{identifier: the uses it leads to}, by the shortest path."""
     seen, queue = dict(uses), list(uses)
     while queue:
         for source in g.sources.get(here := queue.pop(0), ()):
@@ -518,10 +537,23 @@ def _reached(g: _Graph) -> list[ModelUse]:
         add(name, file, line, many, f"{file}:{line}")
     for ident, at in seen.items():
         for name, file, line, many in g.names.get(ident, []):
-            add(name, file, line, many or len(together[ident, file]) > 2, at)
+            add(name, file, line, many or len(together[ident, file]) > 2, _nearest(file, line, [a for a in at if a not in g.unsure] or at))
     for key in [k for k, m in out.items() if "/" not in k and any(_same(m, o) for o in out.values())]:
         del out[key]
     return sorted(out.values(), key=lambda m: (m.level != USED, m.file, m.line))
+
+
+def _nearest(file: str, line: int, uses: list[str]) -> str:
+    """The use to show as evidence: in the same file, below the name if there is one, or in the closest folder."""
+    folders = file.split("/")
+
+    def distance(at: str) -> tuple:
+        where, _, n = at.rpartition(":")
+        shared = next((i for i, (a, b) in enumerate(zip(folders, where.split("/"))) if a != b), len(folders))
+        other = Path(where).suffix[:3] != Path(file).suffix[:3] and Path(file).suffix not in _CONFIG
+        return where != file, other, -shared, int(n) < line, abs(int(n) - line) if where == file else 0
+
+    return min(uses, key=distance)
 
 
 def _same(short: ModelUse, full: ModelUse) -> bool:

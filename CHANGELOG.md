@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The models of a project are found in lists, defaults and settings files, and not only in the call that loads them. Each one says where it is written, where it is used, and whether it is used or an option to choose from
+- The models of a project are found in lists, defaults and settings files, and not only in the call that loads them. Each one says where it is written, where it is used when the code makes it clear, and whether it is used or an option to choose from
 - A new screen for `veribom scan`: the sentence of the dashboard, what to do with one command for the upgrades that go together, and a krill that reads the project with you. It stays out of CI, files and terminals that cannot draw it
 - The LGPD rules compare the declaration with what the code sends to each AI: kinds of data that nobody declared, free text sent to a company declared as receiving none, and health projects
 - A README of its own, in English and Portuguese, with pictures of every tab; every option is in `docs/reference.md`

@@ -63,3 +63,19 @@ def test_scan_says_where_the_model_is(tmp_path, monkeypatch):
     model = next(e for e in json.loads((tmp_path / "b.json").read_text())["elements"] if e.get("type") == "ai_model")
     assert (model["name"], model["usage"], model["writtenAt"], model["usedAt"]) == ("gpt-4o", "used", "a.py:1", "a.py:3")
     assert "Models" in result.output and "gpt-4o" in result.output
+
+
+@pytest.mark.parametrize("files,name,used_at", [
+    ({"a.py": "client.create(model=x)\n", "b/c.py": "DEFAULT = 'gpt-4o'\ndef f(model=DEFAULT):\n    client.create(model=model)\n"}, "gpt-4o", "b/c.py:3"),
+    ({"config.js": "module.exports = { GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-2.5-flash' }\n", "a.py": "client.create(model=GEMINI_MODEL)\n"},
+     "gemini-2.5-flash", ""),                                                    # Python cannot read a value of config.js
+    ({"a.py": "STT = 'openai:gpt-4o-mini-transcribe'\nclient.create(model=STT)\n"}, "gpt-4o-mini-transcribe", "a.py:2"),
+    ({"app.py": "import json\ncfg = json.load(open('settings.json'))\n", "x/y/settings.json": '{\n "chat_model": "gpt-4o"\n}'}, "gpt-4o", ""),
+])
+def test_the_evidence_is_a_place_that_can_use_it(tmp_path, files, name, used_at):
+    found(tmp_path, files)
+    assert [(m.name, m.used_at) for m in find_models(str(tmp_path))] == [(name, used_at)]
+
+
+def test_a_settings_file_that_the_code_never_names_is_ignored(tmp_path):
+    assert found(tmp_path, {"skills/a/b/card.yaml": "- model: Qwen3-30B-A3B\n", "app.py": "client.create(model=model)\n"}) == {}

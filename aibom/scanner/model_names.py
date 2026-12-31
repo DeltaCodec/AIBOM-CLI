@@ -56,12 +56,14 @@ _RELEVANT = re.compile(r"model|embed|llm|from_pretrained|ai-sdk|sentence.?transf
 _LOADERS = {"from_pretrained", "load_model", "SentenceTransformer", "CrossEncoder", "WhisperModel", "snapshot_download", "hf_hub_download", "InferenceClient",
             "BatchedInferencePipeline", "init_chat_model", "GenerativeModel", "YOLO", "TextEmbedding", "download_model", "get_model", "gradio_client"}
 _MODEL_ARGS = {"model", "model_name", "model_id", "modelid", "modelname", "model_path", "model_name_or_path", "pretrained_model_name_or_path", "repo_id", "hf_repo",
-               "path_or_hf_repo", "embedding_model", "embed_model", "llm", "llm_model", "checkpoint", "deployment_name", "azure_deployment", "engine", "embedding_model_name"}
+               "path_or_hf_repo", "embedding_model", "embed_model", "llm", "llm_model", "checkpoint", "deployment_name", "azure_deployment", "engine", "embedding_model_name", "repo_or_dir"}
 # Too common to carry a path from one part of a project to another
 _COMMON = {"self", "cls", "str", "int", "bool", "dict", "list", "name", "value", "key", "data", "config", "settings", "args", "kwargs", "result", "response",
            "options", "props", "state", "text", "type", "status", "item", "items", "label", "error", "os", "environ", "env", "process", "get", "lower", "strip",
            "e", "i", "x", "s", "m", "k", "v", "c", "f", "n", "p", "none", "true", "false", "default", "title", "description", "path", "url", "message", "content",
            "len", "print", "format", "json", "join", "split", "index", "sorted", "set", "tuple", "any", "map", "filter", "find", "id", "from", "req", "res", "body"}
+# A setting with this name and a known model as its value needs no more proof: GEMINI_MODEL = "gemini-2.5-flash"
+_SETTING = re.compile(r"(?:model|models|model_?id|model_?name)$", re.I)
 # These join only inside a file
 _IN_FILE = {"name", "value", "default", "item", "path", "id", "size"}
 _CONFIG = {".json", ".yaml", ".yml", ".toml", ".env", ".example", ".ini", ".cfg"}
@@ -84,6 +86,7 @@ class ModelUse:
 @dataclass
 class _Graph:
     sources: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))     # identifier: the ones its value comes from
+    settings: list[tuple] = field(default_factory=list)                                # names that are the value of a "..._MODEL" setting
     names: dict[str, list[tuple]] = field(default_factory=lambda: defaultdict(list))   # identifier: [(model, file, line, in a list)]
     direct: list[tuple] = field(default_factory=list)                                  # (model, file, line, in a list), written at the place of use
     sinks: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))      # identifier: file:line of each use
@@ -112,9 +115,16 @@ def _split(name: str) -> str:
     return rest if rest and re.fullmatch(r"openai|anthropic|google\w*|groq|ollama|mistral|azure\w*|bedrock\w*|vertex\w*|xai|cohere|litellm|deepseek", head) and _FAMILY.match(rest) else tail
 
 
+def _plain(name: str) -> str:
+    """Without the vendor that some libraries write in front: "openai:gpt-4o"."""
+    vendor, _, rest = name.partition(":")
+    return rest if rest and re.fullmatch(r"[a-z][a-z_-]+", vendor) and not _FAMILY.fullmatch(rest) and looks_like_model(rest) and (
+        "/" in rest or _FAMILY.match(rest)) else name
+
+
 def looks_like_model(text: str, hub: bool = False) -> bool:
     """*hub*: also accept any "owner/name", for a place that is known to hold a model."""
-    if not text or text.endswith((":", "-local")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
+    if not text or text.endswith((":", "-local")) or re.match(r"O\d", text) or text.count(":") > 1 and not text.startswith(("arn:", "ft:")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
         return False
     tail = _split(_BEDROCK.sub("", text))
     if hub and (_BARE.fullmatch(text) or re.fullmatch(r"[\w.-]+\.gguf", text)):
@@ -273,7 +283,11 @@ def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -
         if (source := _node(text, file)) and source != node:
             g.sources[node].add(source)
     elif looks_like_model(text, hub=bool(_MODEL_WORD.search(target)) and not _NOT_A_MODEL_KEY.search(target)):
+        text = _plain(text)
         g.names[node].append((text, file, *rest))
+        bare = _id(target) in ("model", "models", "modelid", "modelname")
+        if _SETTING.search(target) and looks_like_model(text) and (not bare or Path(file).suffix in _CONFIG):
+            g.settings.append((text, file, *rest))
     elif _SIZE.fullmatch(text) and _MODEL_WORD.search(target + "model" * ("whisper" in target.lower())):
         g.sizes[node].append((f"whisper-{text}", file, *rest))
 
@@ -400,6 +414,8 @@ def _javascript(source: str, file: str, typescript: bool, g: _Graph) -> None:
             if _text(base) in providers and given and not given[0][0]:       # google("gemini-2.5-flash")
                 given[0] = ("model", -1, given[0][2])
                 g.calls.append(("", file, line, given[:1], False))
+            elif last(f) in ("append", "set") and len(given) > 1 and _string(args.named_children[0]) in ("model", "model_id"):   # form.append("model", x)
+                g.calls.append(("", file, line, [("model", -1, given[1][2])], False))
             elif last(f) == "pipeline" and len(given) > 1:                   # pipeline("summarization", "Xenova/distilbart")
                 g.calls.append(("", file, line, [("model", -1, given[1][2])], False))
             else:
@@ -481,6 +497,8 @@ def find_models(project_path: str) -> list[ModelUse]:
 def _connect(g: _Graph) -> None:
     """Join the arguments of each call: to the parameters of a function of the project, or, in a library, to a use."""
     for name, file, line, given, whisper in g.calls:
+        if name in ("info", "debug", "warning", "error", "exception", "log", "print"):
+            continue
         inside = name in g.defined
         if name in _DEFAULTS and not inside and not any(k.lower() in _MODEL_ARGS | {"", "checkpoint_path"} for k, _, found in given if k != "checkpoint_path"):
             g.direct.append((_DEFAULTS[name], file, line, False))
@@ -506,12 +524,12 @@ def _connect(g: _Graph) -> None:
                 elif whisper and _SIZE.fullmatch(text):
                     g.direct.append((f"whisper-{text}", file, *rest))
                 elif looks_like_model(text, hub=True) or _HUB.fullmatch(text) and not _NOT_A_NAME.search(text) and name in _LOADERS:
-                    g.direct.append((text, file, *rest))
+                    g.direct.append((_plain(text), file, *rest))
 
 
-def _back(g: _Graph, uses: dict[str, list[str]]) -> dict[str, list[str]]:
-    """{identifier: the uses it leads to}, by the shortest path."""
-    seen, queue = dict(uses), list(uses)
+def _back(g: _Graph, uses: dict[str, list[str]]) -> dict[str, str]:
+    """{identifier: the one, at a place of use, that it leads to by the shortest path}."""
+    seen, queue = {u: u for u in uses}, list(uses)
     while queue:
         for source in g.sources.get(here := queue.pop(0), ()):
             if source not in seen:
@@ -546,21 +564,38 @@ def _reached(g: _Graph) -> list[ModelUse]:
         add(name, file, line, many, f"{file}:{line}")
     for ident, at in seen.items():
         for name, file, line, many in g.names.get(ident, []):
-            add(name, file, line, many or len(together[ident, file]) > 2, _nearest(file, line, [a for a in at if a not in g.unsure] or at))
+            add(name, file, line, many or len(together[ident, file]) > 2, _evidence(g, at, file, line))
+    for name, file, line, many in g.settings:
+        if name.lower().removesuffix(":latest") not in out:
+            add(name, file, line, many or len({n for n, f, *_ in g.settings if f == file and _[0] == line}) > 1, "")
     for key in [k for k, m in out.items() if "/" not in k and any(_same(m, o) for o in out.values())]:
         del out[key]
     return sorted(out.values(), key=lambda m: (m.level != USED, m.file, m.line))
 
 
+def _evidence(g: _Graph, use: str, file: str, line: int) -> str:
+    uses = g.sinks[use]
+    if use in ("model", "models", "modelid", "modelname", "llm") or "@" in use:
+        # Every project has a "model": it joins two files only by chance, so it is evidence inside one file
+        uses = [u for u in uses if u.rpartition(":")[0] == file]
+    uses = [u for u in uses if u not in g.unsure] or uses
+    return _nearest(file, line, uses) if uses else ""
+
+
 def _nearest(file: str, line: int, uses: list[str]) -> str:
-    """The use to show as evidence: in the same file, below the name if there is one, or in the closest folder."""
+    """The use to show as evidence: in the same file, below the name if there is one, or in the closest folder.
+    None when the only ones are in another language, which cannot read a variable of this file."""
+    if Path(file).suffix not in _CONFIG:
+        script = Path(file).suffix in _CODE_JS
+        uses = [u for u in uses if (Path(u.rpartition(":")[0]).suffix in _CODE_JS) == script]
+        if not uses:
+            return ""
     folders = file.split("/")
 
     def distance(at: str) -> tuple:
         where, _, n = at.rpartition(":")
         shared = next((i for i, (a, b) in enumerate(zip(folders, where.split("/"))) if a != b), len(folders))
-        other = Path(where).suffix[:3] != Path(file).suffix[:3] and Path(file).suffix not in _CONFIG
-        return where != file, other, -shared, int(n) < line, abs(int(n) - line) if where == file else 0
+        return where != file, -shared, int(n) < line, abs(int(n) - line) if where == file else 0
 
     return min(uses, key=distance)
 

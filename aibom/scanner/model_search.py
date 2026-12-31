@@ -70,6 +70,23 @@ def maker(name: str) -> str:
     return next((who for who, pattern in _MAKERS if re.match(pattern, tail)), "")
 
 
+def could_be(names: list[str], provider: str) -> list[str]:
+    """The *names* that are of the company that is called; all of them when it is not known, or serves the models of others."""
+    same = [n for n in names if maker(n) == provider]
+    return same or [n for n in names if not (provider in _OWN and maker(n))]
+
+
+def calls_of(project: str) -> tuple[list[dict], list[tuple[str, str]]]:
+    """The calls to an AI of a project, with the model of each, and the models, (name, file), those in use first: what a scan does, without the rest of it."""
+    from .ai_traces import find_ai_traces
+    from .llm_apis import scan_llm_apis
+    found, analyzed = search(project), set()
+    calls = scan_llm_apis(project, analyzed=analyzed)
+    traces, _ = find_ai_traces(project)
+    answers = models_of_calls(found, calls, {f: t for f, t in traces.items() if f not in analyzed})
+    return [a.as_dict() for a in answers], [(m.name, m.file) for m in found.models]
+
+
 def models_of_calls(found: Search, calls: list, unread: dict[str, str]) -> list[CallModel]:
     """One answer for each of the *calls* that were recognised, and for the first one of each file whose calls are not followed
     (*unread*: {file: text})."""
@@ -98,9 +115,7 @@ def _answer(found: Search, file: str, line: int, provider: str, model: str | Non
         return CallModel(file, line, provider, state, sorted(dict.fromkeys(models or [])), setting)
 
     def theirs(names: list[str]) -> list[str]:
-        """Those of the company that is called; all of them when it is not known, or serves the models of others."""
-        same = [n for n in names if maker(n) == provider]
-        return same or [n for n in names if not (provider in _OWN and maker(n))]
+        return could_be(names, provider)
 
     if model:
         return answer(NAMED, [model])

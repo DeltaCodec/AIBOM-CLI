@@ -252,3 +252,29 @@ The main output contains:
 - `summary` — aggregate counts for quick dashboard consumption
 - `scanIssues` — dependency declarations that could not be read
 - `auditTrail` — timestamped record of every scan step
+
+## Answering what the code does not say
+
+Some calls to an AI take their model from a setting, a database or the person who uses the project, and no reading of the code can tell it.
+
+```
+veribom ask                 # one question for each call with no answer, with the code around it
+veribom ask --all           # also for those with a likely model, or several
+veribom ask --check         # asks nothing, and exits with 1 if a call has no answer: for a pull request
+```
+
+The answers are kept in `veribom-answers.yaml`. Save it with the code. An answer belongs to the text of the call, not to its line: it follows the call when it moves, and
+the question comes back when the call, or a line about the model just below it, changes. What the code confirms by itself is never replaced by an answer.
+The file holds the first line of each call and no name of who answered.
+
+An assistant can do the reading and leave the decision to a person:
+
+```
+veribom ask --json                                                         # the questions, with an id and the code
+veribom answer 532a0de7 --model gemini-2.5-flash --by claude --why "vercel.json:12"
+```
+
+With `--by claude` it is a suggestion: the call still has no answer until a person accepts it in `veribom ask`. veribom cannot tell who types a command, so look at the file in the pull request.
+An answer can also be `--varies`, when whoever uses the project chooses, or `--not-ai`.
+
+In the result, each call in `modelOfCalls` has an `id` and a `state`: `named`, `likely`, `choice`, `setting`, `unknown`, `answered`, `suggested` or `not_ai`.

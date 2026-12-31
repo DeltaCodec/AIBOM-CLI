@@ -72,7 +72,7 @@ _WEIGHTS = re.compile(r"^.*[\\/](?=[^\\/]+\.(?:gguf|ggml|pt|pth|onnx|safetensors
 # These join only inside a file
 _IN_FILE = {"name", "value", "default", "item", "path", "id", "size"}
 _CONFIG = {".json", ".yaml", ".yml", ".toml", ".env", ".example", ".ini", ".cfg"}
-_NOT_CONFIG = re.compile(r"(?:lock|package|tsconfig|composer|manifest)[^/]*\.(?:json|ya?ml|toml)$|(?:^|/)(?:locales?|i18n|messages|node_modules|docs?|examples?|\.github|\.vscode|fixtures?|public|data)/", re.I)
+_NOT_CONFIG = re.compile(r"(?:^|/)veribom-answers\.yaml$|(?:lock|package|tsconfig|composer|manifest)[^/]*\.(?:json|ya?ml|toml)$|(?:^|/)(?:locales?|i18n|messages|node_modules|docs?|examples?|\.github|\.vscode|fixtures?|public|data)/", re.I)
 _NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|benchmarks?|evals?|notebooks?)/|(?:^|/)(?:bench\w*|eval\w*)\.py$|\.(?:stories|d)\.[jt]sx?$", re.I)
 _CATALOGUE = 40           # a file with more names than this is a list of what exists, not of what the project uses
 _SELLERS = {"openai", "google", "anthropic", "x-ai", "cohere", "mistralai", "deepseek", "groq", "perplexity"}

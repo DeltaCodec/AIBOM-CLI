@@ -1,0 +1,160 @@
+"""The AI models named anywhere in a project, in any language.
+
+It does not know how each language or library is written. It reads what every one of them has in common, the values: what is between quotes, what follows
+the "=" or ":" of a setting, the words of a command. Those that are in the catalogue of models are models, and the line says what each is there for."""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import catalog
+from .ai_traces import read
+from .origins import TEST_FILE
+from .personal_data import _SKIP_DIRS
+
+USED, OPTION, MENTIONED = "used", "option", "mentioned"
+
+_NOT_READ = {".md", ".mdx", ".rst", ".txt", ".lock", ".svg", ".css", ".scss", ".csv", ".tsv", ".map", ".log", ".po", ".xml", ".sum", ".jsonl", ".patch", ".diff", ".arb", ".xcstrings", ".strings"}
+_NOT_FILES = re.compile(r"(?:^|/)(?:package(?:-lock)?|tsconfig[\w.]*|composer|tokenizer\w*|vocab\w*|\w*CHANGELOG\w*|.*[.-]lock)\.(?:json|ya?ml)$|\.min\.\w+$|(?:^|/)(?:locales?|i18n|docs?)/", re.I)
+_NOT_THE_PRODUCT = re.compile(r"(?:^|/)(?:examples?|benchmarks?|bench|evals?|evaluation|notebooks?|\\w*Tests?|src/(?:test|androidTest))/|_test\.go$|Tests?\.(?:java|kt|cs|swift|php)$|_spec\.rb$|\.stories\.\w+$", re.I)
+_PLAIN = {".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".example", ".properties", ".sample", ".tfvars"}      # a value needs no quotes
+_COMMANDS = {".sh", ".bash", ".ps1", ".bat", ".cmd", ".mk", ".service"}
+_COMMENT = re.compile(r"^\s*(?:#(?!!)|//|\*|/\*|<!--|--\s|;|\"\"\"|'''|rem\b)", re.I)
+_QUOTED = re.compile(r"""(["'`])((?:(?!\1)[^\\\n]|\\.){2,400}?)\1""")
+_VALUE = re.compile(r"""^\s*(?:export\s+|-\s+|ENV\s+|ARG\s+)?["']?[\w.-]*["']?\s*[:=]\s*["']?([\w@][\w.:/@+-]+)|^\s*-\s+["']?([\w@][\w.:/@+-]+)["']?\s*$|[{,]\s*\w+:\s*["']?([\w@][\w.:/@+-]+)""")
+_NAME = re.compile(r"@?[A-Za-z0-9][\w.:/@+-]{1,110}")
+_FILE = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|exe|zip|gz|wav|mp3|mp4)$", re.I)
+
+# What the line does with the name, in the words that every language uses
+_COMPARES = re.compile(r"[!=]==?\s*$|(?:contains|includes|starts_?with|ends_?with|has_?(?:prefix|suffix)|equals|matches|index_?of|replace\w*|test|match|split|strip|in)\s*\(?\s*\[?\s*$|\bcase\s*$|\bin\s*\(\s*$", re.I)
+_TABLE = re.compile(r"^\s*(?::(?!:)|=>|\]\s*=|\)\s*=>)")                                                      # "gpt-4o": 2.5 is a table about models
+_FIELD = re.compile(r"(?:model|modelo|llm|embed\w*|checkpoint|repo(?:_?id)?|engine|deployment)(?:_?(?:id|name|path|file|dir|slug|version))?[\"'\])]*\s*(?::\s*\w+\s*=|:?=>?|:|\(|,|\|\||\?\?)\s*[^\"'`]{0,60}$", re.I)
+_PROSE = re.compile(r"placeholder|help|description|tooltip|label|example|e\.g\.|title|log(?:ger)?\.|print|console\.", re.I)
+
+
+_OTHER_FIELD = re.compile(r"\brepo[\"']?\s*[:=]\s*$|(?:github|git|space|dataset|user_?model|view_?model|data_?model)\w*[\"']?\s*[:=(]\s*$", re.I)
+_SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo)?|turbo")
+_RUNS = re.compile(r"\b(?:ollama|llama-server|vllm|mlx_lm\S*|hf|huggingface-cli|fetch|curl|wget)\b", re.I)
+_WEIGHTS = re.compile(r"[\w./-]*[A-Za-z]{3}[\w.-]*\.(?:gguf|onnx|tflite|safetensors|pth?|bin)", re.I)
+_COMMON_WEIGHTS = re.compile(r"(?!.*\.gguf$)(?!.*(?:ggml|yolo|sam|resnet)[\w-]*\d)(?:(?:model|encoder|decoder|tokenizer|best|last|final|epoch|checkpoint|ckpt|output|test|my|unet|vae|embedding|classifier|detector|adapter|lora|weights?|pytorch|\w*_?(?:best|last|final|run|exp)\d*)"
+                             r"(?:[_.-].*)?\.|[^\d]*\.(?:pth?|bin|safetensors)$|.*\.bin$)", re.I)
+_SLUG = re.compile(r"(?=[^\d]*\d)(?:[\w.-]+/)?[A-Za-z][A-Za-z0-9]*(?:[-._:][A-Za-z0-9]+)+|[A-Za-z][\w.-]+/(?=[\w.-]*[\d-])[A-Za-z][\w.-]+")
+_NOT_A_SLUG = re.compile(r"^(?:models?|data|datasets?|weights|checkpoints|outputs?|runs|assets|src|\.)/|https?:|localhost|\d+\.\d+\.\d+\.\d+|\.(?:com|org|io|ai|net|dev)\b|:\d{4,5}$|^(?:your|my|the|some|test|mock|fake|dummy)[-_/]", re.I)
+
+
+@dataclass
+class Named:
+    name: str
+    role: str                   # "used" | "option" | "mentioned"
+    file: str
+    line: int
+    how: str                    # "listed" in the catalogue | "family" | "weights" | "field"
+
+
+def _files(root: Path) -> Iterator[tuple[Path, str]]:
+    import os
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and (d not in {"dist", "build", ".next", "vendor"} or d == "build" and (Path(folder) / d / "__init__.py").is_file()))
+        for n in sorted(names):
+            path = Path(folder) / n
+            rel = path.relative_to(root).as_posix()
+            if path.suffix.lower() in _NOT_READ or _NOT_FILES.search(rel) or path.is_symlink():
+                continue
+            try:
+                if not 0 < path.stat().st_size <= 2 * 1024 * 1024 or b"\0" in path.open("rb").read(2048).replace(b"\0", b"", 0) and path.suffix.lower() not in (".ps1", ".txt"):
+                    continue
+            except OSError:
+                continue
+            yield path, rel
+
+
+def _values(line: str, plain: bool, command: bool) -> Iterator[tuple[int, int, str]]:
+    """(start, end, text) for each value of the line."""
+    if command or plain and _RUNS.search(line):
+        yield 0, len(line), line
+        return
+    quoted = False
+    for m in _QUOTED.finditer(line):
+        quoted = True
+        yield m.start(2), m.end(2), m[2]
+    if plain and not quoted:
+        for m in _VALUE.finditer(line):
+            at = next(i for i in (1, 2, 3) if m[i])
+            yield m.start(at), m.end(at), m[at]
+
+
+def _names(text: str) -> Iterator[tuple[str, int, int]]:
+    """(name, start, end) of what may be a model in a value: all of it, or a part of an address, a command or a file path."""
+    if _NAME.fullmatch(text) and not _FILE.search(text):
+        yield text, 0, len(text)
+        if "/" not in text:
+            return
+    for m in re.finditer(r"[^?&=\s,;|\"'`(){}\[\]\\<>$]+", text):
+        at, before = m.start(), ""
+        for piece in m[0].split("/"):
+            name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", piece, flags=re.I).rstrip(".:")
+            if _NAME.fullmatch(name) and not _FILE.search(name):
+                pair = f"{before}/{name}"
+                yield (pair, at - len(before) - 1, at + len(name)) if before and catalog.listed_repo(pair) else (name, at, at + len(name))
+            at, before = at + len(piece) + 1, piece
+
+
+def _how(name: str, before: str, whole: bool) -> str:
+    """Why *name* is a model: the catalogue says so, it is a file of weights, or it is the value of a field that can only hold one."""
+    if how := catalog.known(name):
+        return how
+    if _WEIGHTS.fullmatch(name) and not _COMMON_WEIGHTS.match(name.rsplit("/", 1)[-1]):
+        return "weights"
+    if whole and _FIELD.search(before) and not _OTHER_FIELD.search(before) and _SLUG.fullmatch(name) and not _NOT_A_SLUG.search(name):
+        return "field"
+    return ""
+
+
+def _role(before: str, after: str, neighbours: int) -> str:
+    if _COMPARES.search(before) or _TABLE.match(after) or _PROSE.search(before[-40:]):
+        return MENTIONED
+    if _RUNS.search(before[-60:]):
+        return USED
+    if neighbours > 2:
+        return OPTION
+    if _FIELD.search(before):
+        return USED
+    return MENTIONED if re.search(r"\w \w+ \w", before[-25:]) or re.match(r"[,.]? \w+ \w", after) else OPTION          # in the middle of a sentence
+
+
+def find(project: str | Path) -> list[Named]:
+    root = Path(project).resolve()
+    best: dict[str, Named] = {}
+    order = {USED: 0, OPTION: 1, MENTIONED: 2}
+    for path, rel in _files(root):
+        if TEST_FILE.search(rel):
+            continue
+        plain = path.suffix.lower() in _PLAIN or path.name.startswith((".env", "Modelfile"))
+        command = path.suffix.lower() in _COMMANDS or path.name.startswith(("Dockerfile", "Makefile", "Procfile", "Modelfile"))
+        found: list[tuple[int, str, str, str, str]] = []          # (line, name, what is before it, what is after it, how)
+        text_of = read(path)
+        whisper = "whisper" in text_of.lower()
+        for n, line in enumerate(text_of.splitlines(), 1):
+            if len(line) > 100_000 or _COMMENT.match(line) or not re.search(r"[a-z]{2}", line, re.I):
+                continue
+            for start, _, text in _values(line, plain, command):
+                for name, a, b in _names(text):
+                    before = line[max(0, start + a - 160):start + a].rstrip("\"'`")
+                    if whisper and _SIZE.fullmatch(name) and _FIELD.search(before):          # WhisperModel(model="small")
+                        name, how = f"whisper-{name}", "listed"
+                    else:
+                        how = _how(name, before, len(name) == len(text))
+                    if how:
+                        found.append((n, name, before, line[start + b:start + b + 60], how))
+        for n, name, before, after, how in found:
+            around = len({catalog.short(f[1]) for f in found if abs(f[0] - n) <= 2})
+            role = _role(before, after.lstrip("\"'`") if after[:1] in "\"'`" else after, around)
+            if role == USED and _NOT_THE_PRODUCT.search(rel):
+                role = MENTIONED
+            key = catalog.short(name)
+            use = Named(name.removesuffix(":latest"), role, rel, n, how)
+            if key not in best or order[role] < order[best[key].role]:
+                best[key] = use
+    return sorted(best.values(), key=lambda m: (order[m.role], m.file, m.line))

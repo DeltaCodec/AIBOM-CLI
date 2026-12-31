@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the `veribom` command on macOS and Linux:
-#   curl -LsSf https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/DeltaCodec/veribom/main/install.sh | sh
 # It needs neither Python nor sudo. It installs uv (https://docs.astral.sh/uv) if it is not there, and then veribom
 # in a place of its own. To remove it: uv tool uninstall veribom
 # Everything is in a function, so a cut download runs nothing.

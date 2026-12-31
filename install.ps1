@@ -1,5 +1,5 @@
 # Installs the `veribom` command on Windows:
-#   irm https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/DeltaCodec/veribom/main/install.ps1 | iex
 # It needs neither Python nor an administrator. It installs uv (https://docs.astral.sh/uv) if it is not there, and
 # then veribom in a place of its own. To remove it: uv tool uninstall veribom
 # Plain ASCII and Windows PowerShell 5.1 on purpose. Everything is in a function, so a cut download runs nothing.

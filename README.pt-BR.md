@@ -6,11 +6,11 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>Português</b> · <a href="https://deltacodec.github.io/AIBOM-CLI/">Site</a> · <a href="docs/reference.md">Referência (em inglês)</a> · <a href="CHANGELOG.md">Mudanças</a>
+  <a href="README.md">English</a> · <b>Português</b> · <a href="https://deltacodec.github.io/veribom/">Site</a> · <a href="docs/reference.md">Referência (em inglês)</a> · <a href="CHANGELOG.md">Mudanças</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml"><img src="https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/DeltaCodec/veribom/actions/workflows/ci.yml"><img src="https://github.com/DeltaCodec/veribom/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://pypi.org/project/veribom/"><img src="https://img.shields.io/pypi/v/veribom.svg?color=131313" alt="Versão no PyPI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-131313.svg" alt="Licença MIT"></a>
 </p>
@@ -26,13 +26,13 @@ atualizar primeiro e compara o que você declara para a LGPD com o que o código
 **Windows**, no PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/DeltaCodec/veribom/main/install.ps1 | iex
 ```
 
 **Mac e Linux:**
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/DeltaCodec/veribom/main/install.sh | sh
 ```
 
 Depois, em qualquer pasta:

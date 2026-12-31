@@ -48,10 +48,10 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/DeltaCodec/AIBOM-CLI"
-Repository = "https://github.com/DeltaCodec/AIBOM-CLI"
-Issues = "https://github.com/DeltaCodec/AIBOM-CLI/issues"
-Changelog = "https://github.com/DeltaCodec/AIBOM-CLI/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/DeltaCodec/veribom"
+Repository = "https://github.com/DeltaCodec/veribom"
+Issues = "https://github.com/DeltaCodec/veribom/issues"
+Changelog = "https://github.com/DeltaCodec/veribom/blob/main/CHANGELOG.md"
 
 [project.scripts]
 veribom = "aibom.cli:main"

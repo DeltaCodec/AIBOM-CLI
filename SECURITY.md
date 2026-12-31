@@ -15,7 +15,7 @@ Only the latest minor release receives security fixes during the `0.x` series.
 
 Use one of the following private channels:
 
-- **GitHub Security Advisories** — https://github.com/DeltaCodec/AIBOM-CLI/security/advisories/new (preferred)
+- **GitHub Security Advisories** — https://github.com/DeltaCodec/veribom/security/advisories/new (preferred)
 - **Email** — moacir.js.filho@gmail.com with subject prefix `[veribom security]`
 
 Please include:

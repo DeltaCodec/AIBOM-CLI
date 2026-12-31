@@ -116,6 +116,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/AIBOM-CLI/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.2.0
-[0.1.0]: https://github.com/DeltaCodec/AIBOM-CLI/releases/tag/v0.1.0
+[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.0
+[0.1.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.1.0

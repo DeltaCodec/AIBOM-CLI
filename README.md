@@ -6,11 +6,11 @@
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.pt-BR.md">Português</a> · <a href="https://deltacodec.github.io/AIBOM-CLI/">Website</a> · <a href="docs/reference.md">Reference</a> · <a href="CHANGELOG.md">Changelog</a>
+  <b>English</b> · <a href="README.pt-BR.md">Português</a> · <a href="https://deltacodec.github.io/veribom/">Website</a> · <a href="docs/reference.md">Reference</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml"><img src="https://github.com/DeltaCodec/AIBOM-CLI/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/DeltaCodec/veribom/actions/workflows/ci.yml"><img src="https://github.com/DeltaCodec/veribom/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://pypi.org/project/veribom/"><img src="https://img.shields.io/pypi/v/veribom.svg?color=131313" alt="PyPI version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-131313.svg" alt="MIT license"></a>
 </p>
@@ -26,13 +26,13 @@ upgrade first, and compares what you declare under the LGPD, the Brazilian priva
 **Windows**, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/DeltaCodec/veribom/main/install.ps1 | iex
 ```
 
 **macOS and Linux:**
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/DeltaCodec/veribom/main/install.sh | sh
 ```
 
 Then, in any folder:

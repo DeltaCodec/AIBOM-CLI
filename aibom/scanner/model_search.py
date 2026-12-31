@@ -81,8 +81,10 @@ def models_of_calls(found: Search, calls: list, unread: dict[str, str]) -> list[
     for at in found.graph.at:
         file, _, line = at.rpartition(":")
         uses[file].append(int(line))
-    out = [_answer(found, c.file, c.line, c.provider, c.model, by_file, uses) for c in calls if not TEST_FILE.search(c.file)]
-    covered = {c.file for c in out}
+    # A function of the project that leads to a call is not one more call, and one that is recorded twice is still one
+    once = {(c.file, c.line): c for c in calls if not getattr(c, "passes_on", False) and not TEST_FILE.search(c.file)}
+    out = [_answer(found, c.file, c.line, c.provider, c.model, by_file, uses) for c in once.values()]
+    covered = {c.file for c in calls}
     for file, text in unread.items():
         # Not in a comment, that only speaks of a call
         m = next((m for m in _CALLS.finditer(text) if not _COMMENT.match(text[text.rfind("\n", 0, m.start()) + 1:])), None)

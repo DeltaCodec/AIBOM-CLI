@@ -351,6 +351,7 @@ class LLMCall:
     masked: bool = False                   # goes through a function that says it masks data
     named: list[Origin] = field(default_factory=list, repr=False)
     host: str = ""                         # an address written in the code that is of no known company
+    passes_on: bool = False                # not a call to an AI, but to a function of the project that leads to one
     likely: Optional[str] = None           # the only company of the project, when the call does not say which it is
 
     def to_dict(self) -> dict:
@@ -518,7 +519,7 @@ def _files(calls: list[LLMCall], texts: dict[str, str]) -> None:
     for c, where in reached_by_files(texts, outside):
         # A record of its own: the call may be certain about the text, and this is only likely
         calls.append(LLMCall(c.file, c.line, c.provider, c.country, model=c.model, floating_alias=c.floating_alias, content="user_content",
-                             origins=[Origin("file", where, proven=False)], host=c.host, likely=c.likely))
+                             origins=[Origin("file", where, proven=False)], host=c.host, likely=c.likely, passes_on=c.passes_on))
 
 
 def _same_project(calls: list[LLMCall], texts: dict[str, str]) -> None:
@@ -1365,7 +1366,7 @@ class _Module:
                     file=self.path, line=call.lineno, provider=client.provider,
                     country=_COUNTRY.get(client.provider), region=client.region,
                     model=client.model, fields=list(flow.fields.values()), masked=flow.masked,
-                    origins=list(flow.origins.values()), host=client.host,
+                    origins=list(flow.origins.values()), host=client.host, passes_on=is_wrapper_call,
                 )
                 if client.model:
                     resolved = resolve_model_id(client.model)

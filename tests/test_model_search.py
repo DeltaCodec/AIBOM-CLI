@@ -58,3 +58,15 @@ def test_line_of_the_report():
     calls = [{"state": "named"}, {"state": "likely"}, {"state": "choice"}, {"state": "setting", "file": "a.py", "line": 9, "setting": "CHAT_MODEL"}, {"state": "unknown", "file": "b.py", "line": 3}]
     assert calls_line(calls, "pt") == "1 de 5 com o modelo confirmado · 1 com o modelo provável · 1 entre vários modelos · sem resposta em a.py:9 (CHAT_MODEL) (+1)"
     assert calls_line(calls[:1], "en") == "1 of 1 with the model confirmed"
+
+
+def test_a_function_that_leads_to_a_call_is_not_one_more(tmp_path):
+    code = CALL.format('MODEL = "gpt-4o-mini"', "MODEL") + "\nprint(ask(input()))\n"
+    assert answers(tmp_path, a__py=code) == [("named", ["gpt-4o-mini"])]
+    js = """import OpenAI from "openai";
+const client = new OpenAI();
+async function ask(q) { return client.chat.completions.create({model: "gpt-4o-mini", messages: [{role: "user", content: q}]}); }
+export async function POST(req) { const body = await req.json(); return ask(body.message); }
+"""
+    (tmp_path / "a.py").unlink()
+    assert answers(tmp_path, a__js=js) == [("named", ["gpt-4o-mini"])]

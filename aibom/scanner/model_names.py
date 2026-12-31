@@ -13,6 +13,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from . import catalog
@@ -21,6 +22,7 @@ from .ai_traces import project_files, read
 from .code_scanner import CodeRef
 from .js_flow import _parser, _string, _text, _walk
 from .origins import TEST_FILE
+from .walk import statements, walk
 
 USED, OPTION = "used", "option"
 
@@ -136,6 +138,7 @@ def _plain(name: str) -> str:
         "/" in rest or _FAMILY.match(rest)) else name
 
 
+@lru_cache(maxsize=100_000)
 def looks_like_model(text: str, hub: bool = False) -> bool:
     """*hub*: also accept any "owner/name", for a place that is known to hold a model."""
     if not text or catalog.is_a_variable(text) or text.endswith((":", "-", "_", "-local")) or _FOLDER.match(text.lower()) or re.match(r"O\d", text) or text.count(":") > 1 and not text.startswith(("arn:", "ft:")) or not _SHAPE.fullmatch(text) or _NOT_A_NAME.search(text):
@@ -227,7 +230,7 @@ def _python(source: str, file: str, g: _Graph) -> None:
         for kind, text, *rest in values(node):
             _feed(g, target, kind, text, rest, file)
 
-    for node in ast.walk(tree):
+    for node in walk(tree):
         if isinstance(node, ast.Assign):
             for t in node.targets:
                 for x in t.elts if isinstance(t, ast.Tuple) else [t]:
@@ -246,7 +249,7 @@ def _python(source: str, file: str, g: _Graph) -> None:
             g.params[node.name] = [a.arg for a in args if a.arg not in ("self", "cls")]
             for a, d in [*zip(args[len(args) - len(node.args.defaults):], node.args.defaults), *zip(node.args.kwonlyargs, node.args.kw_defaults)]:
                 feed(a.arg, d)
-            for x in ast.walk(node):
+            for x in statements(node):
                 if isinstance(x, ast.Return):
                     feed(node.name, x.value)
         elif isinstance(node, ast.ClassDef):
@@ -313,8 +316,13 @@ def _whisper(call: ast.Call, last) -> bool:
 _HELP = re.compile(r"help|hint|placeholder|description|example|tooltip|label|docs?$|note$|message", re.I)
 
 
+@lru_cache(maxsize=50_000)
+def _not_a_field(target: str) -> bool:
+    return bool(_HELP.search(target) or _OTHER_REPO.search(target))
+
+
 def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -> None:
-    if not target or _HELP.search(target) or _OTHER_REPO.search(target):
+    if not target or _not_a_field(target):
         return
     node = _node(target, file) or _id(target)
     if kind == "id" and re.fullmatch(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+", text):
@@ -543,13 +551,20 @@ def build_graph(project_path: str) -> _Graph:
                 _python(_notebook(text) if path.suffix == ".ipynb" else text, rel, g)
         except (SyntaxError, ValueError, RecursionError):
             continue                      # reported by the scan of the calls
+    named: dict[str, bool] = {}            # many projects have thousands of files with the same name
     for text, rel in settings:
         # Deep in the project, a settings file counts when the code names it
         name = rel.rpartition("/")[2]
-        if rel.count("/") < 2 or name.startswith((".env", "docker-compose", "compose", "application", "appsettings")) or any(name in c for c in code):
+        if rel.count("/") < 2 or name.startswith((".env", "docker-compose", "compose", "application", "appsettings")) or _is_named(name, code, named):
             _settings(text, rel, g)
     _connect(g)
     return g
+
+
+def _is_named(name: str, code: list[str], known: dict[str, bool]) -> bool:
+    if name not in known:
+        known[name] = any(name in c for c in code)
+    return known[name]
 
 
 def _forms(text: str, file: str, g: _Graph) -> None:
@@ -621,7 +636,7 @@ def given_at(g: _Graph, at: str) -> tuple[dict[str, tuple[str, int]], list[str]]
         if here in g.written:
             settings.append(g.written[here])
         if not found:
-            queue += g.sources.get(here, ())
+            queue += sorted(g.sources.get(here, ()))
     return names, settings
 
 
@@ -629,7 +644,7 @@ def _back(g: _Graph, uses: dict[str, list[str]]) -> dict[str, str]:
     """{identifier: the one, at a place of use, that it leads to by the shortest path}."""
     seen, queue = {u: u for u in uses}, list(uses)
     while queue:
-        for source in g.sources.get(here := queue.pop(0), ()):
+        for source in sorted(g.sources.get(here := queue.pop(0), ())):
             if source not in seen:
                 seen[source] = seen[here]
                 queue.append(source)

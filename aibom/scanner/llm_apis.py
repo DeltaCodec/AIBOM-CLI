@@ -13,6 +13,7 @@ import os
 import re
 import warnings
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Iterator, Optional
 from urllib.parse import urlparse
@@ -38,6 +39,7 @@ from .personal_data import _SKIP_DIRS, Category, DataFileReport, classify_column
 from .regions import may_use_project_region, place_of, project_region, written_region
 from .textfile import read_text
 from .vendor_resolver import resolve_model_id
+from .walk import walk
 
 _MAX_FILE_BYTES = 50 * 1024 * 1024     # notebooks with embedded images get large
 _MAX_ROUNDS = 6      # how many wrapper functions deep a prompt is followed
@@ -180,6 +182,7 @@ _MODULE_CALLS = {
     "litellm.completion": "", "litellm.acompletion": "", "litellm.embedding": "",
     "litellm.aembedding": "", "litellm.responses": "",
 }
+_MODULE_CALL_ENDS = {full.rpartition(".")[2] for full in _MODULE_CALLS}
 _LITELLM_PREFIXES = {
     "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google", "vertex_ai": "Google",
     "bedrock": "AWS (Bedrock)", "azure": "Microsoft (Azure OpenAI)", "groq": "Groq",
@@ -443,7 +446,12 @@ def scan_llm_apis(
     defined_in: dict[str, list[str]] = {}
     for path, key in functions:
         defined_in.setdefault(key, []).append(path)
+    by_name: dict[str, list[tuple[str, _Module]]] = {}
+    for path, m in by_path.items():
+        at = PurePosixPath(path)
+        by_name.setdefault(at.parent.name if at.name == "__init__.py" else at.stem, []).append((path, m))
     for module in modules:
+        module.by_name = by_name
         module.functions, module.methods, module.modules = functions, methods, by_path
         module.defined_in = defined_in
     uses_framework = any(v.split(".")[0] in _FRAMEWORKS for m in modules for v in m.imports.values())
@@ -457,12 +465,17 @@ def scan_llm_apis(
         module.about_videos = about_videos
 
     wrappers: dict[tuple[str, str], _Wrapper] = {}
+    todo = modules
     for _ in range(_MAX_ROUNDS):
-        before = len(wrappers)
-        for module in modules:
+        before = set(wrappers)
+        for module in todo:
             wrappers.update(module.find_wrappers(wrappers))
-        if len(wrappers) == before:
+        if len(wrappers) == len(before):
             break
+        # Only a file that writes the name of a new one can call it
+        names = {part for _, key in wrappers.keys() - before for part in key.split(".")}
+        called = re.compile("|".join(map(re.escape, sorted(names))))
+        todo = [m for m in modules if called.search(py_texts[m.path])]
 
     calls = js_calls + [
         LLMCall(file, line, provider, _COUNTRY.get(provider), content="user_content" if kind else "undetermined",
@@ -575,7 +588,7 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
                             callers.setdefault(target, set()).add(here)
             # Thread(target=answer), {"name": self.ask_name}: functions handed over to be run later
             if scope.key:
-                for n in ast.walk(scope.node):
+                for n in walk(scope.node):
                     # getattr(self, f"handle_{state}")
                     if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "getattr" and len(n.args) > 1 and isinstance(
                             n.args[1], ast.JoinedStr) and isinstance(n.args[1].values[0], ast.Constant):
@@ -590,7 +603,7 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
                             if target != here:
                                 callers.setdefault(target, set()).add(here)
             flow = _Flow()
-            for n in ast.walk(scope.node) if scope.key else ():
+            for n in walk(scope.node) if scope.key else ():
                 chain = _full_chain(n).split(".") if isinstance(n, ast.Attribute) else []
                 if chain and chain[-1] in HTTP_PARTS and chain[-2] in {"request", "req"}:
                     m._origin(flow, n, "file" if "file" in chain[-1].lower() else "typed", proven=False)
@@ -627,9 +640,9 @@ def _connect(calls: list[LLMCall], modules: list[_Module]) -> None:
 
 def _reads_only_settings(function: ast.AST) -> bool:
     """Whether every key a function reads is an option of the program: data["target_path"]."""
-    keys = {n.slice.value for n in ast.walk(function) if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)
+    keys = {n.slice.value for n in walk(function) if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)
             and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str)}
-    keys |= {n.args[0].value for n in ast.walk(function) if isinstance(n, ast.Call) and _last_name(n.func) == "get"
+    keys |= {n.args[0].value for n in walk(function) if isinstance(n, ast.Call) and _last_name(n.func) == "get"
              and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)}
     return bool(keys) and all(sets_up(k) for k in keys)
 
@@ -721,7 +734,7 @@ class _Scope:
     def code(self) -> str:
         """The names in the function, for what they say about each other."""
         if self._code is None:
-            self._code = " ".join({n.id if isinstance(n, ast.Name) else n.arg for n in ast.walk(self.node)
+            self._code = " ".join({n.id if isinstance(n, ast.Name) else n.arg for n in walk(self.node)
                                    if isinstance(n, (ast.Name, ast.arg))})
         return self._code
 
@@ -748,7 +761,7 @@ class _Scope:
 class _Module:
     def __init__(self, path: str, tree: ast.Module, data_files: list[DataFileReport]):
         self.path, self.tree = path, tree
-        self.text = "\n".join(n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str))   # what is written in it
+        self.text = "\n".join(n.value for n in walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str))   # what is written in it
         self.openai_address: Optional[str] = None
         self.data_files = data_files
         self.imports: dict[str, str] = {}
@@ -758,6 +771,7 @@ class _Module:
         # Every function in the project, by (file, name); shared by scan_llm_apis()
         self.functions: dict[tuple[str, str], tuple[_Module, _Scope]] = {}
         self.modules: dict[str, _Module] = {path: self}
+        self.by_name: dict[str, list[tuple[str, _Module]]] = {}   # "client" → client.py and client/__init__.py
         self.methods: dict[str, list[tuple[str, str]]] = {}       # method name → its definitions
         self.defined_in: dict[str, list[str]] = {}                # function → files that define it
         self.state_origins: dict[str, Origin] = {}
@@ -767,7 +781,7 @@ class _Module:
         self._clients: dict[tuple[int, int], Optional[_Client]] = {}
         self.registered: list[tuple[str, str]] = []       # (what receives it, function)
         self.looped: set[int] = set()         # calls inside "while": a conversation in the terminal
-        texts = [n.value if isinstance(n, ast.Constant) else n.arg for n in ast.walk(tree)
+        texts = [n.value if isinstance(n, ast.Constant) else n.arg for n in walk(tree)
                  if isinstance(n, ast.arg) or isinstance(n, ast.Constant) and isinstance(n.value, str)]
         self.from_github = any(re.match(r"(?i)x[-_](?:github|gitlab|gitea)[-_](?:event|token)$", t) for t in texts)
         self.realtime = any(t.startswith("wss://") for t in texts)
@@ -785,12 +799,12 @@ class _Module:
         # Functions given to a chat or web framework. "submit" is also how threads are started
         self.handlers = {function for by, function in self.registered if (
             "gradio" in roots if by in GRADIO_EVENTS else by in REGISTERS_HANDLER or self.chat_library)}
-        for loop in (n for n in ast.walk(tree) if isinstance(n, ast.While)):
-            inside = list(ast.walk(loop))
+        for loop in (n for n in walk(tree) if isinstance(n, ast.While)):
+            inside = list(walk(loop))
             if any(isinstance(n, ast.Return) and n.value for n in inside):
                 continue              # asks again until the answer is valid: a date, a name of file
             numbers = {id(c) for n in inside if isinstance(n, ast.Call) and getattr(n.func, "id", "") in {"int", "float"}
-                       for c in ast.walk(n) if c is not n}
+                       for c in walk(n) if c is not n}
             self.looped |= {id(n) for n in inside if isinstance(n, ast.Call)} - numbers
         self.has_window = any(v.split(".")[0] in {"tkinter", "customtkinter", "PyQt5", "PyQt6", "PySide2", "PySide6"} for v in self.imports.values())
         self.has_ui = any(isinstance(c.func, ast.Attribute) and c.func.attr in UI_INPUTS
@@ -1026,7 +1040,7 @@ class _Module:
         tail = package.lstrip(".").replace(".", "/")
         if not tail:
             return None
-        found = [m for path, m in self.modules.items() if m is not self and (
+        found = [m for path, m in self.by_name.get(tail.rpartition("/")[2], ()) if m is not self and (
             path in (f"{tail}.py", f"{tail}/__init__.py") or path.endswith((f"/{tail}.py", f"/{tail}/__init__.py")))]
         return (found[0], original) if len(found) == 1 else None
 
@@ -1099,7 +1113,7 @@ class _Module:
             kw.value for kw in call.keywords if kw.arg not in _NOT_CONTENT]
         model = self._argument(call, {"model", "modelId", "model_id"}, scope)
 
-        for full, provider in _MODULE_CALLS.items():
+        for full, provider in _MODULE_CALLS.items() if name.rpartition(".")[2] in _MODULE_CALL_ENDS else ():
             if name == full or name.endswith("." + full):
                 if full.startswith("litellm."):
                     if not model and call.args:
@@ -1303,12 +1317,16 @@ class _Module:
     def _fields_of(self, class_name: str) -> Optional[list[str]]:
         """Fields of a class of the project, such as the body of a request, or None if unknown."""
         home = self._imported(class_name)
-        for module in ([home[0]] if home else [self]):
-            for node in ast.walk(module.tree):
-                if isinstance(node, ast.ClassDef) and node.name == (home[1] if home else class_name):
-                    found = [n.target.id for n in node.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)]
-                    return found or None
-        return None
+        module = home[0] if home else self
+        return module.class_fields.get(home[1] if home else class_name) or None
+
+    @cached_property
+    def class_fields(self) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for node in walk(self.tree):
+            if isinstance(node, ast.ClassDef):
+                found.setdefault(node.name, [n.target.id for n in node.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)])
+        return found
 
     def _handles_people(self, scope: _Scope) -> bool:
         """Whether a function is run by a web or chat framework with what a person sent."""
@@ -1606,7 +1624,7 @@ class _Module:
                 flow.masked |= result.masked
                 bound = dict(zip(inner.call_params, node.args))
                 bound.update({k.arg: k.value for k in node.keywords if k.arg})
-                for param in result.params:
+                for param in sorted(result.params):
                     if param in bound:
                         self._trace(bound[param], scope, flow, seen)
                     else:
@@ -1627,7 +1645,7 @@ class _Module:
             self._trace(part, scope, flow, seen)
         if known is not None:
             # db.get_user(user_id) uses the id to look something up; it does not return it
-            for key in set(flow.fields) - known:
+            for key in [f for f in flow.fields if f not in known]:
                 if flow.fields[key].category == "online_id":
                     del flow.fields[key]
 

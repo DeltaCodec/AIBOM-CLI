@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from . import catalog
@@ -90,7 +91,12 @@ def _values(line: str, plain: bool, command: bool) -> Iterator[tuple[int, int, s
             yield m.start(at), m.end(at), m[at]
 
 
-def _names(text: str) -> Iterator[tuple[str, int, int]]:
+@lru_cache(maxsize=50_000)
+def _names(text: str) -> tuple[tuple[str, int, int], ...]:
+    return tuple(_names_in(text))
+
+
+def _names_in(text: str) -> Iterator[tuple[str, int, int]]:
     """(name, start, end) of what may be a model in a value: all of it, or a part of an address, a command or a file path."""
     if _NAME.fullmatch(text) and not _FILE.search(text) and "://" not in text:
         yield text, 0, len(text)
@@ -99,8 +105,14 @@ def _names(text: str) -> Iterator[tuple[str, int, int]]:
     for m in re.finditer(r"[^?&=\s,;|\"'`(){}\[\]\\<>$]+", text):
         at, before = m.start(), ""
         for piece in m[0].split("/"):
-            name = re.sub(r"^[A-Z][A-Z0-9_]+:-?", "", piece)                    # ${CHAT_MODEL:gpt-4o}
-            name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", name, flags=re.I).rstrip(".:")
+            if piece.isalpha() and not _SIZE.fullmatch(piece) and not (before and catalog.listed_repo(f"{before}/{piece}")):                    # one word is never the name of a model
+                at, before = at + len(piece) + 1, piece
+                continue
+            name = piece
+            if ":" in piece:
+                name = re.sub(r"^[A-Z][A-Z0-9_]+:-?", "", piece)                # ${CHAT_MODEL:gpt-4o}
+                name = re.sub(r":(?:stream)?(?:generateContent|embedContent|predict)\w*$", "", name, flags=re.I)
+            name = name.rstrip(".:")
             if _NAME.fullmatch(name) and not _FILE.search(name):
                 pair = f"{before}/{name}"
                 skipped = piece.find(name)
@@ -110,15 +122,22 @@ def _names(text: str) -> Iterator[tuple[str, int, int]]:
 
 def _how(name: str, before: str, whole: bool) -> str:
     """Why *name* is a model: the catalogue says so, it is a file of weights, or it is the value of a field that can only hold one."""
+    how = _by_itself(name)
+    if how != "field":
+        return how
+    return how if whole and _FIELD.search(before) and _MODEL_FIELD.search(before) and not _OTHER_FIELD.search(before) else ""
+
+
+@lru_cache(maxsize=100_000)
+def _by_itself(name: str) -> str:
+    """What the name says without its place; "field" when only the place can tell."""
     if name.endswith(("-", "_")) or catalog.is_other_thing(name):                     # "claude-3-" is the start of many
         return ""
     if how := catalog.known(name):
         return how
     if _WEIGHTS.fullmatch(name) and not _COMMON_WEIGHTS.match(name.rsplit("/", 1)[-1]) and not (_OWN_WEIGHTS.search(name) and not catalog.is_a_whole_name(name)):
         return "weights"
-    if whole and _FIELD.search(before) and _MODEL_FIELD.search(before) and not _OTHER_FIELD.search(before) and (_SLUG.fullmatch(name) or catalog.starts_like_models(name)) and not _NOT_A_SLUG.search(name):
-        return "field"
-    return ""
+    return "field" if (_SLUG.fullmatch(name) or catalog.starts_like_models(name)) and not _NOT_A_SLUG.search(name) else ""
 
 
 # if any(tag in model for tag in ("gemma-4", "qwen3")), ["gpt-4o", "o3"].includes(model)
@@ -161,6 +180,8 @@ def find(project: str | Path) -> list[Named]:
             if len(line) > 100_000 or _COMMENT.match(line) or not re.search(r"[a-z]{2}", line, re.I):
                 continue
             for start, _, text in _values(line, plain, command):
+                if text.isalpha() and not _SIZE.fullmatch(text):
+                    continue
                 for name, a, b in _names(text):
                     before = line[max(0, start + a - 160):start + a]
                     before = re.sub(r"(?<=[\"'`])[\w.-]+/$", "", before).rstrip("\"'`\\")          # model: "anthropic/claude…"

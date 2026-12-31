@@ -23,6 +23,7 @@ def _load() -> dict:
     return json.loads(gzip.decompress(_DATA.read_bytes()))
 
 
+@lru_cache(maxsize=100_000)
 def short(name: str) -> str:
     """The name without who sells it, its tag or the ending of a file."""
     tail = _WEIGHTS.sub("", name.strip().lower().rstrip("/").rsplit("/", 1)[-1])
@@ -77,6 +78,7 @@ _VARIABLE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z]+\d+[A-Z][A-Za-z0-9]
 _A_PROGRAM = {"code", "cli", "desktop", "sdk", "api", "agent", "agents", "app", "plugin", "server", "mcp", "client", "bot", "key", "proxy", "provider", "adapter", "service", "runtime", "local"}
 
 
+@lru_cache(maxsize=100_000)
 def known(name: str) -> str:
     """How the *name* is known: "listed", "family" (a version that the catalogue does not have) or "" when it is not a model."""
     index = _index()
@@ -116,6 +118,7 @@ def starts_like_models(name: str) -> bool:
     return len(shape) > 1 and "#" not in shape and (len(shape[0]) > 2 or len(shape) > 3) and (short(name) in index.tails or index.shapes.get(shape[:2], 0) >= 3)
 
 
+@lru_cache(maxsize=10_000)
 def is_a_whole_name(file: str) -> bool:
     """silero_vad.onnx and yamnet.onnx have no number, and are the names of known models all the same."""
     stem = re.sub(r"[_.]", "-", short(file))

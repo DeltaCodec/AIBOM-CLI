@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One-line installers for Windows, macOS and Linux, which leave the `veribom` command ready in any folder and do not need Python
 - Every known flaw can be read in the program and in the dashboard: CVE, severity, whether it is used in attacks, the version that fixes it and its public advisory
 - `veribom` with no command opens a full-screen program: choose the folder, scan, see what to fix and the AI of the project, with the arrows. In CI and in pipes it still prints the help
 - The dashboard has an AI tab, with each company, its models and what it receives, and the bill of materials at the top

@@ -23,12 +23,26 @@ upgrade first, and compares what you declare under the LGPD, the Brazilian priva
 
 ## Try it
 
+**Windows**, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.ps1 | iex
+```
+
+**macOS and Linux:**
+
 ```bash
-uv tool install veribom     # or: pipx install veribom
+curl -LsSf https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.sh | sh
+```
+
+Then, in any folder:
+
+```bash
 veribom
 ```
 
-Both leave the `veribom` command ready in any folder. No [uv](https://docs.astral.sh/uv/getting-started/installation/) yet? It is one command, and it brings Python with it.
+You do not need Python. The [script](install.ps1) installs [uv](https://docs.astral.sh/uv) if it is missing, and veribom with it. If you would rather not run it,
+`uv tool install veribom` and `pipx install veribom` do the same.
 
 It opens in the whole terminal, and you choose with the arrows: scan, see what to fix, see the AI of the project, or open the dashboard in the browser.
 The results are kept in `~/.veribom`, outside your project.

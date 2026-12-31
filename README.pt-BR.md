@@ -23,12 +23,26 @@ atualizar primeiro e compara o que você declara para a LGPD com o que o código
 
 ## Experimente
 
+**Windows**, no PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.ps1 | iex
+```
+
+**Mac e Linux:**
+
 ```bash
-uv tool install veribom     # ou: pipx install veribom
+curl -LsSf https://raw.githubusercontent.com/DeltaCodec/AIBOM-CLI/main/install.sh | sh
+```
+
+Depois, em qualquer pasta:
+
+```bash
 veribom
 ```
 
-Os dois deixam o comando `veribom` pronto em qualquer pasta. Ainda não tem o [uv](https://docs.astral.sh/uv/getting-started/installation/)? É um comando só, e ele já traz o Python.
+Não precisa ter Python. O [script](install.ps1) instala o [uv](https://docs.astral.sh/uv) se faltar, e o veribom com ele. Se preferir não rodar o script,
+`uv tool install veribom` e `pipx install veribom` fazem o mesmo.
 
 Ele abre no terminal inteiro, e você escolhe com as setas: escanear, ver o que corrigir, ver a IA do projeto ou abrir o painel no navegador.
 Os resultados ficam em `~/.veribom`, fora do seu projeto.

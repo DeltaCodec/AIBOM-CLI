@@ -41,6 +41,9 @@ class ModelFile:
     is_training_script: bool = False
     inspection: Optional[ModelInspection] = None
     detection_method: str = "file"
+    level: str = ""                 # "used" | "option", for a model found by its name
+    line: int = 0
+    used_at: str = ""
 
 
 def scan_models(
@@ -120,6 +123,9 @@ def scan_models(
                 source=ref.source,
                 source_id=ref.name,
                 detection_method="code",
+                level=getattr(ref, "level", ""),
+                line=ref.line,
+                used_at=getattr(ref, "used_at", ""),
             ))
 
     for entry in (config_models or []):

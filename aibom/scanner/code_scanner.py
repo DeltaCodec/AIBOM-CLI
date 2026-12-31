@@ -64,6 +64,8 @@ class CodeRef:
     source: str         # "huggingface" | "torchvision" | "tfds" | "local" | "unknown"
     file: str
     line: int
+    level: str = ""     # models: "used" or "option", when the path to a use was followed
+    used_at: str = ""
 
 
 def scan_code_refs(project_path: str) -> tuple[list[CodeRef], list[CodeRef]]:

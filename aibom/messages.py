@@ -48,6 +48,7 @@ _VERDICT_PT = [      # English phrase → Portuguese; longer ones first
     (r"(\d+) models? with UNSAFE pickle", r"\1 modelo(s) com pickle PERIGOSO"),
     (r"(\d+) models? with pickle content that could not be cleared", r"\1 modelo(s) que não deu para liberar"),
     (r"(\d+) without integrity baseline", r"\1 sem hash de referência"), (r"No problems found", "Nenhum problema encontrado"),
+    (r"Listed by name, files not checked", "Listados pelo nome, sem conferir os arquivos"),
     (r"(\d+) to review", r"\1 a revisar"),
 ]
 

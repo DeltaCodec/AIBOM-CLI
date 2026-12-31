@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .ai_traces import project_files, read
+from .code_scanner import CodeRef
 from .js_flow import _parser, _string, _text, _walk
 from .origins import TEST_FILE
 
@@ -26,7 +27,7 @@ _FAMILY = re.compile(
     r"dall-e|whisper-|tts-1|sora-|claude-|gemini-|gemma|embedding-0|imagen-|veo-|(?:meta-)?llama|codellama|tinyllama|"
     r"mistral|mixtral|codestral|ministral|magistral|devstral|pixtral|voxtral|qwen|qwq|qvq|deepseek|phi-?\d|command-[ar]|embed-(?:english|multilingual|v\d)|"
     r"rerank-|grok-|kimi-|moonshot-|glm-\d|chatglm|yi-\d|baichuan|internlm|falcon-|starcoder|bloom[z-]|flan-|t5-|(?:distil|ro|de|al|mo[bd]ern)?berta?[-\d]|bert-|"
-    r"distil|electra-|xlm-|xlnet-|bart-|all-(?:minilm|mpnet|distilroberta)|paraphrase-|multi-qa|msmarco|bge-|gte-|(?:multilingual-)?e5-|nomic-embed|mxbai|jina-|"
+    r"distil|electra-|xlm-|xlnet-|bart-|all-(?:minilm|mpnet|distilroberta)|paraphrase-|multi-qa|ms-?marco|htdemucs|bge-|gte-|(?:multilingual-)?e5-|nomic-embed|mxbai|jina-|"
     r"snowflake-arctic|voyage-|stable-(?:diffusion|video|audio|code)|sdxl|sd-turbo|sd3|flux[.-]|dreamshaper|z-image|kandinsky|segformer|sam2?[-.]|clip-vit|vit-|"
     r"blip|siglip|detr-|d-?fine-|rf-?detr|yolo|dinov|wav2vec|hubert-|parakeet|canary-|bark-|xtts|kokoro|speecht5|musicgen|minimax-|abab|ernie-|hunyuan|doubao-|sonar(?:-|$)|"
     r"nova-(?:\d|lite|pro|micro|sonic)|eleven_|aura-|scribe_|sabi[aá]|smollm|smolvlm|olmo|granite|nemotron|solar-|zephyr|vicuna|openhermes|hermes-|orca-|llava|moondream|minicpm)",
@@ -44,10 +45,10 @@ _HUB = re.compile(r"[A-Za-z0-9][\w.-]{1,60}/[A-Za-z0-9][\w.-]{2,90}")
 _NOT_A_NAME = re.compile(r"\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|md|txt|png|jpe?g|svg|gif|webp|css|html?|sh|cfg|ini|csv|log|exe|dmg|zip|gz|wav|mp3|mp4)$|://|^\.|/$|"
                          r"^(?:application|text|image|audio|video|multipart|font|model)/|^@(?!cf/)|\.\.|^[\w.]+@|::", re.I)
 _MODEL_WORD = re.compile(r"model|llm|embed|checkpoint|ckpt|repo_?id|hf_?repo|(?<![a-z])(?:gpt|stt|tts|asr)(?![a-z])", re.I)
-_RELEVANT = re.compile(r"model|embed|llm|from_pretrained", re.I)
+_RELEVANT = re.compile(r"model|embed|llm|from_pretrained|ai-sdk|sentence.?transformer", re.I)
 # The first argument of these is a model
 _LOADERS = {"from_pretrained", "load_model", "SentenceTransformer", "CrossEncoder", "WhisperModel", "snapshot_download", "hf_hub_download", "InferenceClient",
-            "BatchedInferencePipeline", "init_chat_model", "GenerativeModel", "encoding_for_model_", "YOLO", "TextEmbedding", "download_model"}
+            "BatchedInferencePipeline", "init_chat_model", "GenerativeModel", "YOLO", "TextEmbedding", "download_model", "get_model"}
 _MODEL_ARGS = {"model", "model_name", "model_id", "modelid", "modelname", "model_path", "model_name_or_path", "pretrained_model_name_or_path", "repo_id", "hf_repo",
                "path_or_hf_repo", "embedding_model", "embed_model", "llm", "llm_model", "checkpoint", "deployment_name", "azure_deployment", "engine", "embedding_model_name"}
 # Too common to carry a path from one part of a project to another
@@ -55,6 +56,8 @@ _COMMON = {"self", "cls", "str", "int", "bool", "dict", "list", "name", "value",
            "options", "props", "state", "text", "type", "status", "item", "items", "label", "error", "os", "environ", "env", "process", "get", "lower", "strip",
            "e", "i", "x", "s", "m", "k", "v", "c", "f", "n", "p", "none", "true", "false", "default", "title", "description", "path", "url", "message", "content",
            "len", "print", "format", "json", "join", "split", "index", "sorted", "set", "tuple", "any", "map", "filter", "find", "id", "from", "req", "res", "body"}
+# These join only inside a file
+_IN_FILE = {"name", "value", "default", "item", "path", "id", "size"}
 _CONFIG = {".json", ".yaml", ".yml", ".toml", ".env", ".example", ".ini", ".cfg"}
 _NOT_CONFIG = re.compile(r"(?:lock|package|tsconfig|composer|manifest)[^/]*\.(?:json|ya?ml|toml)$|(?:^|/)(?:locales?|i18n|messages|node_modules|docs?|examples?|\.github|\.vscode|fixtures?|public|data)/", re.I)
 _NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|benchmarks?|evals?|notebooks?)/|(?:^|/)(?:bench\w*|eval\w*)\.py$|\.(?:stories|d)\.[jt]sx?$", re.I)
@@ -89,6 +92,12 @@ def _id(name: str) -> str:
     return name.replace("_", "").replace("-", "").lower()
 
 
+def _node(name: str, file: str) -> str:
+    """The identifier as a node of the graph, or "" when it is too common to follow."""
+    key = _id(name)
+    return f"{key}@{file}" if key in _IN_FILE else "" if key in _COMMON else key
+
+
 def _split(name: str) -> str:
     """The part that names the family: "openai:gpt-4o" and "openrouter/openai/gpt-4o" are gpt-4o."""
     tail = name.rsplit("/", 1)[-1]
@@ -108,6 +117,20 @@ def looks_like_model(text: str, hub: bool = False) -> bool:
 
 
 # ── Python ────────────────────────────────────────────────────────────────────
+
+def model_refs(project_path: str, literal: list[CodeRef]) -> list[CodeRef]:
+    """The models of the project, with those written in a from_pretrained() call (*literal*) that were not reached."""
+    refs = []
+    loaded = {r.name.lower() for r in literal}
+    for m in find_models(project_path):
+        owner = m.name.partition("/")[0].lower() if _HUB.fullmatch(m.name) else ""
+        # "openai/gpt-4o" is the name of a hosted model in a gateway, not a repository
+        source = "huggingface" if m.name.lower() in loaded or owner and owner not in _SELLERS | {"gemini", "models", "groq", "ollama", "openrouter"} else (
+            "ollama" if re.fullmatch(r"[\w.-]+:[\w.-]+", m.name) else "unknown")
+        refs.append(CodeRef("model", m.name, source, m.file, m.line, m.level, m.used_at))
+    known = {r.name.lower() for r in refs}
+    return refs + [r for r in literal if r.name.lower() not in known]
+
 
 def _python(source: str, file: str, g: _Graph) -> None:
     tree = ast.parse(source)
@@ -223,16 +246,20 @@ def _whisper(call: ast.Call, last) -> bool:
     return last(call.func) in ("load_model", "WhisperModel") and "whisper" in f"{last(root)}{last(call.func)}".lower()
 
 
+_HELP = re.compile(r"help|hint|placeholder|description|example|tooltip|label|docs?$|note$|message", re.I)
+
+
 def _feed(g: _Graph, target: str, kind: str, text: str, rest: list, file: str) -> None:
-    if not target:
+    if not target or _HELP.search(target):
         return
+    node = _node(target, file) or _id(target)
     if kind == "id":
-        if _id(text) not in _COMMON and _id(text) != _id(target):
-            g.sources[_id(target)].add(_id(text))
+        if (source := _node(text, file)) and source != node:
+            g.sources[node].add(source)
     elif looks_like_model(text, hub=bool(_MODEL_WORD.search(target))):
-        g.names[_id(target)].append((text, file, *rest))
+        g.names[node].append((text, file, *rest))
     elif _SIZE.fullmatch(text) and _MODEL_WORD.search(target + "model" * ("whisper" in target.lower())):
-        g.sizes[_id(target)].append((f"whisper-{text}", file, *rest))
+        g.sizes[node].append((f"whisper-{text}", file, *rest))
 
 
 # ── JavaScript and TypeScript ─────────────────────────────────────────────────
@@ -437,7 +464,7 @@ def _connect(g: _Graph) -> None:
             if inside:
                 target = key or (params[position] if 0 <= position < len(params) else "")
                 for kind, text, *rest in found:
-                    _feed(g, target, kind, text, rest, file)
+                    _feed(g, target, kind, text, rest, file)          # a parameter called "name" is followed only from its own file
                 if name not in _LOADERS:
                     continue
             if not (key.lower() in _MODEL_ARGS or name in _LOADERS and position == 0):
@@ -445,13 +472,13 @@ def _connect(g: _Graph) -> None:
             at = f"{file}:{line}"
             for kind, text, *rest in found:
                 if kind == "id":
-                    if _id(text) not in _COMMON:
-                        g.sinks.setdefault(_id(text), at)
+                    if node := _node(text, file):
+                        g.sinks.setdefault(node, at)
                         if whisper:
-                            g.whisper.setdefault(_id(text), at)
+                            g.whisper.setdefault(node, at)
                 elif whisper and _SIZE.fullmatch(text):
                     g.direct.append((f"whisper-{text}", file, *rest))
-                elif looks_like_model(text, hub=True):
+                elif looks_like_model(text, hub=True) or _HUB.fullmatch(text) and not _NOT_A_NAME.search(text) and name in _LOADERS:
                     g.direct.append((text, file, *rest))
 
 

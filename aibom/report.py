@@ -289,8 +289,11 @@ def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
 
     models = [e for e in elements if e.get("type") == "ai_model" and not e.get("isTrainingScript")]
     if models:
-        out.append((t["models"], ", ".join(e["name"] for e in models[:3])
-                    + (f" (+{len(models) - 3})" if len(models) > 3 else "")))
+        options = sum(e.get("usage") == "option" for e in models)
+        models = [e for e in models if e.get("usage") != "option"]
+        shown = ", ".join(e["name"] for e in models[:4]) + (f" (+{len(models) - 4})" if len(models) > 4 else "")
+        more = f"{_count(options, 'opção para escolher', 'opções para escolher')}" if pt else f"{_count(options, 'option', 'options')} to choose from"
+        out.append((t["models"], " · ".join(x for x in (shown, more if options else "") if x)))
     files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
     if files:
         columns = list(dict.fromkeys(c["column"] for f in files for c in f["personalColumns"]))

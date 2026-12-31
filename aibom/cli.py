@@ -67,6 +67,7 @@ from aibom.scanner.dep_check import check_missing_deps
 from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
 from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
+from aibom.scanner.model_names import model_refs
 from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
 from aibom.terminal import LEVEL_COLOR, Steps, print_report
@@ -443,6 +444,8 @@ def scan(
         steps.now("models")
         progress.update(t, description="Scanning source code for model/dataset references...")
         model_code_refs, dataset_code_refs = scan_code_refs(project_path)
+        if not is_model_dir_scan:
+            model_code_refs = model_refs(project_path, model_code_refs)
         audit.record("code_refs_scanned", models=len(model_code_refs), datasets=len(dataset_code_refs))
 
         hf_cache_models = []
@@ -474,22 +477,24 @@ def scan(
         models = scan_models(effective_scan_path, cfg.get("models"), model_code_refs, hf_cache_models)
         audit.record("models_scanned", count=len(models))
 
+        # A model known only by its name, and not from the Hub, has no card, training data or packages to check
+        with_card = [m for m in models if m.source == "huggingface" and m.level != "option" or not m.level]
         hub_cards = {}
         if not no_hub:
-            hf_count = sum(1 for m in models if m.source == "huggingface" and m.source_id)
+            hf_count = sum(1 for m in with_card if m.source == "huggingface" and m.source_id)
             if hf_count:
                 progress.update(t, description=f"Fetching HuggingFace metadata for {hf_count} model(s)...")
-                hub_cards = enrich_models(models)
+                hub_cards = enrich_models(with_card)
                 inherit_training_datasets(hub_cards)
                 audit.record("hub_enriched", count=len(hub_cards))
 
         # Enrich datasets from model card metadata (CONFIRMED) + known lineage (INFERRED)
         progress.update(t, description="Enriching dataset provenance...")
-        card_datasets = enrich_datasets_from_model_cards(datasets, models, hub_cards)
+        card_datasets = enrich_datasets_from_model_cards(datasets, with_card, hub_cards)
         datasets.extend(card_datasets)
-        lineage_datasets = infer_from_model_lineage(models, hub_cards, datasets)
+        lineage_datasets = infer_from_model_lineage(with_card, hub_cards, datasets)
         datasets.extend(lineage_datasets)
-        provenance_gaps = get_provenance_gaps(models, hub_cards)
+        provenance_gaps = get_provenance_gaps(with_card, hub_cards)
         if card_datasets or lineage_datasets:
             audit.record("dataset_provenance_enriched",
                          card=len(card_datasets), lineage=len(lineage_datasets),
@@ -513,7 +518,7 @@ def scan(
         frameworks = detect_frameworks(project_path, pkg_map, dep_names={d.name for d in deps})
         audit.record("frameworks_detected", names=[f.name for f in frameworks])
 
-        missing_deps = check_missing_deps(models, {d.name: d.version for d in deps if d.installed})
+        missing_deps = check_missing_deps(with_card, {d.name: d.version for d in deps if d.installed})
 
         steps.now("licenses")
         progress.update(t, description="Fetching licenses from PyPI..." if not no_pypi else "Checking licenses...")

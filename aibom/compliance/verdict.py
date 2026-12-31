@@ -226,4 +226,6 @@ def _models(bom: dict) -> Row:
     if no_baseline:
         # No expected_hash configured: nothing to compare against, which is not a finding.
         return Row("Models", "green", f"{no_baseline} without integrity baseline")
+    if all(e.get("usage") for e in models):
+        return Row("Models", "green", "Listed by name, files not checked")
     return Row("Models", "green", "No problems found")

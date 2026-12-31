@@ -203,6 +203,8 @@ def generate_spdx(
         }
         if m.source_id:
             elem["sourceId"] = m.source_id
+        if getattr(m, "level", ""):
+            elem |= {"usage": m.level, "writtenAt": f"{m.path}:{m.line}"} | ({"usedAt": m.used_at} if m.used_at else {})
         if m.sha256:
             elem["checksums"] = [{"algorithm": "SHA256", "checksumValue": m.sha256}]
         if m.expected_hash:

@@ -264,7 +264,8 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
                    f.get("trackedByGit") is True] for f in bom.get("personalData", []) if f["personalColumns"]],
         "flags": [[f.get("dataset", "—"), f.get("regulation", "GDPR"), page(f.get("riskLevel", "UNKNOWN"), lang)
                    if f.get("riskLevel") in ("HIGH", "MEDIUM", "LOW") else "—"] for f in bom.get("gdprFlags", [])],
-        "models": [[m.get("name", "—"), page(integrity.get(m.get("tamperDetected"), "NOT VERIFIED"), lang), m.get("tamperDetected") is True]
+        "models": [[m.get("name", "—"), _usage(m, pt) if m.get("usage") else page(integrity.get(m.get("tamperDetected"), "NOT VERIFIED"), lang),
+                    m.get("tamperDetected") is True]
                    for m in models],
     }
 
@@ -334,6 +335,11 @@ def _one_of(providers: list[dict], found: list[int], pt: bool) -> list[list]:
     if len(parts) > 1 and more <= 0:
         out[-2] = [" ou " if pt else " or ", False]
     return [["uma IA que depende da configuração: " if pt else "an AI that depends on the settings: ", False], *out]
+
+
+def _usage(model: dict, pt: bool) -> str:
+    level = {"used": ("Usado", "Used"), "option": ("Opção", "Option")}[model["usage"]][not pt]
+    return f"{level} · {model['writtenAt']}"
 
 
 def sentence(bom: dict, name: str, lang: str) -> tuple[list[list], list[list]]:

@@ -46,7 +46,7 @@ from aibom.output import (
     generate_spdx,
     to_spdx3,
 )
-from aibom.report import LANGUAGES, ai_use, contents, default_language, describe, gaps, text
+from aibom.report import LANGUAGES, default_language, describe, text
 from aibom.scanner import (
     classify_eu_ai_act,
     detect_frameworks,
@@ -69,8 +69,9 @@ from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_
 from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 from aibom.scanner.personal_data import scan_personal_data
 from aibom.scanner.usage import mark_imported
+from aibom.terminal import LEVEL_COLOR, Steps, print_report
 
-_PLAIN = {"→": "->", "─": "-", "━": "=", "│": "|", "✓": "v", "✗": "x", "≥": ">=", "≤": "<=", "⚠": "!"}
+_PLAIN = {"→": "->", "─": "-", "━": "=", "│": "|", "✓": "v", "✗": "x", "≥": ">=", "≤": "<=", "⚠": "!", "●": "*", "·": "-"}
 
 
 def _in_plain_characters(error: UnicodeError) -> tuple[str, int]:
@@ -418,8 +419,9 @@ def scan(
         TextColumn("[progress.description]{task.description}"),
         TimeElapsedColumn(),
         console=console,
-        disable=quiet,
-    ) as progress:
+        disable=quiet or not details,
+    ) as progress, Steps(console, project_name, lang, quiet or details) as steps:
+        steps.now("libraries")
         t = progress.add_task("Scanning dependencies...", total=None)
         if is_model_dir_scan:
             scan_target = _hf_snapshot or project_p
@@ -438,6 +440,7 @@ def scan(
             mark_imported(project_path, deps)
         audit.record("deps_scanned", count=len(deps))
 
+        steps.now("models")
         progress.update(t, description="Scanning source code for model/dataset references...")
         model_code_refs, dataset_code_refs = scan_code_refs(project_path)
         audit.record("code_refs_scanned", models=len(model_code_refs), datasets=len(dataset_code_refs))
@@ -512,6 +515,7 @@ def scan(
 
         missing_deps = check_missing_deps(models, {d.name: d.version for d in deps if d.installed})
 
+        steps.now("licenses")
         progress.update(t, description="Fetching licenses from PyPI..." if not no_pypi else "Checking licenses...")
         extra_allows = set(allowlist) | set(cfg.get("license_allowlist", []))
         from aibom.compliance.licenses import DEFAULT_ALLOWLIST
@@ -522,6 +526,7 @@ def scan(
         )
         audit.record("licenses_checked")
 
+        steps.now("data")
         progress.update(t, description="Flagging GDPR risks...")
         gdpr_extra = cfg.get("gdpr_sources", [])
         gdpr_flags = flag_gdpr(datasets, gdpr_extra)
@@ -545,11 +550,13 @@ def scan(
         if ai_review and traces:
             def approve(plan: Plan) -> bool:
                 if not (yes or plan.local):
-                    progress.stop()
+                    running = progress if details else steps
+                    running.stop()
                     accepted = _accepts(plan, lang)
-                    progress.start()
+                    running.start()
                     if not accepted:
                         return False
+                steps.now("review", plan.host)
                 progress.update(t, description=f"Sending code that uses AI to {plan.host}...")
                 return True
 
@@ -570,6 +577,7 @@ def scan(
             audit.record("ai_review", host=review.host, model=ai_model, files=review.files_read)
 
         if not no_cve and deps:
+            steps.now("flaws")
             progress.update(t, description=f"Querying OSV for CVEs ({len(deps)} package(s))...")
             scan_cves_direct(deps)
 
@@ -589,6 +597,7 @@ def scan(
         vuln_summary.by_package = cves_by_package
         audit.record("vulns_summarized", count=vuln_summary.total_vulnerabilities)
 
+        steps.now("result")
         progress.update(t, description="Generating AI-BOM...")
         audit.record("bom_generated", output=output_path)
 
@@ -645,7 +654,7 @@ def scan(
 
     verdict = evaluate(bom)
     if not quiet and not details:
-        _print_report(bom, verdict.overall, project_name, lang, str(out), project_path)
+        print_report(console, bom, verdict.overall, _STATUS_STYLE[_VERDICT_STATUS[verdict.overall]][1], project_name, lang, str(out), project_path)
     if not quiet and details:
         _print_summary(bom, license_results, gdpr_flags, vuln_summary, provenance_gaps, missing_deps, lang)
         _print_compliance_summary(verdict)
@@ -1187,45 +1196,14 @@ def _print_first_actions(bom: dict) -> None:
         _print_actions(bom["firstActions"], "en")
 
 
-_LEVEL_COLOR = {ACT: "#e06c6c", SOON: "#f0c070", REVIEW: "#78b4f0"}
-
-
 def _print_actions(actions: list[dict], lang: str) -> None:
     for i, action in enumerate(actions, 1):
         item = describe(action, lang)
-        color = _LEVEL_COLOR[item.level]
+        color = LEVEL_COLOR[item.level]
         console.print(f"  [bold white]{i}. {escape(item.title)}[/]  [{color}]{text(item.level, lang)}[/]")
         for line in [item.why, *item.how.splitlines()]:
             style = "white" if line == item.why else "dim"
             console.print(Padding(f"[{style}]{escape(line)}[/]", (0, 0, 0, 5)))
-
-
-def _print_report(bom: dict, verdict: str, name: str, lang: str, file: str, path: str) -> None:
-    """One screen: the verdict, what to do first, what is there and what was not checked."""
-    color = _STATUS_STYLE[_VERDICT_STATUS[verdict]][1]
-    console.print(f"\n[bold white]{escape(name)}[/]  [bold {color}]{text(verdict, lang)}[/]")
-    _section(text("ai", lang))
-    for line in ai_use(bom, lang):
-        console.print(Padding(escape(line), (0, 0, 0, 2)))
-    actions = bom.get("firstActions", [])
-    _section(text("first", lang))
-    if actions:
-        _print_actions(actions, lang)
-    else:
-        console.print(f"  {text('nothing', lang)}")
-    _section(text("project", lang))
-    table = Table(show_header=False, box=None, padding=(0, 2))
-    table.add_column(style="dim", no_wrap=True)
-    table.add_column()
-    for label, value in contents(bom, lang):
-        table.add_row(label, escape(value))
-    console.print(table)
-    missing = gaps(bom, lang)
-    if missing:
-        _section(text("gaps", lang))
-        for line in missing:
-            console.print(f"  [#78b4f0]?[/] {escape(line)}")
-    console.print(f"\n[dim]{escape(text('details', lang).format(file=file, path=path))}[/]")
 
 
 def _print_personal_data(bom: dict) -> None:

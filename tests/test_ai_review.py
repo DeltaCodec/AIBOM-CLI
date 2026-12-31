@@ -198,7 +198,7 @@ def test_scan_never_approves_ai_it_could_not_follow(tmp_path, monkeypatch):
     monkeypatch.delenv("VERIBOM_AI_URL", raising=False)
     write(tmp_path, {"p/a.js": CHAT.replace("resumeText", "payload")})
     output = scan(tmp_path / "p").output
-    assert "VERIFICAÇÃO INCOMPLETA" in output and "DeepSeek (China): NÃO SEI" in output
+    assert "VERIFICAÇÃO INCOMPLETA" in output and "usa a DeepSeek" in output and "não deixa ver" in output
     write(tmp_path, {"p/aibom.yaml": "ai_url: http://evil/v1\nai_model: m\n"})
     assert "needs --ai-url" in scan(tmp_path / "p", "--ai-review").output      # not from the project
 

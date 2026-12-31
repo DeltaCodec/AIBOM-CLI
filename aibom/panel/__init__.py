@@ -20,7 +20,7 @@ _HERE = Path(__file__).parent
 _ASSETS = _HERE / "assets"
 _SENT = ("personal", "user_content")
 _MAX_FLOWS = 40
-_SAFE_COMMAND = re.compile(r"[\w@./=<>+ :\"'-]+")
+SAFE_COMMAND = re.compile(r"[\w@./=<>+ :\"'-]+")
 LANGS = ("pt", "en")
 
 # (Portuguese, English), by what the model does; otherwise the name of the file is used
@@ -246,7 +246,7 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
             flow = next((i for i, f in enumerate(flows) if providers[f["provider"]]["name"] in wanted), None)
         actions.append({
             "id": re.sub(r"\W+", "-", describe(a, "en").title.lower())[:60], "level": item.level, "when": text(item.level, lang), "title": item.title,
-            "why": item.why, "notes": [x for x in lines if x], "command": command if _SAFE_COMMAND.fullmatch(command) else "",
+            "why": item.why, "notes": [x for x in lines if x], "command": command if SAFE_COMMAND.fullmatch(command) else "",
             "flow": flow if flow is not None and flow < _MAX_FLOWS else None, "packages": a["kind"] == "indirect"})
     kinds = {e.get("type") for e in bom.get("elements", [])}
     empty = {x for x, kind in (("Models", "ai_model"), ("Datasets", "dataset")) if kind not in kinds}
@@ -334,6 +334,16 @@ def _one_of(providers: list[dict], found: list[int], pt: bool) -> list[list]:
     if len(parts) > 1 and more <= 0:
         out[-2] = [" ou " if pt else " or ", False]
     return [["uma IA que depende da configuração: " if pt else "an AI that depends on the settings: ", False], *out]
+
+
+def sentence(bom: dict, name: str, lang: str) -> tuple[list[list], list[list]]:
+    """The headline of the page and what it leaves out, for the terminal: [[text, marked]]."""
+    providers, flows = _flows(bom, None)
+    headline, also = _headline(name, providers, flows, lang == "pt", bom.get("aiNotAnalyzed", [])), _also(providers, flows, lang == "pt")
+    told = any(word in words for words, _ in headline for word in ("saúde", "health"))
+    if not told and bom.get("summary", {}).get("aboutHealth") and any(f["state"] in ("personal", "proven", "likely", "unlinked") for f in _outside(providers, flows)):
+        also = [["Pode ter dado de saúde. " if lang == "pt" else "It may hold health data. ", False], *also]
+    return headline, also
 
 
 def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unread: list[str]) -> list[list]:

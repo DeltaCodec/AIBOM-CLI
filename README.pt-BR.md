@@ -24,9 +24,11 @@ atualizar primeiro e compara o que você declara para a LGPD com o que o código
 ## Experimente
 
 ```bash
-pip install veribom
+uv tool install veribom     # ou: pipx install veribom
 veribom
 ```
+
+Os dois deixam o comando `veribom` pronto em qualquer pasta. Ainda não tem o [uv](https://docs.astral.sh/uv/getting-started/installation/)? É um comando só, e ele já traz o Python.
 
 Ele abre no terminal inteiro, e você escolhe com as setas: escanear, ver o que corrigir, ver a IA do projeto ou abrir o painel no navegador.
 Os resultados ficam em `~/.veribom`, fora do seu projeto.

@@ -24,9 +24,11 @@ upgrade first, and compares what you declare under the LGPD, the Brazilian priva
 ## Try it
 
 ```bash
-pip install veribom
+uv tool install veribom     # or: pipx install veribom
 veribom
 ```
+
+Both leave the `veribom` command ready in any folder. No [uv](https://docs.astral.sh/uv/getting-started/installation/) yet? It is one command, and it brings Python with it.
 
 It opens in the whole terminal, and you choose with the arrows: scan, see what to fix, see the AI of the project, or open the dashboard in the browser.
 The results are kept in `~/.veribom`, outside your project.

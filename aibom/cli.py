@@ -747,6 +747,23 @@ def dashboard(bom_file: Optional[str], output: str, project: str, share: bool, n
 
 
 @main.command()
+@click.option("--lang", type=click.Choice(LANGUAGES), default=None, help="Language of the messages (default: the system's)")
+def update(lang: Optional[str]):
+    """Install the last version of veribom."""
+    from aibom import updates
+    from aibom.report import default_language
+    lang = lang or default_language()
+    found = updates.latest(timeout=15)
+    if not found:
+        raise click.ClickException("Não consegui consultar o PyPI" if lang == "pt" else "PyPI could not be reached")
+    if not updates.is_newer(found):
+        click.echo(f"Você já tem a versão mais nova, {__version__}" if lang == "pt" else f"You already have the last version, {__version__}")
+        return
+    click.echo(f"{__version__} → {found}")
+    sys.exit(updates.update(lang))
+
+
+@main.command()
 @click.argument("model_ids", nargs=-1, required=True)
 def resolve(model_ids: tuple[str, ...]):
     """Resolve one or more vendor model-id strings.

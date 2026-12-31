@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
+### Added
+
+- `veribom update` installs the last version, in the same way veribom was installed: uv, pipx or pip
+- The full-screen program says when there is a new version and offers to install it. It asks PyPI at most once a day; `VERIBOM_NO_UPDATE_CHECK=1` turns that off
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
@@ -116,6 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.1
 [0.2.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.0
 [0.1.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.1.0

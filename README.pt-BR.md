@@ -44,6 +44,9 @@ veribom
 Não precisa ter Python. O [script](install.ps1) instala o [uv](https://docs.astral.sh/uv) se faltar, e o veribom com ele. Se preferir não rodar o script,
 `uv tool install veribom` e `pipx install veribom` fazem o mesmo.
 
+**Para atualizar:** escolha no menu quando o veribom avisar que saiu uma versão nova, ou rode `veribom update`. Se você tem a versão 0.2.0, que ainda não tem
+isso, rode de novo a linha de instalação.
+
 Ele abre no terminal inteiro, e você escolhe com as setas: escanear, ver o que corrigir, ver a IA do projeto ou abrir o painel no navegador.
 Os resultados ficam em `~/.veribom`, fora do seu projeto.
 
@@ -126,6 +129,8 @@ Se você precisa disso hoje, veja o [cdxgen](https://github.com/cdxgen/cdxgen), 
 
 O seu código não sai. Para consultar falhas e licenças, o veribom pergunta ao OSV, NVD, PyPI, npm e Hugging Face pelos nomes e versões das
 suas bibliotecas e modelos. `--no-cve --no-pypi --no-hub` desliga isso.
+
+Uma vez por dia, quando abre no terminal inteiro, ele também pergunta ao PyPI se saiu um veribom novo. `VERIBOM_NO_UPDATE_CHECK=1` desliga isso.
 
 A única exceção é `--ai-review`, desligada por padrão: ela envia código ao modelo de linguagem que você escolher, que pode ser um na sua máquina.
 

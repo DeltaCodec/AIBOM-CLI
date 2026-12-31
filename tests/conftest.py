@@ -2,6 +2,12 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def no_update_check(monkeypatch):
+    """No test asks PyPI for a new version by accident."""
+    monkeypatch.setenv("VERIBOM_NO_UPDATE_CHECK", "1")
+
+
 @pytest.fixture
 def minimal_bom():
     """A minimal valid BOM dict — all counts zero, no elements."""

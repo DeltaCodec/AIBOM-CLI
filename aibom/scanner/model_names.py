@@ -156,9 +156,23 @@ def looks_like_model(text: str, hub: bool = False) -> bool:
 
 # ── Python ────────────────────────────────────────────────────────────────────
 
+def _portable(literal: list[CodeRef]) -> list[CodeRef]:
+    """"/home/ana/models/Qwen3-14B" is the folder of somebody: what matters is the model in it."""
+    out = []
+    for r in literal:
+        if re.match(r"/|~|[A-Za-z]:[\\/]", r.name):
+            name = re.split(r"[\\/]", r.name.rstrip("/\\"))[-1]
+            if catalog.known(name):
+                out.append(CodeRef(r.kind, name, "local", r.file, r.line))
+        else:
+            out.append(r)
+    return out
+
+
 def model_refs(models: list[ModelUse], literal: list[CodeRef]) -> list[CodeRef]:
     """The *models* of the project, with those written in a from_pretrained() call (*literal*) that were not reached."""
     refs = []
+    literal = _portable(literal)
     loaded = {r.name.lower() for r in literal}
     for m in models:
         owner = m.name.partition("/")[0].lower() if _HUB.fullmatch(m.name) else ""

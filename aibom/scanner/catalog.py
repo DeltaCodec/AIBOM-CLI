@@ -76,7 +76,17 @@ _ORDINARY = {"code", "coder", "nova", "aura", "seed", "llm", "gen", "chat", "age
 # QWEN3_PORT and gpt53Codex are names of variables
 _VARIABLE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z]+\d+[A-Z][A-Za-z0-9]*|[a-z]+[A-Z]\w*\.\w+")
 # Programs and parts of them: "claude-code", "gemini-cli", "openai-api-key"
-_A_PROGRAM = {"code", "cli", "desktop", "sdk", "api", "agent", "agents", "app", "plugin", "server", "mcp", "client", "bot", "key", "proxy", "provider", "adapter", "service", "runtime", "local"}
+_A_PROGRAM = {"build", "ui", "tui", "ide", "code", "cli", "desktop", "sdk", "api", "agent", "agents", "app", "plugin", "server", "mcp", "client", "bot", "key", "proxy", "provider", "adapter", "service", "runtime", "local"}
+
+
+@lru_cache(maxsize=1)
+def _owners() -> frozenset[str]:
+    """Who publishes models: "deepseek-ai", in an address or in the name of a repository, is a company."""
+    return frozenset(n.partition("/")[0].lower() for n in _load()["hub"] if "/" in n)
+
+
+# The name of a class, or of the kind of a network: "Qwen2ForCausalLM", "qwen2_5_vl"
+_A_CLASS = re.compile(r"\w+For(?:CausalLM|ConditionalGeneration|\w*Classification|MaskedLM|QuestionAnswering|VisionText\w*)\w*|[a-z]+\d*(?:_\d+)?_(?:vl|moe|audio|omni|v\d)(?:_(?:text|moe))?")
 
 
 @lru_cache(maxsize=100_000)
@@ -86,6 +96,8 @@ def known(name: str) -> str:
     tail = short(name)
     if name.lower() in index.repos:
         return "listed"
+    if _A_CLASS.fullmatch(name) or "-" in name and not re.search(r"\d", name) and name.lower() in _owners():
+        return ""
     if len(tail) < 2 or not re.search(r"[a-z]{2}", tail) or not re.fullmatch(r"[\w.:+-]+", tail):
         return ""
     shape = _shape(tail)
@@ -111,6 +123,10 @@ def known(name: str) -> str:
 
 def is_a_variable(name: str) -> bool:
     return bool(_VARIABLE.fullmatch(name))
+
+
+def on_the_hub(name: str) -> bool:
+    return short(name) in _index().tails
 
 
 def starts_like_models(name: str) -> bool:

@@ -146,3 +146,24 @@ MORE_ERRORS = [
 @pytest.mark.parametrize("file,text", MORE_ERRORS)
 def test_errors_of_the_second_batch(tmp_path, file, text):
     assert names(tmp_path, file, text) == []
+
+
+ORDINARY = [      # found in projects drawn by language and date alone
+    ("parts.py", 'model = "functional-5V"\nprice = 3'),
+    ("hub.py", "import torch\nmodel = torch.hub.load('pytorch/vision:v0.10.0', load_it())"),
+    ("zero.py", 'import torch\nfile = os.path.join(d, "zero_pp_rank_0_mp_rank_00_model_states.pt")\nother = "mp_rank_00_model_states.pt"'),
+    ("registry.py", 'import torch\nNETWORKS = {"llama": ("llama", "LlamaForCausalLM"), "qwen2": ("qwen2", "Qwen2ForCausalLM")}\nVISION = ["qwen2_vl", "qwen2_5_vl"]'),
+    ("a.json", '{"url": "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/master/package.json"}'),
+    ("a.ps1", "[ValidateSet('grok-build', 'claude-code')] $client"),
+    ("a.py", 'if "gemma-tokenizer-2b" not in tokenizer.name_or_path: pass'),
+    ("internal/testdata/session.json", '{"model": "gemini-2.5-pro"}'),
+]
+
+
+@pytest.mark.parametrize("file,text", ORDINARY)
+def test_errors_of_ordinary_projects(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []
+
+
+def test_a_family_alone_is_a_model_for_ollama(tmp_path):
+    assert names(tmp_path, "a.py", 'import ollama\nMODELS = ["llama3.2", "mistral", "qwen2.5"]') != []

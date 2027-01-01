@@ -88,6 +88,17 @@ def test_used_in_the_code(tmp_path, file, text, source):
     assert [(s.role, s.place, s.source) for s in scan(tmp_path, {file: text}).servers] == [("uses", "code", source)]
 
 
+def test_a_python_module_of_somebody_else_and_one_of_the_project(tmp_path):
+    text = "import sys\nfrom mcp import StdioServerParameters\na = StdioServerParameters(command={}, args=['-m', '{}'])\n"
+    assert [(s.role, s.source) for s in scan(tmp_path, {"a.py": text.format("'python'", "mcp_server_time")}).servers] == [("uses", "mcp-server-time")]
+    assert scan(tmp_path, {"b.py": text.format("sys.executable", "app.server"), "app/server.py": "", "a.py": ""}).servers == []
+
+
+def test_the_default_of_a_parameter(tmp_path):
+    found = scan(tmp_path, {"a.py": "from pydantic_ai.mcp import MCPServerStdio\ndef airbnb(npx='npx'):\n    return MCPServerStdio(npx, args=['-y', '@openbnb/mcp-server-airbnb'])\n"})
+    assert [s.source for s in found.servers] == ["@openbnb/mcp-server-airbnb"]
+
+
 @pytest.mark.parametrize("file,text", [
     ("agent.py", "from mcp import StdioServerParameters\ndef start(cfg):\n    return StdioServerParameters(command=cfg.command, args=cfg.args)\n"),
     ("agent.ts", "export const open = (cfg) => new StreamableHTTPClientTransport(new URL(cfg.url));"),
@@ -102,6 +113,8 @@ def test_only_known_when_it_runs(tmp_path, file, text):
     {"config.example.json": {"mcpServers": {"x": {"command": "npx", "args": ["a"]}}}},
     {"tests/server.py": "from fastmcp import FastMCP\nmcp = FastMCP('x')\n"},
     {"types.ts": "export interface Init { serverInfo: { name: string; version: string } } // mcp"},
+    {"client.ts": "return { connected: true, serverInfo: this.serverInfo } // mcp"},
+    {"playground/app.js": 'const servers = {files: {command: "npx", args: ["some-server"]}} // mcp'},
     {"client.py": "info = reply.get('serverInfo')  # mcp\n"},
     {"package.json": {"name": "x", "scripts": {"mcp": "node a.js"}}},
 ])
@@ -111,8 +124,9 @@ def test_not_a_server(tmp_path, files):
 
 def test_programs_that_run_models(tmp_path):
     found = scan(tmp_path, {"docker-compose.yml": "services:\n  a:\n    image: ollama/ollama:${OLLAMA_VERSION:-0.21.2}\n  b:\n    image: ${VLLM_IMAGE:-vllm/vllm-openai:${V:-latest}}\n"
-                            "  c:\n    image: postgres:16\n  # image: ollama/ollama\n", "Dockerfile": "FROM python:3.12\n"})
-    assert [(r.name, r.image, r.version, r.pinned) for r in found.runners] == [("Ollama", "ollama/ollama", "0.21.2", True), ("vLLM", "vllm/vllm-openai", "latest", False)]
+                            "  d:\n    image: ghcr.io/ggml-org/llama.cpp:${TAG:?TAG must be set}\n  c:\n    image: postgres:16\n  # image: ollama/ollama\n", "Dockerfile": "FROM python:3.12\n"})
+    assert [(r.name, r.image, r.version, r.pinned) for r in found.runners] == [("Ollama", "ollama/ollama", "0.21.2", True), ("vLLM", "vllm/vllm-openai", "latest", False),
+                                                                               ("llama.cpp", "ghcr.io/ggml-org/llama.cpp", "", False)]
 
 
 def test_in_words():

@@ -27,7 +27,8 @@ except ModuleNotFoundError:          # Python 3.10
     import tomli as tomllib
 
 OFFERS, USES, OPEN = "offers", "uses", "open"
-_NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|samples?|benchmarks?|evals?|testdata|schemas?)/|(?:^|/)tests?\.rs$|schema\.json$|[._-](?:examples?|samples?)\.(?:json|ya?ml|toml)$|\.(?:stories|d)\.[jt]sx?$", re.I)
+_OWN = "own"                # started from a file of the project: the code that makes it says what it offers
+_NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|samples?|bench(?:marks?)?|evals?|testdata|schemas?|corpus|playground|demos?|recordings|\.github)/|(?:^|/)tests?\.rs$|schema\.json$|[._-](?:examples?|samples?)\.(?:json|ya?ml|toml)$|\.(?:stories|d)\.[jt]sx?$", re.I)
 _SCRIPTS = re.compile(r"(?:^|/)scripts?/", re.I)
 _SECRET = re.compile(r"key|token|secret|passw|credential|auth|cookie|session|connection_?string|database_?url|dsn", re.I)
 _CONFIG, _CODE_PY, _CODE_JS = {".json", ".jsonc", ".toml", ".yaml", ".yml"}, {".py"}, {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts"}
@@ -117,6 +118,8 @@ def origin(command: str, args: list[str]) -> tuple[str, str, str, bool | None]:
         return _packaged("pypi", _after(args, ("--from", "--spec")) or _first(args, {"--python", "-p", "--with", "--index-url"}))
     if name in ("docker", "podman", "nerdctl") and "run" in args:
         return _image(_first(args[args.index("run") + 1:], _TAKES_VALUE))
+    if re.fullmatch(r"py|python[\d.]*", name) and args[:1] == ["-m"] and len(args) > 1 and args[1].isidentifier() | ("." in args[1]):
+        return "module", args[1], "", None
     if name in ("node", "python", "python3", "py", "deno", "bun", "tsx", "ts-node", "java", "dotnet", "go", "cargo", "ruby", "php") or re.fullmatch(r"python3?\.\d+", name):
         return "own", "", "", None
     if re.match(r"[.~$]|<|[A-Za-z]:\\.*(?:dist|build|target)|.*[\\/](?:dist|build|target)[\\/]", command):
@@ -261,7 +264,7 @@ def _entry(name: str, entry: dict, file: str, line: int, place: str) -> McpServe
         command, args = (command[0] if command else ""), command[1:]
     if isinstance(command, str) and command and not isinstance(args, list):
         command, *args = command.split()
-    url = _url_of(entry)
+    url = re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", _url_of(entry))
     if command and isinstance(command, str):
         kind, source, version, pinned = origin(command, [a for a in args if isinstance(a, (str, int))])
     elif url:
@@ -272,7 +275,7 @@ def _entry(name: str, entry: dict, file: str, line: int, place: str) -> McpServe
     if isinstance(args, list):                                     # docker run -e GITHUB_TOKEN
         keys |= {m[1] for a in args if isinstance(a, str) and (m := re.match(r"(?:--?[\w-]+=)?([A-Z][A-Z0-9_]{3,})(?:=.*)?$", a))}
     return McpServer(name, OPEN if not kind else USES, file, line, place, source, "" if kind == "own" else kind, version, pinned, sorted(k for k in keys if _SECRET.search(k))) if kind != "own" else (
-        McpServer(name, OFFERS, file, line, place))
+        McpServer(name, _OWN, file, line, place))
 
 
 # ── code ──────────────────────────────────────────────────────────────────────
@@ -297,6 +300,8 @@ def _constant(node: ast.AST | None, names: dict[str, ast.AST], depth: int = 0) -
         return ...
     if isinstance(node, ast.Constant):
         return node.value
+    if isinstance(node, ast.Attribute) and node.attr == "executable" and _last(node.value) == "sys":
+        return "python"
     if isinstance(node, ast.Name) and node.id in names:
         return _constant(names[node.id], names, depth + 1)
     if isinstance(node, (ast.List, ast.Tuple)):
@@ -316,6 +321,12 @@ def _python(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpServe
     except (SyntaxError, ValueError, RecursionError):
         return []
     names = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    for f in walk(tree):                                                 # def create(npx="npx")
+        if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = [*f.args.posonlyargs, *f.args.args]
+            for a, d in [*zip(args[len(args) - len(f.args.defaults):], f.args.defaults), *zip(f.args.kwonlyargs, f.args.kw_defaults)]:
+                if isinstance(d, ast.Constant) and isinstance(d.value, str):
+                    names.setdefault(a.arg, d)
     out: list[McpServer] = []
     tools: list[str] = []
     added: list[str] = []
@@ -470,6 +481,8 @@ def _javascript(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpS
                     tools.append(value)
             elif name in _JS_CLIENTS:
                 calls.append((first, node, line))
+            elif name.startswith("layer") and function.text.startswith(b"McpServer."):                # the one of Effect
+                at = at or line
             elif _DEFINES.search(name) and args:
                 said = next((v for a in args.named_children[:2] if isinstance(v := _js_value(a, names), str)), "")
                 if _TOOL_NAME.fullmatch(said):
@@ -509,7 +522,8 @@ def _javascript(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpS
 
 
 # A server that answers the messages of MCP itself, with no library
-_BY_HAND = re.compile(r"(?<![\w./])[\"']?serverInfo[\"']?\s*:(?!\s*(?:string|Implementation|any|unknown|object|\{\s*(?:name|version)\??\s*:\s*string))")
+_BY_HAND = re.compile(r"(?<![\w./])[\"']?serverInfo[\"']?\s*(?::|=>)(?!\s*(?:(?:this|self)\.server_?[iI]nfo|string|Implementation|any|unknown|object|null|Record\b|[A-Z]\w*\s*[;|}<\n]|\{\s*(?:name|version)\??\s*:\s*string))"
+                      r"|serverInfo = new\b|WritePropertyName\(\"serverInfo\"\)")
 _ELSEWHERE = {
     ".go": (re.compile(r"NewMCPServer\(\s*\"([^\"]+)\"|mcp\.NewServer\(\s*(?:&mcp\.Implementation\{(?:[^}]*?Name:\s*\"([^\"]+)\")?|\w+\s*,)"), re.compile(r"mcp\.NewTool\(\s*\"([^\"]+)\"|&?mcp\.Tool\{\s*Name:\s*\"([^\"]+)\"")),
     ".rs": (re.compile(r"(#\[tool_router|#\[tool_handler|impl ServerHandler)"), re.compile(r"#\[tool\([\s\S]*?\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)|name:\s*\"([a-z][\w-]+)\"\.into\(\)")),
@@ -539,16 +553,16 @@ _RUNNERS = [(re.compile(p, re.I), n) for p, n in (
     (r"(?:^|/)ollama(?:/ollama)?$", "Ollama"), (r"vllm/|(?:^|/)vllm(?:-openai)?$", "vLLM"), (r"text-generation-inference$", "Text Generation Inference"), (r"text-embeddings-inference$", "Text Embeddings Inference"),
     (r"triton|tritonserver", "NVIDIA Triton"), (r"nim/|(?:^|/)nim-", "NVIDIA NIM"), (r"localai/|(?:^|/)local-ai$", "LocalAI"), (r"llama\.cpp|llama-server|(?:^|/)llama-cpp", "llama.cpp"), (r"sglang", "SGLang"), (r"lmdeploy", "LMDeploy"),
     (r"xinference", "Xinference"), (r"bentoml/|openllm", "BentoML"), (r"tensorflow/serving", "TensorFlow Serving"), (r"pytorch/torchserve", "TorchServe"), (r"infinity$", "Infinity"), (r"whisper", "Whisper"), (r"tabbyapi|tabbyml/", "Tabby"))]
-_IMAGE_LINE = re.compile(r"^\s*(?:-\s+)?(?:image\s*:\s*|FROM\s+(?:--platform=\S+\s+)?)[\"']?([^\s\"'#]+)", re.M | re.I)
+_IMAGE_LINE = re.compile(r"^\s*(?:-\s+)?(?:image\s*:\s*|FROM\s+(?:--platform=\S+\s+)?)[\"']?((?:\$\{[^}\n]*(?:\{[^}\n]*\}[^}\n]*)*\}|[^\s\"'#])+)", re.M | re.I)
 
 
 def _runners(text: str, file: str) -> list[Runner]:
     out = []
     for m in _IMAGE_LINE.finditer(text):
         image = m[1]
-        while (plain := re.sub(r"\$\{\w+(?::?-([^${}]*))?\}", lambda v: v[1] or "", image)) != image:          # ${VLLM_IMAGE:-vllm/vllm-openai:${VERSION:-v0.19.0}}
+        while (plain := re.sub(r"\$\{\w+(?::?(-|\?)([^${}]*))?\}", lambda v: (v[2] or "") if v[1] == "-" else "", image)) != image:          # ${IMAGE:-vllm/vllm-openai:${VERSION:-v0.19.0}}
             image = plain
-        kind, source, version, pinned = _image(re.sub(r":?\$\{?\w+\}?$", "", image))
+        kind, source, version, pinned = _image(re.sub(r":?\$\{?\{?\w*\}?$|:$", "", image))
         if kind and (name := next((n for p, n in _RUNNERS if p.search(source)), "")):
             out.append(Runner(name, source, version, bool(pinned), file, text.count("\n", 0, m.start(1)) + 1))
     return out
@@ -564,9 +578,12 @@ def find_mcp(project: str | Path) -> Found:
     servers: list[McpServer] = []
     runners: list[Runner] = []
     maybe: list[tuple[str, str]] = []
+    modules: set[str] = set()               # the Python modules of the project
     for path, rel in project_files(root, _CONFIG | _CODE_PY | _CODE_JS | _OTHER, _DEPLOYS):
         suffix = path.suffix.lower()
-        if TEST_FILE.search(rel) or suffix in _CODE_PY | _CODE_JS | _OTHER and "/templates/" in f"/{rel}" or _NOT_PRODUCT.search(rel) or suffix not in _CONFIG and _SCRIPTS.search(rel):
+        if suffix == ".py":
+            modules |= {_key(part) for part in rel.removesuffix(".py").split("/")}
+        if TEST_FILE.search(rel) or suffix in _CODE_PY | _CODE_JS | _OTHER and "/templates/" in f"/{rel}" or _NOT_PRODUCT.search(rel) :
             continue
         text = read(path)
         if _DEPLOYS.search(path.name) or suffix in (".yaml", ".yml") and re.search(r"^\s*(?:-\s+)?image\s*:", text, re.M):
@@ -591,14 +608,15 @@ def find_mcp(project: str | Path) -> Found:
                 servers += _elsewhere(text, suffix, rel)
         except (ValueError, yaml.YAMLError, RecursionError):
             continue
-    out = _join(servers, root)
+    servers = [s for s in servers if s.role == OFFERS or s.role != _OWN and s.place == "config" or s.role != _OWN and not _SCRIPTS.search(s.file)]
+    out = _join(servers, root, modules)
     bare = [s for s in out if s.role == OFFERS and s.place == "code" and not s.tools]
-    for s in bare[:1] if len([s for s in out if s.role == OFFERS]) == len(bare) else ():          # which server has which tool is not guessed
+    for s in bare[:1] if len([s for s in out if s.role == OFFERS and s.place == "code"]) == len(bare) else ():          # which server has which tool is not guessed
         s.tools = list(dict.fromkeys(name for _, name in maybe))
     return Found(out, _unique(runners))
 
 
-def _join(servers: list[McpServer], root: Path) -> list[McpServer]:
+def _join(servers: list[McpServer], root: Path, modules: set[str] = frozenset()) -> list[McpServer]:
     own = _own_names(root)
     offered = [s for s in servers if s.role == OFFERS and s.place == "code"]
     own |= {_key(s.name) for s in offered if len(_key(s.name)) > 2}
@@ -616,10 +634,12 @@ def _join(servers: list[McpServer], root: Path) -> list[McpServer]:
             target.tools = list(dict.fromkeys(target.tools + s.tools))
     for s in servers:
         if s.role == USES:
-            if _is_own(s, own):
-                if s.kind == "address" and not made:                     # the project is a server that its authors host
+            if _is_own(s, own) or s.kind == "module" and _key(s.source.split(".")[0]) in modules:
+                if s.kind == "address" and not any(not m.name or _key(m.name) in own or _key(s.name) in _key(m.name) for m in made):                     # the project is a server that its authors host
                     out.setdefault((OFFERS, _key(s.source)), McpServer(s.name, OFFERS, s.file, s.line, s.place, s.source, s.kind))
                 continue
+            if s.kind == "module":                                       # python -m mcp_server_time: the package has the same name
+                s.kind, s.source, s.pinned = "pypi", s.source.split(".")[0].replace("_", "-"), False
             key = (USES, _key(s.source), s.place)
             if key not in out:
                 out[key] = s

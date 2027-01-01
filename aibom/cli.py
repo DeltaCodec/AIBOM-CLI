@@ -70,6 +70,7 @@ from aibom.scanner.deps import Dependency, _pip_freeze
 from aibom.scanner.hf_cache import resolve_hf_model_snapshot, scan_single_model_dir
 from aibom.scanner.llm_apis import name_likely_providers, scan_llm_apis
 from aibom.scanner.mcp import find_mcp
+from aibom.scanner.mcp_libraries import find_mcp_libraries
 from aibom.scanner.model_names import model_refs
 from aibom.scanner.model_search import NAMED, calls_of, models_of_calls, search
 from aibom.scanner.models import ModelFile
@@ -588,7 +589,8 @@ def scan(
                 models = [m for m in models if m.name.lower() != name.lower()]
                 models.append(ModelFile(name=name, path=file, size_bytes=0, source_id=name, detection_method="answer", level="used", line=line, used_at=f"{file}:{line}"))
         mcp = find_mcp(effective_scan_path)
-        audit.record("mcp_scanned", servers=len(mcp.servers), runners=len(mcp.runners))
+        mcp_libraries = find_mcp_libraries(effective_scan_path)
+        audit.record("mcp_scanned", libraries=len(mcp_libraries), servers=len(mcp.servers), runners=len(mcp.runners))
         audit.record("llm_apis_scanned", calls=len(llm_calls), notAnalyzed=len(not_analyzed))
         review = None
         if ai_review and traces:
@@ -669,6 +671,8 @@ def scan(
         bom["modelOfCalls"] = model_of_calls
         if mcp.servers:
             bom["mcpServers"] = [s.as_dict() for s in mcp.servers]
+        if mcp_libraries:
+            bom["mcpLibraries"] = [x.as_dict() for x in mcp_libraries]
         if mcp.runners:
             bom["modelRunners"] = [r.as_dict() for r in mcp.runners]
         if review:

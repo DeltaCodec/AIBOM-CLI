@@ -36,6 +36,23 @@ def details(server: dict, lang: str) -> list[str]:
     return [x for x in out if x]
 
 
+def _brought(bom: dict) -> list[dict]:
+    """The libraries that bring MCP. The ones that only speak MCP say nothing new when the code already shows its use."""
+    seen = any(s.get("place") == "code" for s in bom.get("mcpServers", []))
+    return [x for x in bom.get("mcpLibraries", []) if len(x["path"]) > 1 or not seen]
+
+
+def _library(x: dict, lang: str) -> dict:
+    pt, path = lang == "pt", x["path"]
+    if path[0] == "?":
+        said = "trazida por outra biblioteca" if pt else "brought by another package"
+    elif len(path) == 1:
+        said = "instalada, sem uso visto no código" if pt else "installed, with no use seen in the code"
+    else:
+        said = ("traz " if pt else "brings ") + " > ".join(path[1:])
+    return {"name": x["name"], "details": [said, *([("só para desenvolver" if pt else "only to develop")] if x["dev"] else [])], "tools": [], "at": x["file"], "loose": False}
+
+
 def groups(bom: dict, lang: str) -> list[dict]:
     """[{title, why, rows: [{name, details, tools, at, loose}]}], without the empty ones. *loose*: its version may change by itself."""
     pt = lang == "pt"
@@ -51,6 +68,9 @@ def groups(bom: dict, lang: str) -> list[dict]:
         {"id": "open", "title": "Aceita outros servidores MCP" if pt else "Accepts other MCP servers",
          "why": "Quais, só se sabe na hora de usar: o código não diz" if pt else "Which ones is known only when it runs: the code does not say",
          "rows": [{"name": f"{s['file']}:{s['line']}", "details": [], "tools": [], "at": "", "loose": False} for s in servers if s["role"] == "open"]},
+        {"id": "brings", "title": "MCP que vem com as bibliotecas" if pt else "MCP that comes with the packages",
+         "why": "Elas sabem se conectar a servidores MCP. Não quer dizer que o projeto se conecta" if pt else "They can connect to MCP servers. It does not mean that the project does",
+         "rows": [_library(x, lang) for x in _brought(bom)]},
         {"id": "runs", "title": "Roda modelos na própria máquina" if pt else "Runs models on its own machines",
          "why": "Programas que sobem junto com o projeto" if pt else "Programs that start with the project",
          "rows": [{"name": r["name"], "details": [r["image"], _version(r, pt)], "tools": [], "at": f"{r['file']}:{r['line']}", "loose": not r["pinned"]} for r in runners]},
@@ -60,8 +80,8 @@ def groups(bom: dict, lang: str) -> list[dict]:
 
 def lines(bom: dict, lang: str) -> list[tuple[str, str]]:
     """(label, summary) for the terminal."""
-    label = {"pt": {"offers": "Oferece MCP", "uses": "Usa MCP", "open": "Aceita MCP", "runs": "Roda modelos"},
-             "en": {"offers": "Offers MCP", "uses": "Uses MCP", "open": "Accepts MCP", "runs": "Runs models"}}[lang]
+    label = {"pt": {"offers": "Oferece MCP", "uses": "Usa MCP", "open": "Aceita MCP", "brings": "MCP nas bibliotecas", "runs": "Roda modelos"},
+             "en": {"offers": "Offers MCP", "uses": "Uses MCP", "open": "Accepts MCP", "brings": "MCP in the packages", "runs": "Runs models"}}[lang]
     out = []
     for g in groups(bom, lang):
         if g["id"] == "open":

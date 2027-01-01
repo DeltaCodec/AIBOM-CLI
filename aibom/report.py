@@ -5,6 +5,7 @@ import os
 import re
 from dataclasses import dataclass
 
+from aibom import pieces
 from aibom.compliance.priorities import ACT, REVIEW, SOON
 from aibom.compliance.verdict import (
     ACTION_REQUIRED,
@@ -321,6 +322,7 @@ def contents(bom: dict, lang: str) -> list[tuple[str, str]]:
         out.append((t["models"], " · ".join(x for x in (shown, more if options else "") if x)))
     if calls := bom.get("modelOfCalls"):
         out.append((t["calls"], calls_line(calls, lang)))
+    out += pieces.lines(bom, lang)
     files = [f for f in bom.get("personalData", []) if f["personalColumns"]]
     if files:
         columns = list(dict.fromkeys(c["column"] for f in files for c in f["personalColumns"]))

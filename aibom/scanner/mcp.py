@@ -27,7 +27,7 @@ except ModuleNotFoundError:          # Python 3.10
     import tomli as tomllib
 
 OFFERS, USES, OPEN = "offers", "uses", "open"
-_NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|samples?|templates?|benchmarks?|evals?|testdata|schemas?)/|schema\.json$|\.(?:stories|d)\.[jt]sx?$", re.I)
+_NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|samples?|benchmarks?|evals?|testdata|schemas?)/|(?:^|/)tests?\.rs$|schema\.json$|[._-](?:examples?|samples?)\.(?:json|ya?ml|toml)$|\.(?:stories|d)\.[jt]sx?$", re.I)
 _SCRIPTS = re.compile(r"(?:^|/)scripts?/", re.I)
 _SECRET = re.compile(r"key|token|secret|passw|credential|auth|cookie|session|connection_?string|database_?url|dsn", re.I)
 _CONFIG, _CODE_PY, _CODE_JS = {".json", ".jsonc", ".toml", ".yaml", ".yml"}, {".py"}, {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts"}
@@ -168,7 +168,7 @@ def _image(image: str) -> tuple[str, str, str, bool | None]:
     name, _, digest = image.partition("@")
     head, _, tag = name.rpartition(":")
     name, tag = (head, tag) if head and "/" not in tag else (name, "")
-    return "docker", name, tag or digest[:19], bool(digest or _EXACT.match(tag))
+    return "docker", name, tag or digest[:19], bool(digest or re.search(r"(?:^|-)v?\d+\.\d+\.\d+", tag))
 
 
 def address(url: str) -> tuple[str, str, str, bool | None]:
@@ -203,13 +203,13 @@ def _own_names(root: Path) -> set[str]:
                 names |= {str(project.get("name", "")), *(project.get("scripts") or ())}
         except (ValueError, AttributeError, TypeError):
             continue
-    return {_key(n) for n in names if len(_key(n)) > 2}
+    return {_key(n) for n in names if len(_key(n)) > 1}
 
 
 def _is_own(server: McpServer, own: set[str]) -> bool:
     if server.kind in ("address", "local address"):
         host = server.source.partition("/")[0].split(".")
-        return any(len(p) > 3 and (_key(p) in own or any(o.startswith(_key(p)) for o in own)) for p in host[:-1])
+        return any(len(p) > 3 and any(o == _key(p) or len(p) > 3 and o.startswith(_key(p)) for o in own) for p in host[:-1])
     parts = server.source.split("/") if server.source.startswith("github.com/") else [server.source, server.source.rpartition("/")[2]]
     return any(_key(p) in own for p in parts) or server.kind == "program" and any(len(o) > 4 and _key(server.source).startswith(o) for o in own)
 
@@ -277,7 +277,7 @@ def _entry(name: str, entry: dict, file: str, line: int, place: str) -> McpServe
 
 # ── code ──────────────────────────────────────────────────────────────────────
 
-_MCP_CODE = re.compile(r"\bmcp\b|modelcontextprotocol|FastMCP|McpServer|MCPServer|MCPTools|MCPToolset|MCPClient|mcpServers|rmcp", re.I)
+_MCP_CODE = re.compile(r"\bmcp\b|modelcontextprotocol|FastMCP|McpServer|MCPServer|MCPTools|MCPToolset|MCPClient|McpTool|ClientTransport|mcpServers|rmcp", re.I)
 _CLIENTS = {"StdioServerParameters", "MCPServerStdio", "MCPServerStreamableHttp", "MCPServerStreamableHTTP", "MCPServerHTTP", "MCPServerSse", "MCPServerSSE", "MCPTools", "streamablehttp_client",
             "streamable_http_client", "sse_client", "StdioConnectionParams", "SseServerParams", "SseConnectionParams", "StreamableHTTPConnectionParams", "StreamableHTTPServerParams", "MCPServerAdapter",
             "MCPStreamableHTTPTool", "MCPStdioTool", "HostedMCPTool", "MultiServerMCPClient", "MCPClient", "McpServerParams", "StdioServerParams", "StreamableHttpServerParams", "McpWorkbench", "ClientSessionGroup"}
@@ -466,7 +466,7 @@ def _javascript(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpS
                 value = _js_value(first, names)
                 value = value.get("name") if isinstance(value, dict) else value
                 owner = function.child_by_field_name("object").text.decode(errors="replace")
-                if isinstance(value, str) and re.fullmatch(r"[\w./:-]{2,80}", value) and (name != "tool" or re.search(r"server|mcp", owner, re.I)):
+                if isinstance(value, str) and re.fullmatch(r"[\w./:-]{2,80}", value) and (name != "tool" or (re.search(r"server|mcp", owner, re.I) or (made := names.get(owner)) is not None and b"McpServer" in made.text[:40])):
                     tools.append(value)
             elif name in _JS_CLIENTS:
                 calls.append((first, node, line))
@@ -509,11 +509,11 @@ def _javascript(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpS
 
 
 # A server that answers the messages of MCP itself, with no library
-_BY_HAND = re.compile(r"(serverInfo)(?=[\s\S]*tools/list)|tools/list(?=[\s\S]*serverInfo)")
+_BY_HAND = re.compile(r"(?<![\w./])[\"']?serverInfo[\"']?\s*:(?!\s*(?:string|Implementation|any|unknown|object|\{\s*(?:name|version)\??\s*:\s*string))")
 _ELSEWHERE = {
-    ".go": (re.compile(r"NewMCPServer\(\s*\"([^\"]+)\"|mcp\.NewServer\(\s*&mcp\.Implementation\{[^}]*?Name:\s*\"([^\"]+)\""), re.compile(r"mcp\.NewTool\(\s*\"([^\"]+)\"|&?mcp\.Tool\{\s*Name:\s*\"([^\"]+)\"")),
+    ".go": (re.compile(r"NewMCPServer\(\s*\"([^\"]+)\"|mcp\.NewServer\(\s*(?:&mcp\.Implementation\{(?:[^}]*?Name:\s*\"([^\"]+)\")?|\w+\s*,)"), re.compile(r"mcp\.NewTool\(\s*\"([^\"]+)\"|&?mcp\.Tool\{\s*Name:\s*\"([^\"]+)\"")),
     ".rs": (re.compile(r"(#\[tool_router|#\[tool_handler|impl ServerHandler)"), re.compile(r"#\[tool\([\s\S]*?\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)|name:\s*\"([a-z][\w-]+)\"\.into\(\)")),
-    ".java": (re.compile(r"(McpServer\.(?:sync|async)\()"), re.compile(r"@(?:Mcp)?Tool\((?:[^)]*?name\s*=\s*\"([^\"]+)\")|new McpSchema\.Tool\(\s*\"([^\"]+)\"")),
+    ".java": (re.compile(r"(McpServer\.(?:sync|async)\()"), re.compile(r"@(?:Mcp)?Tool\((?:[^)]*?name\s*=\s*\"([^\"]+)\")|@McpTool\b(?:\((?:[^()\"]|\"(?:[^\"\\]|\\.)*\")*\))?\s*(?:@\w+(?:\([^)]*\))?\s*)*(?:public\s+)?[\w<>\[\], .?]+?\s(\w+)\s*\(|new McpSchema\.Tool\(\s*\"([^\"]+)\"")),
     ".kt": (re.compile(r"(Server\(\s*(?:serverInfo\s*=\s*)?Implementation\()"), re.compile(r"addTool\(\s*(?:name\s*=\s*)?\"([^\"]+)\"")),
     ".cs": (re.compile(r"(AddMcpServer\()"), re.compile(r"\[McpServerTool(?:\(\s*Name\s*=\s*\"([^\"]+)\"[^)]*\)|[^\]]*)\][\s\S]{0,300}?(?:public|internal|private)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\]?., ]+?\s(\w+)\s*\(")),
 }
@@ -529,7 +529,7 @@ def _elsewhere(text: str, suffix: str, file: str) -> list[McpServer]:
     tools = [next(g for g in m.groups() if g) for m in tool.finditer(text) if any(m.groups())]
     if not found and not tools:
         return []
-    name = next((g for g in found.groups() if g and g != "serverInfo" and re.fullmatch(r"[\w .@/-]+", g)), "") if found and suffix == ".go" else ""
+    name = next((g for g in (found.groups() if found else ()) if g and re.fullmatch(r"[\w .@/-]+", g)), "") if found and suffix == ".go" else ""
     return [McpServer(name, OFFERS, file, text.count("\n", 0, found.start()) + 1 if found else 1, tools=list(dict.fromkeys(tools)))]
 
 
@@ -545,7 +545,9 @@ _IMAGE_LINE = re.compile(r"^\s*(?:-\s+)?(?:image\s*:\s*|FROM\s+(?:--platform=\S+
 def _runners(text: str, file: str) -> list[Runner]:
     out = []
     for m in _IMAGE_LINE.finditer(text):
-        image = re.sub(r"\$\{\w+:?-([^}]*)\}", r"\1", m[1])
+        image = m[1]
+        while (plain := re.sub(r"\$\{\w+(?::?-([^${}]*))?\}", lambda v: v[1] or "", image)) != image:          # ${VLLM_IMAGE:-vllm/vllm-openai:${VERSION:-v0.19.0}}
+            image = plain
         kind, source, version, pinned = _image(re.sub(r":?\$\{?\w+\}?$", "", image))
         if kind and (name := next((n for p, n in _RUNNERS if p.search(source)), "")):
             out.append(Runner(name, source, version, bool(pinned), file, text.count("\n", 0, m.start(1)) + 1))
@@ -564,12 +566,12 @@ def find_mcp(project: str | Path) -> Found:
     maybe: list[tuple[str, str]] = []
     for path, rel in project_files(root, _CONFIG | _CODE_PY | _CODE_JS | _OTHER, _DEPLOYS):
         suffix = path.suffix.lower()
-        if TEST_FILE.search(rel) or _NOT_PRODUCT.search(rel) or suffix not in _CONFIG and _SCRIPTS.search(rel):
+        if TEST_FILE.search(rel) or suffix in _CODE_PY | _CODE_JS | _OTHER and "/templates/" in f"/{rel}" or _NOT_PRODUCT.search(rel) or suffix not in _CONFIG and _SCRIPTS.search(rel):
             continue
         text = read(path)
         if _DEPLOYS.search(path.name) or suffix in (".yaml", ".yml") and re.search(r"^\s*(?:-\s+)?image\s*:", text, re.M):
             runners += _runners(text, rel)
-        about = bool(_MCP_CODE.search(text)) or "mcp" in path.name.lower()
+        about = bool(_MCP_CODE.search(text)) or "mcp" in rel.lower()
         if not about and not (suffix in _CODE_JS | _CODE_PY and "tool" in rel.lower()):
             continue
         try:

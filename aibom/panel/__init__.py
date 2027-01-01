@@ -7,6 +7,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
+from aibom import pieces
 from aibom.compliance.lgpd.catalog import country_name
 from aibom.compliance.verdict import evaluate
 from aibom.messages import lgpd_text, page, verdict_text
@@ -259,10 +260,10 @@ def _text(bom: dict, lang: str, name: str, providers: list[dict], flows: list[di
     models = [m for m in bom.get("elements", []) if m.get("type") == "ai_model" and not m.get("isTrainingScript")]
     integrity = {True: "TAMPERED", False: "OK"}
     return {
-        "headline": _headline(name, providers, flows, pt, bom.get("aiNotAnalyzed", [])), "also": _also(providers, flows, pt), "verdict": text(evaluate(bom).overall, lang).capitalize(), "actions": actions,
+        "headline": _headline(name, providers, flows, pt, bom.get("aiNotAnalyzed", []), _offered(bom)), "also": _also(providers, flows, pt), "verdict": text(evaluate(bom).overall, lang).capitalize(), "actions": actions,
         "gaps": gaps(bom, lang), "checks": [[row.status, page(row.label, lang), verdict_text(row.text, lang)]
                                              for row in evaluate(bom).rows if row.label not in empty],
-        "declared": bool(lgpd), "lgpd": [[f["status"], page(status[f["status"]], lang), f["treatment"] or "", lgpd_text(f["message"], lang),
+        "pieces": pieces.groups(bom, lang), "declared": bool(lgpd), "lgpd": [[f["status"], page(status[f["status"]], lang), f["treatment"] or "", lgpd_text(f["message"], lang),
                                            f["article"], "; ".join(f["evidence"][:4])] for f in lgpd.get("findings", [])],
         "files": [[f["path"], ", ".join(c["column"] for c in f["personalColumns"][:8]), any(c["sensitive"] for c in f["personalColumns"]),
                    f.get("trackedByGit") is True] for f in bom.get("personalData", []) if f["personalColumns"]],
@@ -395,7 +396,7 @@ def sentence(bom: dict, name: str, lang: str) -> tuple[list[list], list[list], s
     """The headline of the page and what it leaves out, for the terminal: [[text, marked]].
     The last one is "sends", "unknown" or "nothing"."""
     providers, flows = _flows(bom, None)
-    headline, also = _headline(name, providers, flows, lang == "pt", bom.get("aiNotAnalyzed", [])), _also(providers, flows, lang == "pt")
+    headline, also = _headline(name, providers, flows, lang == "pt", bom.get("aiNotAnalyzed", []), _offered(bom)), _also(providers, flows, lang == "pt")
     told = any(word in words for words, _ in headline for word in ("saúde", "health"))
     if not told and bom.get("summary", {}).get("aboutHealth") and any(f["state"] in ("personal", "proven", "likely", "unlinked") for f in _outside(providers, flows)):
         also = [["Pode ter dado de saúde. " if lang == "pt" else "It may hold health data. ", False], *also]
@@ -403,7 +404,11 @@ def sentence(bom: dict, name: str, lang: str) -> tuple[list[list], list[list], s
     return headline, also, "sends" if states & {"personal", "proven", "likely", "unlinked"} else "unknown" if "unknown" in states or bom.get("aiNotAnalyzed") else "nothing"
 
 
-def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unread: list[str]) -> list[list]:
+def _offered(bom: dict) -> list[str]:
+    return [s["name"] for s in bom.get("mcpServers", []) if s["role"] == "offers"]
+
+
+def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unread: list[str], offers: list[str] | None = None) -> list[list]:
     """[[text, marked]]: what the project does with people's content, in one sentence. Only what was seen."""
     outside = _outside(providers, flows)
     sure = [f for f in outside if f["state"] in ("personal", "proven")]
@@ -441,6 +446,9 @@ def _headline(name: str, providers: list[dict], flows: list[dict], pt: bool, unr
     if unread:
         return [*start, [" tem sinais de uso de IA em " if pt else " shows signs of AI use in ", False], [unread[0], True],
                 [". Não sei para quem vão os dados, nem quais são." if pt else ". Who receives the data, and which data, is unknown.", False]]
+    if offers:
+        return [*start, [" dá ferramentas a uma IA, por MCP" if pt else " gives tools to an AI, through MCP", True],
+                [". Não encontrei chamadas dele a uma IA." if pt else ". No call from it to an AI was found.", False]]
     return [["Não encontrei uso de IA que eu reconheça no código do " if pt else "No use of AI that veribom recognises was found in the code of ", False],
             [name, True], [".", False]]
 

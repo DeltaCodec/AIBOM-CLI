@@ -170,6 +170,17 @@ def to_spdx3(bom: dict) -> dict:
         relate(line_ids[name], "trainedOn", named, "incomplete")
         relate(line_ids[name], "descendantOf", [line_ids[o] for o in m.get("madeFrom", {}) if o in line_ids])
 
+    for s in bom.get("mcpServers", []):
+        if s["role"] != "uses" or s.get("kind") == "local address":
+            continue
+        source, kind, version = s.get("source", ""), s.get("kind"), s.get("version") if s.get("pinned") else None
+        purl = f"pkg:{kind}/{quote(source, safe='/')}" + (f"@{quote(version, safe='')}" if version else "") if kind in ("npm", "pypi", "docker") and "github.com" not in source else None
+        service_ids.append(add("software_Package", f"mcp-{source}", name=source, software_packageVersion=version, software_packageUrl=purl,
+                               comment="MCP server used by the project: it gives tools to an AI" + (". Called over the network" if kind == "address" else "")))
+    for r in bom.get("modelRunners", []):
+        version = r["version"] if r["pinned"] else None
+        service_ids.append(add("software_Package", f"runner-{r['image']}-{r['version']}", name=r["image"], software_packageVersion=version,
+                               software_packageUrl=f"pkg:docker/{quote(r['image'], safe='/')}" + (f"@{quote(version, safe='')}" if version else ""), comment="Program that runs models on the machines of the project"))
     relate(root, "dependsOn", dep_ids + service_ids)
     relate(root, "contains", model_ids + dataset_ids)
 

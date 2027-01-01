@@ -388,7 +388,8 @@ def _models(bom: dict, providers: list[dict]) -> list[dict]:
         by_name = resolve_model_id(name).model_provider          # "gpt-4o" is of OpenAI: true only if the project uses OpenAI
         company = called.get(name) or (by_name if by_name in places and "/" not in name else LOCAL if m.get("modelSource") == "ollama" else None)
         out.append({"name": name, "used": m.get("usage") != "option", "at": m.get("writtenAt") or m.get("filePath", ""), "usedAt": m.get("usedAt", ""),
-                    "provider": places.get(company), "source": "hub" if m.get("modelSource") == "huggingface" else "local" if company == LOCAL else "", "training": _training(m)})
+                    "provider": places.get(company), "source": "hub" if m.get("modelSource") == "huggingface" else "local" if company == LOCAL else "", "training": _training(m),
+                    "license": "" if m.get("licenseConcluded") in (None, "NOASSERTION", "UNKNOWN") else str(m["licenseConcluded"])[:60]})
     return sorted(out, key=lambda m: not m["used"])[:_MAX_MODELS]
 
 

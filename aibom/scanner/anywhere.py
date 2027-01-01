@@ -19,7 +19,7 @@ USED, OPTION, MENTIONED = "used", "option", "mentioned"
 
 _NOT_READ = {".md", ".mdx", ".rst", ".txt", ".lock", ".svg", ".css", ".scss", ".csv", ".tsv", ".map", ".log", ".po", ".xml", ".sum", ".jsonl", ".patch", ".diff", ".arb", ".xcstrings", ".strings"}
 _NOT_FILES = re.compile(r"(?:^|/)veribom-answers\.yaml$|(?:^|/)(?:package(?:-lock)?|tsconfig[\w.]*|composer|tokenizer\w*|vocab\w*|\w*CHANGELOG\w*|.*[.-]lock)\.(?:json|ya?ml)$|\.min\.\w+$|(?:^|/)(?:locales?|i18n|docs?)/", re.I)
-_NOT_THE_PRODUCT = re.compile(r"(?:^|/)(?:examples?|benchmarks?|bench|evals?|evaluation|notebooks?|playwright|cypress|\\w*Tests?|src/(?:test|androidTest))/|_test\.go$|Tests?\.(?:java|kt|cs|swift|php)$|_spec\.rb$|\.stories\.\w+$", re.I)
+_NOT_THE_PRODUCT = re.compile(r"(?:^|/)(?:examples?|benchmarks?|bench|evals?|evaluation|notebooks?|playwright|cypress|testdata|\w*Tests?|src/(?:test|androidTest))/|_test\.go$|Tests?\.(?:java|kt|cs|swift|php)$|_spec\.rb$|\.stories\.\w+$", re.I)
 _PLAIN = {".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".example", ".properties", ".sample", ".tfvars"}      # a value needs no quotes
 _COMMANDS = {".sh", ".bash", ".ps1", ".bat", ".cmd", ".mk", ".service"}
 _COMMENT = re.compile(r"^\s*(?:#(?!!)|//|\*|/\*|<!--|--\s|;|\"\"\"|'''|rem\b)", re.I)
@@ -35,22 +35,28 @@ _FIELD = re.compile(r"(?:model|ckpt|modelo|llm|embed\w*|checkpoint|repo(?:_?id)?
 _PROSE = re.compile(r"placeholder|help|description|tooltip|label|example|e\.g\.|title|log(?:ger)?\.|print|console\.", re.I)
 
 
-_OTHER_FIELD = re.compile(r"(?:github|git|space|dataset|user_?model|view_?model|data_?model|metric|experiment|project|schema|placeholder|template|output|run_?name)\w*[\"']?\s*[:=(]\s*$|^\s*(?:def|fn|func|function)\b", re.I)
+_OTHER_FIELD = re.compile(r"(?:github|git|space|dataset|user_?model|view_?model|data_?model|metric|experiment|project|schema|placeholder|template|output|run_?name)\w*[\"']?\s*[:=(]\s*$|\bhub\.(?:load|list|help)\(\s*$|^\s*(?:def|fn|func|function)\b", re.I)
 # A field that can only hold a model: "repo" and "engine" are of many things
 _MODEL_FIELD = re.compile(r"(?:model|llm|embed|ckpt|checkpoint|hf_|hub_)\w*[\"'\])]*[^\"'`]{0,70}$", re.I)
 _SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo)?|turbo")
 _RUNS = re.compile(r"\b(?:ollama|llama-server|vllm|mlx_lm\S*|hf|huggingface-cli|fetch|curl|wget)\b", re.I)
 # f"{seed:.4f}", mistral_ocr_model
 _A_SOURCE_FILE = re.compile(r"/.*\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|swift|c|cc|cpp|h|rb|php|cs|md|jinja2?)(?::\d+)*[.:]?$", re.I)
-_A_FORMAT = re.compile(r":\.\d+[a-z]?$|(?<!\d)_(?:key|port|url|model|host|path|dir|file)$")
+_A_FORMAT = re.compile(r":\.\d+[a-z]?$|(?<!\d)_(?:key|port|url|model|host|path|dir|file|config)$")
 # The source of an example or of a bug, not something that the project runs: {"repository": "fluxcd/flux2"}
 _A_REPOSITORY = re.compile(r"\b(?:repository|repo_?name|github\w*|homepage|issue\w*|source_?url)[\"']?\s*[:=]\s*[\"']?[\w.-]*/?$|github\.com/[^\s\"']*$", re.I)
+_ABOUT_AI = re.compile(r"\b(?:llms?|AI|IA|gpt\w*|openai|anthropic|claude|gemini|ollama|hugging.?face|transformers|langchain|diffusers|embeddings?|tokenizer|tokens|inference|prompts?|chat|completions?|embed\w*|insightface|face.?recognition|pinecone|cohere|voyage\w*|deepgram|elevenlabs|replicate|runway\w*|kling\w*|whisper|speech|transcri\w+|tts|stt"
+                       r"|torch\w*|tensorflow|keras|onnx\w*|yolo\w*|mlx|gguf|pretrained|finetun\w+|fine.tun\w+|neural|fal|vision|image.generation|generat\w+_(?:image|video|text))\b", re.I)
+# "model_type": "qwen3" is the kind of a network; ["patch_embedding", "text_embedding"] its parts; getattr(model, "save_int8") something of an object
+_A_KIND = re.compile(r"(?:class_?name|_cls|(?:reasoning|tool_?call)_?parser|artifact|model_?type|architectures?|arch)\w*[\"']?\s*(?:[:=]|==)\s*[\[(]?\s*[\"']?$", re.I)
+_IN_A_LIST = re.compile(r"[\[,]\s*[\"'][\w.-]+[\"']\s*,\s*$")
+_ATTRIBUTE = re.compile(r"\b(?:get|has|set|del)attr\(\s*[\w.]+\s*,\s*$")
 _OPTION_OF = re.compile(r"--?(?:model|m|embed\w*)[= ]+$")
 _WEIGHTS = re.compile(r"[\w./-]*[A-Za-z]{3}[\w.-]*\.(?:gguf|onnx|tflite|safetensors|pth?|bin)", re.I)
 _COMMON_WEIGHTS = re.compile(r"(?!.*\.gguf$)(?!.*(?:ggml|yolo|sam|resnet)[\w-]*\d)(?:(?:model|encoder|decoder|tokenizer|best|last|final|epoch|checkpoint|ckpt|output|test|my|unet|vae|embedding|classifier|detector|adapter|lora|weights?|pytorch|\w*_?(?:best|last|final|run|exp)\d*)"
                              r"(?:[_.-].*)?\.|[^\d]*\.(?:pth?|bin|safetensors)$|.*\.bin$)", re.I)
 # Without a number it is no name ("file.gguf"), a part of a model is not one, and what the project writes itself is not what it is made of
-_OWN_WEIGHTS = re.compile(r"^[^\d]*$|(?:^|[-_])(?:encoder|decoder|joiner|predictor|vocoder|tokenizer|mmproj)\b|^(?:.*/)?(?:outputs?|runs|results|experiments|tests?)/", re.I)
+_OWN_WEIGHTS = re.compile(r"^[^\d]*$|_rank_\d|(?:model|optim|module)_states\b|(?:^|[-_])(?:encoder|decoder|joiner|predictor|vocoder|tokenizer|mmproj)\b|^(?:.*/)?(?:outputs?|runs|results|experiments|tests?)/", re.I)
 _SLUG = re.compile(r"(?=[^\d]*\d)(?:[\w.-]+/)?[a-z][A-Za-z0-9]*(?:[-._:][A-Za-z0-9]+)+|[A-Za-z][\w.-]+/(?=[\w.-]*[\d-])[A-Za-z][\w.-]+")
 _NOT_A_SLUG = re.compile(r"^(?:q\d|v-?\d+$|run-\d|cuda:|text/|\d)|[a-z][A-Z]\w*\.\w|(?:^|[-_/])(?:bench(?:mark)?|datasets?|data|corpus|demo|space|schema)s?$|^(?:models?|data|datasets?|weights|checkpoints|outputs?|runs|saves|merged|assets|src|\.)/|https?:|localhost|\d+\.\d+\.\d+\.\d+|\.(?:com|org|io|ai|net|dev)\b|:\d{4,5}$|^(?:your|my|the|some|test|mock|fake|dummy)[-_/]", re.I)
 
@@ -134,6 +140,8 @@ def _how(name: str, before: str, whole: bool) -> str:
     how = _by_itself(name)
     if how != "field":
         return how
+    if _IN_A_LIST.search(before) or _ATTRIBUTE.search(before):
+        return ""
     return how if whole and _FIELD.search(before) and _MODEL_FIELD.search(before) and not _OTHER_FIELD.search(before) else ""
 
 
@@ -151,14 +159,14 @@ def _by_itself(name: str) -> str:
 
 # if any(tag in model for tag in ("gemma-4", "qwen3")), ["gpt-4o", "o3"].includes(model)
 _ONE_OF = re.compile(r"\bin\s*[(\[{][^)\]}]*$|\b(?:contains|includes|matches|starts_?with|ends_?with|has_?(?:prefix|suffix))\w*\s*\([^)]*$|\b(?:echo|printf|Write-Host)\b[^;&|]*$", re.I)
-_IS_ONE_OF = re.compile(r"^[^\]]*\]\s*\.(?:includes|some|find|indexOf|contains)\b")
+_IS_ONE_OF = re.compile(r"^[^\]]*\]\s*\.(?:includes|some|find|indexOf|contains)\b|^[\"'`]?\s+(?:not\s+)?in\s+\w")          # "gemma" not in name
 
 # Written by the project itself, and the beginnings of names that a program compares with
 _NOT_A_CHOICE = re.compile(r"(?:prefix|suffix)\w*[\"']?\s*(?::[^=]*)?[:=]\s*[\w.]*[(\[{]*[^)\]}]*$|\b(?:torch\.save|save_pretrained|joblib\.dump|write_text|save_model|save_weights)\s*\(.*$", re.I)
 
 
 def _role(before: str, after: str, neighbours: int, sentence: bool, key: bool) -> str:
-    if _A_REPOSITORY.search(before) or _ONE_OF.search(before) or _IS_ONE_OF.match(after) or _NOT_A_CHOICE.search(before):
+    if _A_KIND.search(before) or _A_REPOSITORY.search(before) or _ONE_OF.search(before) or _IS_ONE_OF.match(after) or _NOT_A_CHOICE.search(before):
         return MENTIONED
     if _COMPARES.search(before) or key or _PROSE.search(before[-40:]):
         return MENTIONED
@@ -176,7 +184,7 @@ def find(project: str | Path) -> list[Named]:
     best: dict[str, Named] = {}
     order = {USED: 0, OPTION: 1, MENTIONED: 2}
     for path, rel in _files(root):
-        if TEST_FILE.search(rel):
+        if TEST_FILE.search(rel) or "testdata/" in rel:
             continue
         plain = path.suffix.lower() in _PLAIN or path.name.startswith((".env", "Modelfile"))
         command = path.suffix.lower() in _COMMANDS or path.name.startswith(("Dockerfile", "Makefile", "Procfile", "Modelfile"))
@@ -185,6 +193,7 @@ def find(project: str | Path) -> list[Named]:
         if path.suffix == ".rs":
             text_of = re.split(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?mod\s+\w+\s*\{", text_of)[0]          # its tests are in the same file
         whisper = "whisper" in text_of.lower()
+        ai = bool(_ABOUT_AI.search(text_of))
         for n, line in enumerate(text_of.splitlines(), 1):
             if len(line) > 100_000 or _COMMENT.match(line) or not re.search(r"[a-z]{2}", line, re.I):
                 continue
@@ -198,6 +207,8 @@ def find(project: str | Path) -> list[Named]:
                         name, how = f"whisper-{name}", "listed"
                     else:
                         how = _how(name, before, len(name) == len(text))
+                    if how == "field" and not ai and not catalog.on_the_hub(name):                      # "model" is also of cars, circuits and printers
+                        how = ""
                     if how:
                         # Words around it, that are not a list, a command or an address: it is written for people to read
                         # A name in quotes of its own is code inside a text, as in the workflows of n8n

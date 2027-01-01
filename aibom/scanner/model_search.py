@@ -7,8 +7,11 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 
 from . import catalog
+from .ai_traces import read
 from .anywhere import _COMMENT, MENTIONED, Named, find
 from .model_names import OPTION, USED, ModelUse, _Graph, _reached, build_graph, given_at
 from .origins import TEST_FILE
@@ -48,7 +51,20 @@ class Search:
 
 def search(project: str) -> Search:
     graph = build_graph(project)
-    return Search(_join(_reached(graph), find(project)), graph)
+    return Search([m for m in _join(_reached(graph), find(project)) if not _only_a_family(project, m)], graph)
+
+
+_FAMILY_ALONE = re.compile(r"[a-z]+\d*(?:\.\d+)?")
+
+
+@lru_cache(maxsize=2000)
+def _names_programs(path: Path) -> bool:
+    return re.search(r"ollama|lm.?studio|localai|llama\.cpp", read(path), re.I) is not None
+
+
+def _only_a_family(project: str, m: ModelUse) -> bool:
+    """"llama", "qwen2": a name of a model for Ollama. In a table of networks, or of companies, it is a family."""
+    return m.level == OPTION and bool(_FAMILY_ALONE.fullmatch(m.name)) and not _names_programs(Path(project) / m.file)
 
 
 def _join(followed: list[ModelUse], named: list[Named]) -> list[ModelUse]:

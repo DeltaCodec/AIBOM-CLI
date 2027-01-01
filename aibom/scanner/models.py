@@ -1,4 +1,5 @@
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -68,7 +69,7 @@ def scan_models(
     for item in root.rglob("*"):
         if item.is_symlink() or not item.is_file():
             continue
-        if item.suffix.lower() in MODEL_EXTENSIONS:
+        if item.suffix.lower() in MODEL_EXTENSIONS and _may_be_a_model(item):
             entry = _build_model_entry(item, root)
             if item.parent not in inspected_dirs:
                 entry.inspection = inspect_model_dir(item.parent)
@@ -174,6 +175,36 @@ def _build_model_entry(path: Path, root: Path) -> ModelFile:
         is_checkpoint=is_checkpoint,
         sha256=_sha256(path) if stat.st_size < 500 * 1024 * 1024 else None,
     )
+
+
+_MODEL_BIN = re.compile(r"(?:pytorch_|openvino_|diffusion_|flax_|adapter_)?model(?:[-_.].*)?\.bin|(?:ggml|gguf|rknn)[-_].*\.bin|.*(?:weights?|lora|ckpt|checkpoint|embeddings?)[-_.\w]*\.bin", re.I)
+
+
+def _may_be_a_model(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix == ".pkl":                                             # also of Pkl, the language of Apple for settings: text, and no pickle
+        try:
+            with path.open("rb") as f:
+                start = f.read(200)
+        except OSError:
+            return False
+        return not start or start[:1] in b"\x80\x1f(\x78]}cN.IF" and not re.match(rb"(?:import|amends|module|local|class|///?|@)\b|//", start.lstrip())
+    return suffix not in (".bin", ".engine", ".plan") or _holds_a_model(path)
+
+
+def _holds_a_model(path: Path) -> bool:
+    """A .bin (or a .plan, an .engine) can be anything: a BIOS, a key, what a compiler leaves. Of a model it says so in its name, in its first bytes or beside it."""
+    if _MODEL_BIN.fullmatch(path.with_suffix(".bin").name):
+        return True
+    try:
+        with path.open("rb") as f:
+            start = f.read(64)
+        if start[:4] in (b"ggml", b"lmgg", b"GGUF", b"tjgg") or start[:2] == b"\x80\x02" or start[:4] == b"PK\x03\x04" and b"/data.pkl" in start:
+            return True
+        config = path.with_name("config.json")
+        return config.is_file() and config.stat().st_size < 1_000_000 and re.search(r'"(?:model_type|architectures|_class_name)"', read_text(config)) is not None
+    except OSError:
+        return False
 
 
 def _is_training_script(name: str) -> bool:

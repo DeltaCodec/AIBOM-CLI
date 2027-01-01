@@ -146,3 +146,67 @@ MORE_ERRORS = [
 @pytest.mark.parametrize("file,text", MORE_ERRORS)
 def test_errors_of_the_second_batch(tmp_path, file, text):
     assert names(tmp_path, file, text) == []
+
+
+ORDINARY = [      # found in projects drawn by language and date alone
+    ("parts.py", 'model = "functional-5V"\nprice = 3'),
+    ("hub.py", "import torch\nmodel = torch.hub.load('pytorch/vision:v0.10.0', load_it())"),
+    ("zero.py", 'import torch\nfile = os.path.join(d, "zero_pp_rank_0_mp_rank_00_model_states.pt")\nother = "mp_rank_00_model_states.pt"'),
+    ("registry.py", 'import torch\nNETWORKS = {"llama": ("llama", "LlamaForCausalLM"), "qwen2": ("qwen2", "Qwen2ForCausalLM")}\nVISION = ["qwen2_vl", "qwen2_5_vl"]'),
+    ("a.json", '{"url": "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/master/package.json"}'),
+    ("a.ps1", "[ValidateSet('grok-build', 'claude-code')] $client"),
+    ("a.py", 'if "gemma-tokenizer-2b" not in tokenizer.name_or_path: pass'),
+    ("internal/testdata/session.json", '{"model": "gemini-2.5-pro"}'),
+]
+
+
+@pytest.mark.parametrize("file,text", ORDINARY)
+def test_errors_of_ordinary_projects(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []
+
+
+def test_a_family_alone_is_a_model_for_ollama(tmp_path):
+    assert names(tmp_path, "a.py", 'import ollama\nMODELS = ["llama3.2", "mistral", "qwen2.5"]') != []
+
+
+ORDINARY_2 = [
+    ("config.json", '{"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}'),
+    ("unet.py", 'import torch\nPARTS = ["patch_embedding", "text_embedding", "time_embedding"]\nsave = getattr(model, "finalize_pending_int8", None)'),
+    ("loader.py", 'import torch\nfor section in ("qwen3_config", "language_config"): pass'),
+    ("audio.rs", 'fn name() { f.write_str("wav_16000"); f.write_str("pcm_44100") } // elevenlabs'),
+    ("routes.ts", "const ROUTES = [{id: 'llm7-free'}]"),
+    ("Tests/CoreTests/BarTests.swift", 'XCTAssertEqual(model, "gpt-5.5")'),
+]
+
+
+@pytest.mark.parametrize("file,text", ORDINARY_2)
+def test_errors_of_the_second_batch_of_ordinary_projects(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []
+
+
+@pytest.mark.parametrize("name,start,beside,model", [
+    ("seabios.bin", b"\x00\x10", "", False), ("mflac0_rc4_key.bin", b"abc", "", False), ("producer.metadata.v9.bin", b"\x4e", "", False),
+    ("pytorch_model-00001-of-00002.bin", b"", "", True), ("ggml-base.en.bin", b"", "", True), ("small.bin", b"lmgg\x01", "", True),
+    ("old.bin", b"\x80\x02}", "", True), ("speaker.bin", b"abc", '{"model_type": "bert"}', True), ("speaker.bin", b"abc", '{"name": "app"}', False),
+])
+def test_a_bin_file_must_show_that_it_is_a_model(tmp_path, name, start, beside, model):
+    from aibom.scanner.models import scan_models
+    (tmp_path / name).write_bytes(start)
+    if beside:
+        (tmp_path / "config.json").write_text(beside)
+    assert [m.path for m in scan_models(str(tmp_path))] == ([name] if model else [])
+
+
+@pytest.mark.parametrize("file,text", [
+    ("page.tsx", '<div className="span-2">AI</div>'), ("ci.yml", "artifact: falcon-1024-bench-data # torch"), ("rae.py", "import torch\nencoder_cls: str = 'Dinov2withNorm'"),
+    ("serve.py", 'import vllm\nrun(reasoning_parser="qwen3")'),
+])
+def test_errors_of_the_third_batch_of_ordinary_projects(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []
+
+
+def test_pkl_is_also_a_language(tmp_path):
+    from aibom.scanner.models import scan_models
+    (tmp_path / "Taskfile.pkl").write_text('amends "package://x"\nlocal sources = 1\n')
+    (tmp_path / "churn.pkl").write_bytes(b"\x80\x04\x95abc")
+    assert [m.path for m in scan_models(str(tmp_path))] == ["churn.pkl"]

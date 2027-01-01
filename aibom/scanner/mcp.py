@@ -29,10 +29,10 @@ except ModuleNotFoundError:          # Python 3.10
 OFFERS, USES, OPEN = "offers", "uses", "open"
 _OWN = "own"                # started from a file of the project: the code that makes it says what it offers
 _NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|samples?|bench(?:marks?)?|evals?|testdata|schemas?|corpus|playground|demos?|recordings|\.github)/|(?:^|/)tests?\.rs$|schema\.json$|[._-](?:examples?|samples?)\.(?:json|ya?ml|toml)$|\.(?:stories|d)\.[jt]sx?$", re.I)
-_SCRIPTS = re.compile(r"(?:^|/)scripts?/", re.I)
+_SCRIPTS = re.compile(r"(?:^|/)(?:scripts?|validation)/", re.I)
 _SECRET = re.compile(r"key|token|secret|passw|credential|auth|cookie|session|connection_?string|database_?url|dsn", re.I)
 _CONFIG, _CODE_PY, _CODE_JS = {".json", ".jsonc", ".toml", ".yaml", ".yml"}, {".py"}, {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts"}
-_OTHER = {".go", ".rs", ".java", ".kt", ".cs"}
+_OTHER = {".go", ".rs", ".java", ".kt", ".cs", ".zig", ".rb", ".php", ".swift"}
 
 
 @dataclass
@@ -375,12 +375,13 @@ def _python(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpServe
     if at or tools and re.search(r"FastMCP|mcp", text, re.I):
         out.append(McpServer(served, OFFERS, file, at or 1, tools=list(dict.fromkeys(tools))))
     seen = {line for *_, line in entries}
+    said = {t for t, v in names.items() if getattr(v, "lineno", 0) in seen}          # SERVERS = {...}, given to the client by its name
     for name, entry, line in entries:
         if s := _entry(_named(name, {}), entry, file, line, "code"):
             out.append(s)
     for name, call in calls:
         inside = {n.lineno for n in walk(call) if isinstance(n, ast.Dict)}
-        if inside & seen:
+        if inside & seen or any(isinstance(a, ast.Name) and a.id in said for a in (*call.args, *(k.value for k in call.keywords))):
             continue
         given = {k.arg: _constant(k.value, names) for k in call.keywords if k.arg}
         first = _constant(call.args[0], names) if call.args else ...
@@ -523,7 +524,8 @@ def _javascript(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpS
 
 # A server that answers the messages of MCP itself, with no library
 _BY_HAND = re.compile(r"(?<![\w./])[\"']?serverInfo[\"']?\s*(?::|=>)(?!\s*(?:(?:this|self)\.server_?[iI]nfo|string|Implementation|any|unknown|object|null|Record\b|[A-Z]\w*\s*[;|}<\n]|\{\s*(?:name|version)\??\s*:\s*string))"
-                      r"|serverInfo = new\b|WritePropertyName\(\"serverInfo\"\)")
+                      r"|serverInfo = new\b|WritePropertyName\(\"serverInfo\"\)|\"serverInfo\" to\b|objectField\(\"serverInfo\"\)")
+_NOTHING = re.compile(r"(?!)")
 _ELSEWHERE = {
     ".go": (re.compile(r"NewMCPServer\(\s*\"([^\"]+)\"|mcp\.NewServer\(\s*(?:&mcp\.Implementation\{(?:[^}]*?Name:\s*\"([^\"]+)\")?|\w+\s*,)"), re.compile(r"mcp\.NewTool\(\s*\"([^\"]+)\"|&?mcp\.Tool\{\s*Name:\s*\"([^\"]+)\"")),
     ".rs": (re.compile(r"(#\[tool_router|#\[tool_handler|impl ServerHandler)"), re.compile(r"#\[tool\([\s\S]*?\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)|name:\s*\"([a-z][\w-]+)\"\.into\(\)")),
@@ -534,9 +536,9 @@ _ELSEWHERE = {
 
 
 def _elsewhere(text: str, suffix: str, file: str) -> list[McpServer]:
-    server, tool = _ELSEWHERE[suffix]
+    server, tool = _ELSEWHERE.get(suffix, (_BY_HAND, _NOTHING))
     if suffix == ".rs":
-        text = re.split(r"(?m)^\s*#\[cfg\(test\)\]", text)[0]          # its tests are in the same file
+        text = re.split(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?mod\s+\w+\s*\{", text)[0]          # its tests are in the same file
     found = server.search(text) or _BY_HAND.search(text)
     if suffix == ".rs" and not found:
         return []

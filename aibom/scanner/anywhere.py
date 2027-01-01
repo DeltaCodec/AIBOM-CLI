@@ -183,7 +183,7 @@ def find(project: str | Path) -> list[Named]:
         found: list[tuple[int, str, str, str, str, bool]] = []          # (line, name, what is before it, what is after it, how, in a sentence)
         text_of = read(path)
         if path.suffix == ".rs":
-            text_of = re.split(r"(?m)^\s*#\[cfg\(test\)\]", text_of)[0]          # its tests are in the same file
+            text_of = re.split(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?mod\s+\w+\s*\{", text_of)[0]          # its tests are in the same file
         whisper = "whisper" in text_of.lower()
         for n, line in enumerate(text_of.splitlines(), 1):
             if len(line) > 100_000 or _COMMENT.match(line) or not re.search(r"[a-z]{2}", line, re.I):

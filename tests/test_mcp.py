@@ -66,6 +66,8 @@ def test_the_project_itself_is_not_somebody_elses_server(tmp_path, files):
     ("server.ts", 'import {Server} from "@modelcontextprotocol/sdk/server/index.js";\nconst TOOLS = [{name: "draw", description: "d", inputSchema: {}}];\nconst s = new Server({name: "art", version: "1"});\nfor (const t of TOOLS) add(t);', "art", ["draw"]),
     ("main.go", 'package main\nfunc main() {\n s := server.NewMCPServer("cenote", "1")\n s.AddTool(mcp.NewTool("save"), h)\n}', "cenote", ["save"]),
     ("src/server.rs", 'use rmcp::ServerHandler;\n#[tool_router]\nimpl S {\n #[tool(description = "d")]\n async fn verify(&self) {}\n}', "project", ["verify"]),
+    ("src/main.rs", '#[cfg(test)]\nmod more;\nfn init() -> Value { json!({"serverInfo": {"name": NAME}}) } // mcp\n#[cfg(test)]\nmod tests {\n  // name: "fake".into()\n}', "project", []),
+    ("Server.kt", 'val reply = mapOf("serverInfo" to linkedMapOf("name" to NAME)) // mcp', "project", []),
     ("Tools.java", 'class T {\n @McpTool(description = "Find one (by id)")\n public Customer findById(Long id) { return null; }\n}', "project", ["findById"]),
     ("Tools.cs", 'using ModelContextProtocol.Server;\nclass T {\n [McpServerTool, Description("d")]\n public static string Echo(string m) => m;\n}', "project", ["Echo"]),
     ("hand.py", 'def initialize():\n    return {"serverInfo": {"name": "x"}}\n\nTOOLS = [{"name": "ocr", "description": "d", "inputSchema": {}}]  # mcp\n', "project", ["ocr"]),
@@ -97,6 +99,11 @@ def test_a_python_module_of_somebody_else_and_one_of_the_project(tmp_path):
 def test_the_default_of_a_parameter(tmp_path):
     found = scan(tmp_path, {"a.py": "from pydantic_ai.mcp import MCPServerStdio\ndef airbnb(npx='npx'):\n    return MCPServerStdio(npx, args=['-y', '@openbnb/mcp-server-airbnb'])\n"})
     assert [s.source for s in found.servers] == ["@openbnb/mcp-server-airbnb"]
+
+
+def test_servers_given_to_the_client_by_a_name(tmp_path):
+    text = "from langchain_mcp_adapters.client import MultiServerMCPClient\nSERVERS = {'a': {'url': 'https://a.example.com/mcp', 'transport': 'http'}}\nc = MultiServerMCPClient(SERVERS)\n"
+    assert [(s.role, s.source) for s in scan(tmp_path, {"a.py": text}).servers] == [("uses", "a.example.com/mcp")]
 
 
 @pytest.mark.parametrize("file,text", [

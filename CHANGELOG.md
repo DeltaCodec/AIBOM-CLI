@@ -7,25 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
 ### Added
 
+- MCP: the servers that the project offers, with their tools, and those of others that it uses, with where each one comes from, whether its version is fixed and the names of the keys it receives. Servers made with the common libraries or written by hand are found in Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, C#, C, C++, Swift, Ruby and PHP
+- The packages that bring MCP into a project that does not use it itself, from the lock files
+- The programs that run models on the machines of the project, such as Ollama and vLLM, and their versions
+- The license of every model with a public page, in the results and in the dashboard
 - Models are found in any language, by a catalogue of 44,000 that exist, which comes with veribom and works offline. A version newer than the catalogue is recognised by its family
 - Each call to an AI says which model it receives: identified, one of several, set outside the code, or not known, with the place in the code (`modelOfCalls`)
 - `veribom ask` asks only about the calls that the code does not explain, and keeps the answers in `veribom-answers.yaml`. The same questions are in the full-screen program.
   `ask --json` and `answer` let an assistant such as Claude suggest answers, which count when a person accepts them. `ask --check` fails when a call has no answer
 - For each Hugging Face model, what it and every model it was made from say about their training: the datasets they list, those that the text of their page says they were trained on, and the public summary the EU AI Act asks for. One sentence says whether it is declared along the whole line, in part or not at all, and the dashboard opens the line
 - The SPDX export says what each model descends from and what it was trained on
+- `veribom update` installs the last version, in the same way veribom was installed: uv, pipx or pip
+- The full-screen program says when there is a new version and offers to install it. It asks PyPI at most once a day; `VERIBOM_NO_UPDATE_CHECK=1` turns that off
+
+### Changed
+
+- A project that only has the configuration of an MCP server of its own authors is said to use it
+- In SPDX, a license out of its list, such as `gemma`, is written as `LicenseRef-gemma`
 
 ### Fixed
 
+- A `.bin` file is a model only when its name, its first bytes or the configuration beside it say so. Any of them was listed before: keys, a BIOS, what a compiler leaves
+- Classes, audio formats, companies, styles of a page, electronic parts and files of the Pkl language are no longer taken for models
+- The folder of somebody's computer is left out of the name of a model
 - A dataset or a Space downloaded from Hugging Face is no longer listed as a model
-
-## [0.2.1] - 2026-12-31
-
-### Added
-
-- `veribom update` installs the last version, in the same way veribom was installed: uv, pipx or pip
-- The full-screen program says when there is a new version and offers to install it. It asks PyPI at most once a day; `VERIBOM_NO_UPDATE_CHECK=1` turns that off
 
 ## [0.2.0] - 2026-12-30
 
@@ -136,7 +145,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.1
+[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/DeltaCodec/veribom/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.0
 [0.1.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.1.0

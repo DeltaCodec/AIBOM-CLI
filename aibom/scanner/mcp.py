@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import yaml
 
 from .ai_traces import project_files, read
+from .mcp_languages import LANGUAGES, answers_by_hand, described, listed, product, read_server
 from .model_names import _parser
 from .origins import TEST_FILE
 from .walk import walk
@@ -32,7 +33,6 @@ _NOT_PRODUCT = re.compile(r"(?:^|/)(?:docs?|examples?|samples?|bench(?:marks?)?|
 _SCRIPTS = re.compile(r"(?:^|/)(?:scripts?|validation)/", re.I)
 _SECRET = re.compile(r"key|token|secret|passw|credential|auth|cookie|session|connection_?string|database_?url|dsn", re.I)
 _CONFIG, _CODE_PY, _CODE_JS = {".json", ".jsonc", ".toml", ".yaml", ".yml"}, {".py"}, {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts"}
-_OTHER = {".go", ".rs", ".java", ".kt", ".cs", ".zig", ".rb", ".php", ".swift"}
 
 
 @dataclass
@@ -184,14 +184,15 @@ def address(url: str) -> tuple[str, str, str, bool | None]:
 
 # ── who the project is ────────────────────────────────────────────────────────
 
-def _own_names(root: Path) -> set[str]:
-    """The names of the project, its packages and its commands: a server with one of them is its own."""
+def _own_names(root: Path) -> tuple[set[str], set[str]]:
+    """The names of the project, its packages and its commands: a server with one of them is its own. And those of its packages alone."""
     names = {root.name}
     try:
         remote = re.search(r"url\s*=\s*\S*?[/:]([\w.-]+?)/([\w.-]+?)(?:\.git)?\s*$", (root / ".git/config").read_text(errors="replace"), re.M)
         names |= {remote[2], remote[1]} if remote else set()
     except OSError:
         pass
+    around, names = names, set()
     for path, rel in project_files(root, set(), re.compile(r"^(?:package\.json|pyproject\.toml|Cargo\.toml|go\.mod|server\.json)$")):
         text = read(path)
         try:
@@ -206,7 +207,8 @@ def _own_names(root: Path) -> set[str]:
                 names |= {str(project.get("name", "")), *(project.get("scripts") or ())}
         except (ValueError, AttributeError, TypeError):
             continue
-    return {_key(n) for n in names if len(_key(n)) > 1}
+    packages = {_key(n) for n in names if len(_key(n)) > 1}
+    return packages | {_key(n) for n in around if len(_key(n)) > 1}, packages
 
 
 def _is_own(server: McpServer, own: set[str]) -> bool:
@@ -334,12 +336,17 @@ def _python(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpServe
     at = 0
     calls: list[tuple[str, ast.Call]] = []
     entries: list[tuple[str, dict, int]] = []
+    # def audited(fn): return mcp.tool()(log(fn)): the functions of the project that make a tool of another
+    makers = {f.name for f in walk(tree) if isinstance(f, ast.FunctionDef) for n in walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "tool"
+              and re.search(r"^_?mcp|server$", _last(n.func.value), re.I)} if ".tool(" in text else set()
     low_level = re.search(r"\bfrom mcp\.server|\bmcp\.types\b|from mcp import types", text) is not None
     for node in walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for d in node.decorator_list:
                 call = d.func if isinstance(d, ast.Call) else d
-                if isinstance(call, ast.Attribute) and call.attr == "tool" and re.search(r"mcp|server|app|^tool", _last(call.value), re.I):
+                if isinstance(call, ast.Name) and (call.id in makers or isinstance(d, ast.Call) and re.search(r"tool$", call.id, re.I) and d.args and re.search(r"^(?:mcp|server)$", _last(d.args[0]), re.I)):
+                    tools.append(node.name)                               # @audited, @async_tool(mcp)
+                elif isinstance(call, ast.Attribute) and call.attr == "tool" and re.search(r"mcp|server|app|^tool", _last(call.value), re.I):
                     said = next((k.value.value for k in d.keywords if k.arg == "name" and isinstance(k.value, ast.Constant)), None) if isinstance(d, ast.Call) else None
                     first = d.args[0].value if isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant) else None
                     tools.append(str(said or first or node.name))
@@ -355,7 +362,9 @@ def _python(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpServe
             elif name == "add_tool" and node.args and not _last(node.args[0]).startswith("_"):
                 added += [_last(node.args[0])] if _last(node.args[0]) else []
             elif isinstance(node.func, ast.Call) and _last(node.func.func) == "tool" and node.args and _last(node.args[0]):      # mcp.tool()(list_jobs)
-                added += [_last(node.args[0])]
+                (tools if re.search(r"mcp|server", _last(node.func.func.value) if isinstance(node.func.func, ast.Attribute) else "", re.I) else added).append(_last(node.args[0]))
+            elif name == "tool" and isinstance(node.func, ast.Attribute) and re.search(r"mcp|server", _last(node.func.value), re.I) and node.args and _last(node.args[0]):      # mcp.tool(list_jobs)
+                tools.append(_last(node.args[0]))
             elif name in _CLIENTS:
                 calls.append((name, node))
         elif isinstance(node, ast.Dict):
@@ -369,9 +378,9 @@ def _python(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpServe
                 entries.append((str(value.get("server_label") or value.get("name") or ""), value, node.lineno))
     if at and re.search(r"FastMCP|\bmcp\b", text):
         loops = {_last(n.target) for n in walk(tree) if isinstance(n, (ast.For, ast.AsyncFor))}
-        tools += [t for t in added if t not in loops]
-    if not at and (by_hand := _BY_HAND.search(text)) and not calls:
-        at = text.count("\n", 0, by_hand.start()) + 1
+        tools = [t for t in (*tools, *added) if t not in loops]
+    if not at and not calls:
+        at = answers_by_hand(text)
     if at or tools and re.search(r"FastMCP|mcp", text, re.I):
         out.append(McpServer(served, OFFERS, file, at or 1, tools=list(dict.fromkeys(tools))))
     seen = {line for *_, line in entries}
@@ -500,8 +509,8 @@ def _javascript(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpS
                     entries.append((_named(key, value), entry, line, node))
             if _typed(value, hosted=True):
                 entries.append((str(value.get("server_label") or value.get("name") or value.get("serverLabel") or ""), value, line, node))
-    if not at and (by_hand := _BY_HAND.search(text)) and not calls:
-        at = text.count("\n", 0, by_hand.start()) + 1
+    if not at and not calls:
+        at = answers_by_hand(text)
     if at or tools and re.search(r"modelcontextprotocol|McpServer", text):
         out.append(McpServer(served, OFFERS, file, at or 1, tools=list(dict.fromkeys(tools))))
     done: set[tuple] = set()
@@ -520,33 +529,6 @@ def _javascript(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpS
         s = _entry(given["name"] if isinstance(given.get("name"), str) else "", given, file, line, "code") if isinstance(given.get("command"), str) or _url_of(given) else None
         out.append(s or McpServer("", OPEN, file, line))
     return out
-
-
-# A server that answers the messages of MCP itself, with no library
-_BY_HAND = re.compile(r"(?<![\w./])[\"']?serverInfo[\"']?\s*(?::|=>)(?!\s*(?:(?:this|self)\.server_?[iI]nfo|string|Implementation|any|unknown|object|null|Record\b|[A-Z]\w*\s*[;|}<\n]|\{\s*(?:name|version)\??\s*:\s*string))"
-                      r"|serverInfo = new\b|WritePropertyName\(\"serverInfo\"\)|\"serverInfo\" to\b|objectField\(\"serverInfo\"\)")
-_NOTHING = re.compile(r"(?!)")
-_ELSEWHERE = {
-    ".go": (re.compile(r"NewMCPServer\(\s*\"([^\"]+)\"|mcp\.NewServer\(\s*(?:&mcp\.Implementation\{(?:[^}]*?Name:\s*\"([^\"]+)\")?|\w+\s*,)"), re.compile(r"mcp\.NewTool\(\s*\"([^\"]+)\"|&?mcp\.Tool\{\s*Name:\s*\"([^\"]+)\"")),
-    ".rs": (re.compile(r"(#\[tool_router|#\[tool_handler|impl ServerHandler)"), re.compile(r"#\[tool\([\s\S]*?\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)|name:\s*\"([a-z][\w-]+)\"\.into\(\)")),
-    ".java": (re.compile(r"(McpServer\.(?:sync|async)\()"), re.compile(r"@(?:Mcp)?Tool\((?:[^)]*?name\s*=\s*\"([^\"]+)\")|@McpTool\b(?:\((?:[^()\"]|\"(?:[^\"\\]|\\.)*\")*\))?\s*(?:@\w+(?:\([^)]*\))?\s*)*(?:public\s+)?[\w<>\[\], .?]+?\s(\w+)\s*\(|new McpSchema\.Tool\(\s*\"([^\"]+)\"")),
-    ".kt": (re.compile(r"(Server\(\s*(?:serverInfo\s*=\s*)?Implementation\()"), re.compile(r"addTool\(\s*(?:name\s*=\s*)?\"([^\"]+)\"")),
-    ".cs": (re.compile(r"(AddMcpServer\()"), re.compile(r"\[McpServerTool(?:\(\s*Name\s*=\s*\"([^\"]+)\"[^)]*\)|[^\]]*)\][\s\S]{0,300}?(?:public|internal|private)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\]?., ]+?\s(\w+)\s*\(")),
-}
-
-
-def _elsewhere(text: str, suffix: str, file: str) -> list[McpServer]:
-    server, tool = _ELSEWHERE.get(suffix, (_BY_HAND, _NOTHING))
-    if suffix == ".rs":
-        text = re.split(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?mod\s+\w+\s*\{", text)[0]          # its tests are in the same file
-    found = server.search(text) or _BY_HAND.search(text)
-    if suffix == ".rs" and not found:
-        return []
-    tools = [next(g for g in m.groups() if g) for m in tool.finditer(text) if any(m.groups())]
-    if not found and not tools:
-        return []
-    name = next((g for g in (found.groups() if found else ()) if g and re.fullmatch(r"[\w .@/-]+", g)), "") if found and suffix == ".go" else ""
-    return [McpServer(name, OFFERS, file, text.count("\n", 0, found.start()) + 1 if found else 1, tools=list(dict.fromkeys(tools)))]
 
 
 # ── programs that run models ──────────────────────────────────────────────────
@@ -581,21 +563,23 @@ def find_mcp(project: str | Path) -> Found:
     runners: list[Runner] = []
     maybe: list[tuple[str, str]] = []
     modules: set[str] = set()               # the Python modules of the project
-    for path, rel in project_files(root, _CONFIG | _CODE_PY | _CODE_JS | _OTHER, _DEPLOYS):
+    for path, rel in project_files(root, _CONFIG | _CODE_PY | _CODE_JS | LANGUAGES, _DEPLOYS):
         suffix = path.suffix.lower()
         if suffix == ".py":
             modules |= {_key(part) for part in rel.removesuffix(".py").split("/")}
-        if TEST_FILE.search(rel) or suffix in _CODE_PY | _CODE_JS | _OTHER and "/templates/" in f"/{rel}" or _NOT_PRODUCT.search(rel) :
+        if TEST_FILE.search(rel) or suffix in _CODE_PY | _CODE_JS | LANGUAGES and "/templates/" in f"/{rel}" or _NOT_PRODUCT.search(rel) :
             continue
         text = read(path)
         if _DEPLOYS.search(path.name) or suffix in (".yaml", ".yml") and re.search(r"^\s*(?:-\s+)?image\s*:", text, re.M):
             runners += _runners(text, rel)
         about = bool(_MCP_CODE.search(text)) or "mcp" in rel.lower()
-        if not about and not (suffix in _CODE_JS | _CODE_PY and "tool" in rel.lower()):
+        if not about and not (suffix in _CODE_JS | _CODE_PY | LANGUAGES and "tool" in rel.lower()):
             continue
         try:
             if suffix in _CONFIG:
-                for name, entry in _blocks(_config(text, suffix), rel):
+                data = _config(text, suffix)
+                maybe += [(rel, name) for name in listed(data)]
+                for name, entry in _blocks(data, rel):
                     line = text.count("\n", 0, m.start()) + 1 if (m := re.search(rf"[\"'\[.]?{re.escape(name)}[\"'\]]?\s*[:\]=]", text)) else 1
                     if s := _entry(name, entry, rel, line, "config"):
                         servers.append(s)
@@ -606,20 +590,24 @@ def find_mcp(project: str | Path) -> Found:
                 if len(text) < 300 * (text.count("\n") + 1):                 # a minified file is not the project's code
                     found = _javascript(text, rel, maybe)
                     servers += found if about else []
-            elif suffix in _OTHER:
-                servers += _elsewhere(text, suffix, rel)
+            elif suffix in LANGUAGES:
+                text = product(text, suffix)
+                if about and (found := read_server(text, suffix)):
+                    servers.append(McpServer(found[1], OFFERS, rel, found[0] or 1, tools=found[2]))
+                maybe += [(rel, name) for name in described(text)]
         except (ValueError, yaml.YAMLError, RecursionError):
             continue
     servers = [s for s in servers if s.role == OFFERS or s.role != _OWN and s.place == "config" or s.role != _OWN and not _SCRIPTS.search(s.file)]
     out = _join(servers, root, modules)
-    bare = [s for s in out if s.role == OFFERS and s.place == "code" and not s.tools]
-    for s in bare[:1] if len([s for s in out if s.role == OFFERS and s.place == "code"]) == len(bare) else ():          # which server has which tool is not guessed
-        s.tools = list(dict.fromkeys(name for _, name in maybe))
+    made = [s for s in out if s.role == OFFERS and s.place == "code"]
+    named = list(dict.fromkeys(name for _, name in maybe if name not in {s.name for s in made}))
+    if made and not any(s.tools for s in made) or len(made) == 1 and len(named) > 3 * len(made[0].tools):          # which server has which tool is not guessed
+        made[0].tools = list(dict.fromkeys([*made[0].tools, *named]))
     return Found(out, _unique(runners))
 
 
 def _join(servers: list[McpServer], root: Path, modules: set[str] = frozenset()) -> list[McpServer]:
-    own = _own_names(root)
+    own, packages = _own_names(root)
     offered = [s for s in servers if s.role == OFFERS and s.place == "code"]
     own |= {_key(s.name) for s in offered if len(_key(s.name)) > 2}
     out: dict[tuple, McpServer] = {}
@@ -637,7 +625,9 @@ def _join(servers: list[McpServer], root: Path, modules: set[str] = frozenset())
     for s in servers:
         if s.role == USES:
             if _is_own(s, own) or s.kind == "module" and _key(s.source.split(".")[0]) in modules:
-                if s.kind == "address" and not any(not m.name or _key(m.name) in own or _key(s.name) in _key(m.name) for m in made):                     # the project is a server that its authors host
+                if not offered and (s.kind == "address" or s.kind in ("npm", "pypi", "docker") and not {_key(s.source), _key(s.source.rpartition("/")[2])} & packages):        # a server of the same authors, whose code is not here
+                    out.setdefault((USES, _key(s.source), s.place), s)
+                elif s.kind == "address" and not any(not m.name or _key(m.name) in own or _key(s.name) in _key(m.name) for m in made):                     # the project is a server that its authors host
                     out.setdefault((OFFERS, _key(s.source)), McpServer(s.name, OFFERS, s.file, s.line, s.place, s.source, s.kind))
                 continue
             if s.kind == "module":                                       # python -m mcp_server_time: the package has the same name

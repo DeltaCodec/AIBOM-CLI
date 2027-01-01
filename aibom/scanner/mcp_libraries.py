@@ -61,7 +61,7 @@ def find_mcp_libraries(project: str | Path) -> list[McpLibrary]:
             old = out.setdefault(lib.name, lib)
             if old.dev and not lib.dev:                              # one place where it ships is enough
                 out[lib.name] = lib
-    own = _own_names(root) if out else set()
+    own = _own_names(root)[0] if out else set()
     return sorted((x for x in out.values() if len(x.path) == 1 or _key(x.name.rpartition("/")[2]) not in own), key=lambda x: (x.dev, len(x.path) == 1, x.name))
 
 

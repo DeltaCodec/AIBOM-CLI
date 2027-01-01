@@ -48,7 +48,7 @@ _A_REPOSITORY = re.compile(r"\b(?:repository|repo_?name|github\w*|homepage|issue
 _ABOUT_AI = re.compile(r"\b(?:llms?|AI|IA|gpt\w*|openai|anthropic|claude|gemini|ollama|hugging.?face|transformers|langchain|diffusers|embeddings?|tokenizer|tokens|inference|prompts?|chat|completions?|embed\w*|insightface|face.?recognition|pinecone|cohere|voyage\w*|deepgram|elevenlabs|replicate|runway\w*|kling\w*|whisper|speech|transcri\w+|tts|stt"
                        r"|torch\w*|tensorflow|keras|onnx\w*|yolo\w*|mlx|gguf|pretrained|finetun\w+|fine.tun\w+|neural|fal|vision|image.generation|generat\w+_(?:image|video|text))\b", re.I)
 # "model_type": "qwen3" is the kind of a network; ["patch_embedding", "text_embedding"] its parts; getattr(model, "save_int8") something of an object
-_A_KIND = re.compile(r"(?:model_?type|architectures?|arch)\w*[\"']?\s*(?:[:=]|==)\s*[\[(]?\s*[\"']?$", re.I)
+_A_KIND = re.compile(r"(?:class_?name|_cls|(?:reasoning|tool_?call)_?parser|artifact|model_?type|architectures?|arch)\w*[\"']?\s*(?:[:=]|==)\s*[\[(]?\s*[\"']?$", re.I)
 _IN_A_LIST = re.compile(r"[\[,]\s*[\"'][\w.-]+[\"']\s*,\s*$")
 _ATTRIBUTE = re.compile(r"\b(?:get|has|set|del)attr\(\s*[\w.]+\s*,\s*$")
 _OPTION_OF = re.compile(r"--?(?:model|m|embed\w*)[= ]+$")

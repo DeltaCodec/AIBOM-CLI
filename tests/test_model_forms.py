@@ -195,3 +195,18 @@ def test_a_bin_file_must_show_that_it_is_a_model(tmp_path, name, start, beside, 
     if beside:
         (tmp_path / "config.json").write_text(beside)
     assert [m.path for m in scan_models(str(tmp_path))] == ([name] if model else [])
+
+
+@pytest.mark.parametrize("file,text", [
+    ("page.tsx", '<div className="span-2">AI</div>'), ("ci.yml", "artifact: falcon-1024-bench-data # torch"), ("rae.py", "import torch\nencoder_cls: str = 'Dinov2withNorm'"),
+    ("serve.py", 'import vllm\nrun(reasoning_parser="qwen3")'),
+])
+def test_errors_of_the_third_batch_of_ordinary_projects(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []
+
+
+def test_pkl_is_also_a_language(tmp_path):
+    from aibom.scanner.models import scan_models
+    (tmp_path / "Taskfile.pkl").write_text('amends "package://x"\nlocal sources = 1\n')
+    (tmp_path / "churn.pkl").write_bytes(b"\x80\x04\x95abc")
+    assert [m.path for m in scan_models(str(tmp_path))] == ["churn.pkl"]

@@ -69,7 +69,7 @@ def scan_models(
     for item in root.rglob("*"):
         if item.is_symlink() or not item.is_file():
             continue
-        if item.suffix.lower() in MODEL_EXTENSIONS and (item.suffix.lower() not in (".bin", ".engine", ".plan") or _holds_a_model(item)):
+        if item.suffix.lower() in MODEL_EXTENSIONS and _may_be_a_model(item):
             entry = _build_model_entry(item, root)
             if item.parent not in inspected_dirs:
                 entry.inspection = inspect_model_dir(item.parent)
@@ -178,6 +178,18 @@ def _build_model_entry(path: Path, root: Path) -> ModelFile:
 
 
 _MODEL_BIN = re.compile(r"(?:pytorch_|openvino_|diffusion_|flax_|adapter_)?model(?:[-_.].*)?\.bin|(?:ggml|gguf|rknn)[-_].*\.bin|.*(?:weights?|lora|ckpt|checkpoint|embeddings?)[-_.\w]*\.bin", re.I)
+
+
+def _may_be_a_model(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix == ".pkl":                                             # also of Pkl, the language of Apple for settings: text, and no pickle
+        try:
+            with path.open("rb") as f:
+                start = f.read(200)
+        except OSError:
+            return False
+        return not start or start[:1] in b"\x80\x1f(\x78]}cN.IF" and not re.match(rb"(?:import|amends|module|local|class|///?|@)\b|//", start.lstrip())
+    return suffix not in (".bin", ".engine", ".plan") or _holds_a_model(path)
 
 
 def _holds_a_model(path: Path) -> bool:

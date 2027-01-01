@@ -29,6 +29,7 @@ from aibom import __version__, answers, updates
 from aibom.compliance.verdict import evaluate
 from aibom.panel import build, render
 from aibom.report import advisory, default_language, flaws_by_package, text
+from aibom.safe import plain, program, write
 from aibom.terminal import (
     _READING,
     COMMAND,
@@ -370,7 +371,7 @@ class Result(Page):
             self.asked = False
             answers.apply(self.project, calls)
             try:
-                self.file.write_text(json.dumps(self.bom, ensure_ascii=False), encoding="utf-8")
+                write(self.file, json.dumps(self.bom, ensure_ascii=False))
             except OSError:
                 pass
             self.draw()
@@ -391,7 +392,7 @@ class Result(Page):
         elif key == "page":
             page = self.file.with_suffix(".html")
             try:
-                page.write_text(render(self.bom, app.lang, self.project if self.project.is_dir() else None), encoding="utf-8")
+                write(page, render(self.bom, app.lang, self.project if self.project.is_dir() else None))
             except OSError:
                 self.notify(app.t("nosave", page), severity="error", markup=False)
                 return
@@ -707,7 +708,7 @@ class Veribom(App):
 
     def show_result(self, file: Path, project: Path, switch: bool = False) -> None:
         try:
-            page = Result(json.loads(file.read_text(encoding="utf-8")), project, file)
+            page = Result(plain(json.loads(file.read_text(encoding="utf-8"))), project, file)
         except (OSError, ValueError):
             self.notify(self.t("unread"), severity="error", markup=False)
             return
@@ -715,9 +716,10 @@ class Veribom(App):
 
     def copy(self, what: str) -> None:
         """With the program of the system, because an old Windows terminal has no way to be asked for it."""
-        program = {"win32": ["clip"], "darwin": ["pbcopy"]}.get(sys.platform)
+        name = {"win32": "clip", "darwin": "pbcopy"}.get(sys.platform)
+        command = program(name) if name else None
         try:
-            subprocess.run(program or [], input=what.encode(), check=True, timeout=5) if program else self.copy_to_clipboard(what)
+            subprocess.run([command], input=what.encode(), check=True, timeout=5) if command else self.copy_to_clipboard(what)
         except (OSError, subprocess.SubprocessError):
             self.copy_to_clipboard(what)
 

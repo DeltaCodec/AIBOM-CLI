@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from aibom.safe import write
+
 _MAX_HISTORY_BYTES = 50 * 1024 * 1024   # 50 MB — stream tail if larger
 _TAIL_LINES = 10_000                      # lines to keep from a huge history file
 
@@ -55,8 +57,7 @@ class AuditTrail:
             "bom_file": Path(bom_output_path).name,
             "entries": self.to_list(),
         }
-        with target.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+        write(target, json.dumps(record) + "\n", append=True)
 
     @staticmethod
     def load_history(history_path: str) -> list[dict]:

@@ -15,6 +15,8 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from aibom.safe import repository, run_module
+
 from .lockfiles import (
     NPM_LOCKS,
     PYTHON_LOCKS,
@@ -242,12 +244,13 @@ def _read_requirements(
     found = False
 
     seen: set[Path] = set()
+    limit = repository(root)
     files = sorted(folder.glob("requirements*.txt"))
     if folder.name == "requirements":
         files = sorted(folder.glob("*.txt"))
     for req_file in files:
         found = True
-        reqs += [(r, req_file) for r in _parse_requirements_txt(req_file, issues, seen)]
+        reqs += [(r, req_file) for r in _parse_requirements_txt(req_file, issues, seen, limit)]
 
     for name, parse in (("pyproject.toml", _parse_pyproject), ("setup.cfg", _parse_setup_cfg),
                         ("setup.py", _parse_setup_py)):
@@ -313,13 +316,16 @@ def _parse_requirement(text: str, origin: str, issues: list[str]) -> Optional[Re
 
 
 def _parse_requirements_txt(
-    path: Path, issues: list[str], seen: set[Path] | None = None
+    path: Path, issues: list[str], seen: set[Path] | None = None, limit: Path | None = None
 ) -> list[Requirement]:
     seen = set() if seen is None else seen
     resolved = path.resolve()
     if resolved in seen:
         return []
     seen.add(resolved)
+    if limit and not resolved.is_relative_to(limit):
+        issues.append("requirements: a file outside the project was not read")
+        return []
     try:
         text = read_text(path)
     except OSError as exc:
@@ -333,7 +339,7 @@ def _parse_requirements_txt(
             continue
         include = re.match(r"(?:-r|--requirement)[\s=]*(\S+)$", line)
         if include:
-            reqs.extend(_parse_requirements_txt(path.parent / include.group(1), issues, seen))
+            reqs.extend(_parse_requirements_txt(path.parent / include.group(1), issues, seen, limit))
             continue
         editable = re.match(r"(?:-e|--editable)[\s=]*(\S+)$", line)
         if editable:
@@ -431,10 +437,7 @@ def _parse_setup_cfg(path: Path, issues: list[str]) -> Optional[list[Requirement
 def _pip_freeze() -> dict[str, str]:
     packages: dict[str, str] = {}
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "freeze", "--all"],
-            capture_output=True, text=True, timeout=60,
-        )
+        result = run_module("pip", "freeze", "--all", capture_output=True, text=True, timeout=60)
         output = result.stdout
     except (subprocess.TimeoutExpired, OSError):
         output = ""

@@ -203,7 +203,7 @@ project:
   version: "1.0.0"
 
 output:
-  path: null                  # null = auto-named aibom-<name>-<timestamp>.json
+  path: null                  # a .json file inside the project; null = auto-named aibom-<name>-<timestamp>.json
 
 # Manual model entries — supplement auto-detection
 models:

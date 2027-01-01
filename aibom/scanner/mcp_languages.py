@@ -19,8 +19,7 @@ _LIBRARIES = {
     ".go": (re.compile(r"NewMCPServer\(\s*\"([^\"]+)\"|mcp\.NewServer\(\s*(?:&mcp\.Implementation\{(?:[^}]*?Name:\s*\"([^\"]+)\")?|\w+\s*,)"), re.compile(r"mcp\.NewTool\(\s*\"([^\"]+)\"|&?mcp\.Tool\{\s*Name:\s*\"([^\"]+)\"")),
     ".rs": (re.compile(r"(#\[tool_router|#\[tool_handler|impl ServerHandler)"),
             re.compile(r"#\[tool\([\s\S]*?\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)|name:\s*\"([a-z][\w-]+)\"\.into\(\)|\bTool::new\(\s*\"([\w.-]+)\"")),
-    ".java": (re.compile(r"(McpServer\.(?:sync|async)\()"),
-              re.compile(r"@(?:Mcp)?Tool\((?:[^)]*?name\s*=\s*\"([^\"]+)\")|@McpTool\b(?:\((?:[^()\"]|\"(?:[^\"\\]|\\.)*\")*\))?\s*(?:@\w+(?:\([^)]*\))?\s*)*(?:public\s+)?[\w<>\[\], .?]+?\s(\w+)\s*\(|new McpSchema\.Tool\(\s*\"([^\"]+)\"|\bTool\.builder\(\s*(?:\"|\)\s*\.name\(\s*\")([\w.-]+)\"")),
+    ".java": (re.compile(r"(McpServer\.(?:sync|async)\()"), re.compile(r"new McpSchema\.Tool\(\s*\"([^\"]+)\"|\bTool\.builder\(\s*(?:\"|\)\s*\.name\(\s*\")([\w.-]+)\"")),
     ".kt": (re.compile(r"(Server\(\s*(?:serverInfo\s*=\s*)?Implementation\()"), re.compile(r"addTool\(\s*(?:name\s*=\s*)?\"([^\"]+)\"")),
     ".cs": (re.compile(r"(AddMcpServer\()"), re.compile(r"\[McpServerTool(?:\(\s*Name\s*=\s*\"([^\"]+)\"[^)]*\)|[^\]]*)\][\s\S]{0,1500}?(?:public|internal|private)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\]?., ]+?\s(\w+)\s*\(")),
     ".rb": (re.compile(r"(\bMCP::Server\.new\(|\bFastMcp::Server\b|\bFastMcp\.mount)"), re.compile(r"^\s*tool_name\s+[\"']([\w.-]+)[\"']", re.M)),
@@ -35,35 +34,48 @@ _LARAVEL_NAME = re.compile(r"(?:protected|public)\s+string\s+\$name\s*=\s*[\"'](
 _ANNOTATION = re.compile(r"@(?:McpTool|Tool)\b(?!\.)")
 _OF_MCP = re.compile(r"^import\s+[\w.]*mcp[\w.]*\.(?:McpTool|Tool|\*)\b|^import\s+[\w.]*mcpserver\b", re.M | re.I)
 _METHOD = re.compile(r"\s*(?:(?:public|protected|private|internal|open|final|static|suspend|override)\s+)*(?:fun\s+(?:<[^>]*>\s*)?(\w+)|[\w.]+(?:<[^(){}]*>)?(?:\[\])?\s+(\w+))\s*\(")
+_OPENS, _OTHER_ANNOTATION = re.compile(r"\s*\("), re.compile(r"\s*@[\w.]+")
 _STRING = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"')
 
 
 def _after_arguments(text: str, at: int) -> int:
-    """Where the (...) that starts at *at* ends, or *at* when there is none."""
-    start = re.compile(r"\s*\(").match(text, at)
+    """Where the (...) that starts at *at* ends, *at* when there is none, or -1 when it has no end."""
+    start = _OPENS.match(text, at)
     if not start:
         return at
     i, depth = start.end(), 1
-    while i < len(text) and depth:
+    while i < len(text):
         if text[i] == '"' and (said := _STRING.match(text, i)):
             i = said.end()
             continue
         depth += (text[i] == "(") - (text[i] == ")")
         i += 1
-    return i
+        if not depth:
+            return i
+    return -1
 
 
 def _annotated(text: str) -> list[str]:
-    out = []
-    for m in _ANNOTATION.finditer(text) if _OF_MCP.search(text) else ():
-        at = _after_arguments(text, m.end())
+    out, done = [], 0
+    of_mcp = _OF_MCP.search(text)                                    # without it, the annotation may be of a tool that only the program itself uses
+    for m in _ANNOTATION.finditer(text):
+        if m.start() < done:                                         # inside the arguments of another
+            continue
+        at = done = _after_arguments(text, m.end())
+        if at < 0:                                                   # the rest of the file is not closed: each one would read it all again
+            break
         if said := re.search(r"\bname\s*=\s*\"([\w.-]+)\"", text[m.end():at]):
             out.append(said[1])
             continue
-        while other := re.compile(r"\s*@[\w.]+").match(text, at):
+        if not of_mcp and not m[0].startswith("@Mcp"):
+            continue
+        while other := _OTHER_ANNOTATION.match(text, at):
             at = _after_arguments(text, other.end())
+            if at < 0:
+                return out
         if method := _METHOD.match(text, at):
             out.append(method[1] or method[2])
+        done = at
     return out
 
 

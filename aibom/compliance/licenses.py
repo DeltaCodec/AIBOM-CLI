@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Optional
@@ -10,6 +8,8 @@ from urllib.parse import quote
 
 import requests
 from packaging.utils import canonicalize_name
+
+from aibom.safe import run_module
 
 _PYPI_URL = "https://pypi.org/pypi/{name}/{version}/json"
 _CLASSIFIER_PREFIX = "License :: OSI Approved :: "
@@ -174,10 +174,7 @@ def _local_licenses() -> dict[str, str]:
     """pip-licenses → importlib.metadata fallback. Keys are canonical package names."""
     try:
         import json as _json
-        result = subprocess.run(
-            [sys.executable, "-m", "piplicenses", "--format", "json", "--with-system"],
-            capture_output=True, text=True, timeout=60,
-        )
+        result = run_module("piplicenses", "--format", "json", "--with-system", capture_output=True, text=True, timeout=60)
         if result.returncode == 0 and result.stdout.strip():
             data = _json.loads(result.stdout)
             return {canonicalize_name(e["Name"]): e.get("License", "UNKNOWN") for e in data}

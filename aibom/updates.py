@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -17,6 +16,7 @@ import requests
 from packaging.version import InvalidVersion, Version
 
 from aibom import __version__
+from aibom.safe import AWAY, program
 
 PAGE = "https://pypi.org/pypi/veribom/json"
 A_DAY = 24 * 60 * 60
@@ -61,11 +61,11 @@ def command(prefix: Path | None = None) -> list[str] | None:
     prefix = prefix or Path(sys.prefix)
     if (prefix / "uv-receipt.toml").is_file():
         usual = Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv")
-        uv = shutil.which("uv") or (str(usual) if usual.is_file() else "uv")
+        uv = program("uv") or (str(usual) if usual.is_file() else "uv")
         # Not `uv tool upgrade`: that one goes back to the address veribom came from, which may be an old test version
         return [uv, "tool", "install", "--force", "--upgrade", "veribom"]
     if (prefix / "pipx_metadata.json").is_file():
-        return [shutil.which("pipx") or "pipx", "upgrade", "veribom"]
+        return [program("pipx") or "pipx", "upgrade", "veribom"]
     return None if _editable() else [sys.executable, "-m", "pip", "install", "--upgrade", "veribom"]
 
 
@@ -80,7 +80,7 @@ _T = {
 
 def in_another_window(what: list[str], done: str) -> str:
     """For Windows: wait two seconds for this program to close, install, and leave the result on the screen."""
-    return f'cmd /s /c "ping -n 3 127.0.0.1 >nul & {subprocess.list2cmdline(what)} && echo. && echo {done} & echo. & pause"'
+    return f'"{os.environ.get("COMSPEC", "cmd")}" /s /c "ping -n 3 127.0.0.1 >nul & {subprocess.list2cmdline(what)} && echo. && echo {done} & echo. & pause"'
 
 
 def update(lang: str) -> int:
@@ -94,11 +94,11 @@ def update(lang: str) -> int:
         return 1
     try:
         if os.name == "nt":
-            subprocess.Popen(in_another_window(what, say("done")), creationflags=subprocess.CREATE_NEW_CONSOLE)
+            subprocess.Popen(in_another_window(what, say("done")), creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=AWAY)
             print(say("window"))
             return 0
         print(say("doing"), flush=True)
-        if subprocess.run(what).returncode == 0:
+        if subprocess.run(what, cwd=AWAY).returncode == 0:
             print(say("done"))
             return 0
     except OSError:

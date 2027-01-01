@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "veribom"
-version = "0.3.0"
+version = "0.3.1"
 description = "Lists the AI inside your project: models, companies, and the data each one receives, with the line of code"
 readme = "README.md"
 requires-python = ">=3.10"

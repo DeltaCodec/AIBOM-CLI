@@ -98,12 +98,14 @@ It writes a JSON file, and a standard SPDX 3.0.1 one with `--spdx`.
 
 ## How far to trust it
 
-We scanned public projects that veribom had never seen, and wrote down the right answers before each run.
+We scanned public projects that veribom had never seen, and wrote down the right answers before each run or, for the models, without seeing which tool had named each one.
 These are the results of the first run, before any correction:
 
 | Question | Right |
 |---|---|
-| Which AI models does the project use? | 160 of 215 models (74%), in 60 projects |
+| Which AI models does the project use? | 148 of 156 models (95%), in 126 projects drawn by language and date |
+| Is the project an MCP server? | 67 of 72 servers (93%), in 95 projects |
+| Which tools does that server give? | A list for 57 of those 67 (85%), and it may not be complete |
 | Does the project send people's data to an AI company? | 149 of 173 projects (86%) |
 | Is the whole sentence at the top right and complete? | 24 of 45 projects (53%) |
 | Which columns hold personal data? | 112 of 129 columns (87%) |
@@ -112,14 +114,15 @@ These are the results of the first run, before any correction:
 - We published 30 of 45 (67%) for the sentence at first. Reading the code again showed that our own answers had been too lenient: 4 of those sentences said
   "what people type" of content that comes from somewhere else, and 2 left out the most important part, such as a whole contract sent to Google.
 - Of the other 15 sentences, 10 named the company and said the code does not show what is sent, and 5 left something out.
-- Of the model names it lists, 43 of 45 were right in a random sample.
-- The answers were written by the people who make veribom, reading the code by hand.
+- Of the 176 model names it listed in those 126 projects, 7 were not models (4%), and 21 are open to discussion, such as weights that the project trains itself. The batch before had 22% of wrong names, which led to the last corrections.
+- The results for models and MCP were judged with the help of an AI, by those who make veribom. Nobody from outside has reviewed them.
 - **It is not legal advice.** No lawyer has reviewed the LGPD, GDPR and EU AI Act checks.
 - It reads code and does not watch it run, so it cannot see everything. It usually says so when it does not know, but not always: check the lines it points to.
 
 ## What it does not do yet
 
-- **MCP servers are not recognised**, and only some agents are.
+- Only some agents are recognised, and tools of an MCP server with a name made while it runs are not seen.
+- A model chosen only in the settings of a server, and not in the code, is not seen.
 - It exports SPDX, and not CycloneDX yet.
 - Models of less common libraries, mostly of voice and video, may be missed.
 

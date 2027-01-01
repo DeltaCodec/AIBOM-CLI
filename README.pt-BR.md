@@ -98,12 +98,14 @@ Ele grava um arquivo JSON e, com `--spdx`, um no padrão SPDX 3.0.1.
 
 ## Quanto dá para confiar
 
-Rodamos o veribom em projetos públicos que ele nunca tinha visto, com as respostas certas anotadas antes de cada rodada.
+Rodamos o veribom em projetos públicos que ele nunca tinha visto, com as respostas certas anotadas antes de cada rodada ou, nos modelos, sem ver qual ferramenta tinha dado cada nome.
 Estes são os resultados da primeira rodada, sem nenhuma correção:
 
 | Pergunta | Acertos |
 |---|---|
-| Quais modelos de IA o projeto usa? | 160 de 215 modelos (74%), em 60 projetos |
+| Quais modelos de IA o projeto usa? | 148 de 156 modelos (95%), em 126 projetos sorteados por linguagem e data |
+| O projeto é um servidor MCP? | 67 de 72 servidores (93%), em 95 projetos |
+| Que ferramentas esse servidor oferece? | Uma lista para 57 desses 67 (85%), que pode não estar completa |
 | O projeto envia dados das pessoas a uma empresa de IA? | 149 de 173 projetos (86%) |
 | A frase do topo está toda certa e completa? | 24 de 45 projetos (53%) |
 | Quais colunas têm dado pessoal? | 112 de 129 colunas (87%) |
@@ -112,14 +114,15 @@ Estes são os resultados da primeira rodada, sem nenhuma correção:
 - Primeiro publicamos 30 de 45 (67%) para a frase. Ao reler o código, vimos que as nossas próprias respostas tinham sido tolerantes demais: 4 dessas frases
   diziam "o que as pessoas digitam" de um conteúdo que vem de outro lugar, e 2 deixavam de fora o mais importante, como um contrato inteiro enviado ao Google.
 - Das outras 15 frases, 10 citavam a empresa e diziam que o código não deixa ver o que é enviado, e 5 deixavam algo de fora.
-- Dos nomes de modelo que ele lista, 43 de 45 estavam certos em uma amostra sorteada.
-- Quem escreveu as respostas foi quem faz o veribom, lendo o código à mão.
+- Dos 176 nomes de modelo que ele listou nesses 126 projetos, 7 não eram modelos (4%), e 21 são discutíveis, como pesos que o próprio projeto treina. O lote anterior teve 22% de nomes errados, e levou às últimas correções.
+- Os resultados de modelos e de MCP foram julgados com ajuda de uma IA, por quem faz o veribom. Ninguém de fora revisou.
 - **Não é parecer jurídico.** Nenhum advogado revisou as verificações de LGPD, GDPR e lei europeia de IA.
 - Ele lê o código e não acompanha o programa rodando, então não vê tudo. Ele costuma dizer quando não sabe, mas nem sempre: confira as linhas que ele aponta.
 
 ## O que ele ainda não faz
 
-- **Servidores MCP não são reconhecidos**, e só alguns agentes são.
+- Só alguns agentes são reconhecidos, e as ferramentas de um servidor MCP com nome criado enquanto ele roda não são vistas.
+- Um modelo escolhido só nas configurações de um servidor, e não no código, não é visto.
 - Ele exporta em SPDX, e ainda não em CycloneDX.
 - Modelos de bibliotecas pouco comuns, principalmente de voz e vídeo, podem escapar.
 

@@ -11,7 +11,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from aibom import __version__
+from aibom import __version__, pieces
 from aibom.compliance.priorities import ACT, MAX_ACTIONS, REVIEW, SOON
 from aibom.panel import SAFE_COMMAND, sentence
 from aibom.report import ai_use, contents, describe, gaps, text
@@ -177,6 +177,8 @@ def _checks(bom: dict, lang: str) -> list[tuple[str, str, list[Text]]]:
              *(Text(line, style="dim") for line in (ai_use(bom, lang) if bom.get("aiReview") else []))])]     # said by the language model
     if value := found.get(text("models", lang)):
         out.append(("Procurei os modelos de IA" if pt else "Looked for AI models", LEVEL_COLOR[ACT] if bad else GOOD, [Text(value), *([Text(f"{text('calls', lang)}: {found[text('calls', lang)]}", style="dim")] if text("calls", lang) in found else [])]))
+    if found_pieces := pieces.lines(bom, lang):
+        out.append(("Procurei servidores MCP e programas de modelos" if pt else "Looked for MCP servers and programs that run models", GOOD, [Text(f"{label}: {value}") for label, value in found_pieces]))
     packages = sum(e.get("SPDXID", "").startswith("SPDXRef-Dep-") for e in bom.get("elements", []))
     unread = sum(bom.get("summary", {}).get("cveNotChecked", {}).values())
     if text("flaws", lang) in found:

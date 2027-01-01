@@ -116,3 +116,19 @@ def test_settings_of_the_current_folder_are_not_of_another_project(tmp_path, mon
     assert json.loads((tmp_path / "b.json").read_text())["name"] == "AI-BOM: other v0.0.0"
     CliRunner().invoke(main, [*args, "-c", str(tmp_path / "here/aibom.yaml")])
     assert "here" in json.loads((tmp_path / "b.json").read_text())["name"]
+
+
+def test_mcp_servers_reach_every_output(offline):
+    (offline / "docker-compose.yml").write_text("services:\n  a:\n    image: ollama/ollama:0.21.2\n")
+    (offline / ".mcp.json").write_text(json.dumps({"mcpServers": {"web": {"command": "npx", "args": ["-y", "@playwright/mcp@latest"], "env": {"WEB_TOKEN": "secret-value"}}}}))
+    result = scan("-o", "bom.json", "--spdx", "out.spdx.json", "--lang", "en")
+    assert "Uses MCP: web (@playwright/mcp, version not pinned" in " ".join(result.output.split())
+    bom = json.loads((offline / "bom.json").read_text())
+    assert bom["mcpServers"][0]["keys"] == ["WEB_TOKEN"] and bom["modelRunners"][0]["name"] == "Ollama"
+    assert "secret-value" not in (offline / "bom.json").read_text() + (offline / "out.spdx.json").read_text() + result.output
+    objects = spdx3.SHACLObjectSet()
+    with (offline / "out.spdx.json").open("rb") as fh:
+        spdx3.JSONLDDeserializer().read(fh, objects)
+    assert not objects.link()
+    urls = {p.software_packageUrl for p in objects.foreach_type(spdx3.software_Package)}
+    assert {"pkg:npm/%40playwright/mcp", "pkg:docker/ollama/ollama@0.21.2"} <= urls

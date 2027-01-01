@@ -18,6 +18,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
+from aibom.safe import program
+
 from .textfile import encoding_of
 
 _TABLE_SUFFIXES = {".csv", ".tsv"}
@@ -632,10 +634,12 @@ def _flatten(value: object, rows: Rows, prefix: str = "", depth: int = 0) -> Non
 # ── git ───────────────────────────────────────────────────────────────────────
 
 def _git_tracked(root: Path) -> Optional[set[str]]:
+    if not (git := program("git")):
+        return None
     try:
         result = subprocess.run(
             # fsmonitor could run a program named by the scanned repository's own config
-            ["git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z"],
+            [git, "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z"],
             capture_output=True, timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired):

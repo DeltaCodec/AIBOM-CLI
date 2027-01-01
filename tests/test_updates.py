@@ -43,7 +43,7 @@ def test_newer_and_due():
 
 
 def test_the_command_follows_how_it_was_installed(tmp_path, monkeypatch):
-    monkeypatch.setattr(updates.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(updates, "program", lambda name: f"/bin/{name}")
     monkeypatch.setattr(updates, "_editable", lambda: False)
     assert updates.command(tmp_path) == [sys.executable, "-m", "pip", "install", "--upgrade", "veribom"]
     (tmp_path / "pipx_metadata.json").touch()
@@ -111,4 +111,4 @@ def test_a_failed_update_shows_the_command(monkeypatch, capsys):
 
 def test_windows_line_keeps_a_path_with_spaces_whole():
     line = updates.in_another_window([r"C:\Users\Ana Maria\.local\bin\uv.exe", "tool", "install", "veribom"], "Done")
-    assert r'& "C:\Users\Ana Maria\.local\bin\uv.exe" tool install veribom &&' in line and line.startswith('cmd /s /c "') and line.endswith('pause"')
+    assert r'& "C:\Users\Ana Maria\.local\bin\uv.exe" tool install veribom &&' in line and line.startswith('"') and ' /s /c "ping' in line and line.endswith('pause"')

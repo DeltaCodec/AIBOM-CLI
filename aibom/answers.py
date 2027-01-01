@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+from aibom.safe import write
 from aibom.scanner.ai_traces import read
 
 FILE = "veribom-answers.yaml"
@@ -66,7 +67,7 @@ def save(project: Path, call: dict, *, by: str, models: tuple[str, ...] = (), no
                            "by": by, "date": date.today().isoformat(), **({"why": " ".join(why.split())[:300]} if why.strip() else {})}
     rows = sorted(answers.values(), key=lambda r: (str(r.get("file")), r["id"]))
     target, draft = project / FILE, project / f".{FILE}.tmp"
-    draft.write_text(_HEADER + yaml.safe_dump({"answers": rows}, sort_keys=False, allow_unicode=True, width=1000), encoding="utf-8")
+    write(draft, _HEADER + yaml.safe_dump({"answers": rows}, sort_keys=False, allow_unicode=True, width=1000))
     os.replace(draft, target)
     return answers[call["id"]]
 

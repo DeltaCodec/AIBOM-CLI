@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
+### Security
+
+- **Update if you scan projects of other people.** A scanned project could act on the computer of who scans it. Programs, files to write and links that come from the project are no longer trusted, and `veribom update` does not depend on the folder it runs in
+- Requirement files outside the Git repository of the project are not read
+- Names with control characters no longer reach the terminal
+- Java files made to take very long to read no longer do
+
+### Changed
+
+- `output.path` in `aibom.yaml` is relative to the scanned project, must be a `.json` file inside it, and never replaces a file that is not a result of veribom. `-o` still writes anywhere
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
@@ -145,7 +158,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ai-bom dashboard` command launching a Dash web UI
 - Scan duration and output path printed after every scan
 
-[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/DeltaCodec/veribom/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/DeltaCodec/veribom/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/DeltaCodec/veribom/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.2.0
 [0.1.0]: https://github.com/DeltaCodec/veribom/releases/tag/v0.1.0

@@ -48,6 +48,7 @@ from aibom.output import (
     to_spdx3,
 )
 from aibom.report import LANGUAGES, default_language, describe, text
+from aibom.safe import Refused, output_of_project, plain, write
 from aibom.scanner import (
     catalog,
     classify_eu_ai_act,
@@ -410,10 +411,17 @@ def scan(
     cfg = _load_config(_find_config(config, project_path), config_issues)
     if lang is None:
         lang = cfg.get("language") if cfg.get("language") in LANGUAGES else default_language()
-    project_name = cfg.get("project", {}).get("name") or Path(project_path).resolve().name
+    project_name = cfg.get("project", {}).get("name") or plain(Path(project_path).resolve().name)
     project_version = cfg.get("project", {}).get("version") or "0.0.0"
     # Command-line flags win over the config file
-    config_output = None if output_dir else (cfg.get("output") or {}).get("path")
+    wanted = cfg.get("output")
+    wanted = None if output or output_dir or not isinstance(wanted, dict) else wanted.get("path")
+    config_output = None
+    if wanted:
+        try:
+            config_output = str(output_of_project(wanted, Path(project_path)))
+        except Refused as exc:
+            config_issues.append(f"aibom.yaml: {exc}; the usual name was used")
     output_path = output or config_output or _auto_output_name(project_name, output_dir)
 
     scan_issues: list[str] = config_issues
@@ -690,9 +698,13 @@ def scan(
         if not no_cve:
             check_upgrades(bom["firstActions"])
 
+        bom = plain(bom)
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(bom, indent=2))
+        if output:
+            out.write_text(json.dumps(bom, indent=2))
+        else:
+            write(out, json.dumps(bom, indent=2))
         if spdx_output:
             spdx_path = Path(spdx_output)
             spdx_path.parent.mkdir(parents=True, exist_ok=True)
@@ -702,7 +714,10 @@ def scan(
         except OSError:
             pass
         if not no_audit:
-            audit.flush_to_history(output_path)
+            try:
+                audit.flush_to_history(output_path)
+            except Refused as exc:
+                console.print(f"[#f0c070]Warning:[/] {escape(plain(str(exc)))}")
         _scan_elapsed = time.perf_counter() - _scan_start
         progress.update(t, description=f"[green]Done → {out.resolve()}[/]")
 
@@ -775,8 +790,14 @@ def dashboard(bom_file: Optional[str], output: str, project: str, share: bool, n
         sys.exit(1)
 
     from aibom.panel import render
-    target = Path(output)
-    target.write_text(render(bom_data, lang or default_language(), None if share else Path(project)), encoding="utf-8")
+    target, page = Path(output), render(plain(bom_data), lang or default_language(), None if share else Path(project))
+    if click.get_current_context().get_parameter_source("output") == click.core.ParameterSource.COMMANDLINE:
+        target.write_text(page, encoding="utf-8")
+    else:
+        try:
+            write(target, page)
+        except Refused as exc:
+            raise click.ClickException(str(exc)) from None
     console.print(f"[#7dd3b0]Page written to[/] [bold]{escape(str(target))}[/]")
     if not share:
         console.print("[dim]It may hold lines of your code. Use --share to leave them out before sending it.[/]")
@@ -932,7 +953,10 @@ def lgpd_init(project_path: str, stdout: bool):
     before = target.read_text(encoding="utf-8") if target.exists() else ""
     if before and not before.endswith("\n"):
         before += "\n"
-    target.write_text(before + ("\n" if before else "") + draft, encoding="utf-8")
+    try:
+        write(target, before + ("\n" if before else "") + draft)
+    except Refused as exc:
+        raise click.ClickException(str(exc)) from None
     console.print(f"[#7dd3b0]Rascunho adicionado a[/] {escape(str(target))}\n"
                   "Complete os campos vazios e rode [bold]veribom scan[/] de novo.")
 
@@ -978,10 +1002,10 @@ def _load_config(p: Path, issues: list[str]) -> dict:
         cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         if not isinstance(cfg, dict):
             raise ValueError("expected key: value pairs")
-        return cfg
+        return plain(cfg)
     except Exception as exc:
         issues.append(f"{p.name}: could not be read, so nothing declared in it was used")
-        console.print(f"[#f0c070]Warning:[/] could not parse config {p}: {exc}")
+        console.print(f"[#f0c070]Warning:[/] could not parse config {escape(plain(str(p)))}: {escape(plain(str(exc)))}")
         return {}
 
 

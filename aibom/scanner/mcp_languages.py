@@ -24,12 +24,48 @@ _LIBRARIES = {
     ".kt": (re.compile(r"(Server\(\s*(?:serverInfo\s*=\s*)?Implementation\()"), re.compile(r"addTool\(\s*(?:name\s*=\s*)?\"([^\"]+)\"")),
     ".cs": (re.compile(r"(AddMcpServer\()"), re.compile(r"\[McpServerTool(?:\(\s*Name\s*=\s*\"([^\"]+)\"[^)]*\)|[^\]]*)\][\s\S]{0,1500}?(?:public|internal|private)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\]?., ]+?\s(\w+)\s*\(")),
     ".rb": (re.compile(r"(\bMCP::Server\.new\(|\bFastMcp::Server\b|\bFastMcp\.mount)"), re.compile(r"^\s*tool_name\s+[\"']([\w.-]+)[\"']", re.M)),
-    ".php": (re.compile(r"(\bMcp::(?:web|local)\(|\bnew McpServer\(|use (?:PhpMcp|Mcp)\\Server\b)"), re.compile(r"#\[McpTool\(\s*(?:name:\s*)?[\"']([\w.-]+)[\"']")),
+    ".php": (re.compile(r"(\bMcp::(?:web|local)\(|\bnew McpServer\(|use (?:PhpMcp|Mcp)\\Server\b|use \w+\\Mcp\\Server;)"), re.compile(r"#\[McpTool\(\s*(?:name:\s*)?[\"']([\w.-]+)[\"']")),
     ".swift": (re.compile(r"(?<!\w)Server\(\s*name:\s*(?:\"([^\"]+)\")?"), re.compile(r"\bTool\(\s*name:\s*\"([\w.-]+)\"")),
 }
 _NEEDS = {".swift": re.compile(r"^\s*(?:@preconcurrency\s+)?import MCP\b", re.M), ".php": re.compile(r"mcp", re.I)}
 _LARAVEL_TOOL = re.compile(r"^(?:final\s+|readonly\s+)*class\s+(\w+)\s+extends\s+\w*Tool\b", re.M)
 _LARAVEL_NAME = re.compile(r"(?:protected|public)\s+string\s+\$name\s*=\s*[\"']([\w.-]+)[\"']")
+
+# @McpTool(description = "...", annotations = @X(...)) public List<Page> search(...), in Java and Kotlin
+_ANNOTATION = re.compile(r"@(?:McpTool|Tool)\b(?!\.)")
+_OF_MCP = re.compile(r"^import\s+[\w.]*mcp[\w.]*\.(?:McpTool|Tool|\*)\b|^import\s+[\w.]*mcpserver\b", re.M | re.I)
+_METHOD = re.compile(r"\s*(?:(?:public|protected|private|internal|open|final|static|suspend|override)\s+)*(?:fun\s+(?:<[^>]*>\s*)?(\w+)|[\w.]+(?:<[^(){}]*>)?(?:\[\])?\s+(\w+))\s*\(")
+_STRING = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"')
+
+
+def _after_arguments(text: str, at: int) -> int:
+    """Where the (...) that starts at *at* ends, or *at* when there is none."""
+    start = re.compile(r"\s*\(").match(text, at)
+    if not start:
+        return at
+    i, depth = start.end(), 1
+    while i < len(text) and depth:
+        if text[i] == '"' and (said := _STRING.match(text, i)):
+            i = said.end()
+            continue
+        depth += (text[i] == "(") - (text[i] == ")")
+        i += 1
+    return i
+
+
+def _annotated(text: str) -> list[str]:
+    out = []
+    for m in _ANNOTATION.finditer(text) if _OF_MCP.search(text) else ():
+        at = _after_arguments(text, m.end())
+        if said := re.search(r"\bname\s*=\s*\"([\w.-]+)\"", text[m.end():at]):
+            out.append(said[1])
+            continue
+        while other := re.compile(r"\s*@[\w.]+").match(text, at):
+            at = _after_arguments(text, other.end())
+        if method := _METHOD.match(text, at):
+            out.append(method[1] or method[2])
+    return out
+
 
 # {"name": "search", "description": ..., "inputSchema": ...}, in the way each language writes it
 _Q = r"(?:\\?[\"'])"
@@ -78,7 +114,9 @@ def read_server(text: str, suffix: str) -> tuple[int, str, list[str]] | None:
     if suffix == ".rs" and not line:
         return None
     tools = [next(g for g in m.groups() if g) for m in tool.finditer(text) if any(m.groups())]
-    if suffix == ".php" and "Laravel\\Mcp" in text and (m := _LARAVEL_TOOL.search(text)):
+    if suffix in (".java", ".kt"):
+        tools += _annotated(text)
+    if suffix == ".php" and re.search(r"\buse\s+\w+\\Mcp\\", text) and (m := _LARAVEL_TOOL.search(text)):
         said = _LARAVEL_NAME.search(text)
         tools.append(said[1] if said else re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", m[1]).lower())
     if not line and not tools:

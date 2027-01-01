@@ -27,6 +27,22 @@ LIBRARIES = [
     ("server3.py", 'from fastmcp import FastMCP\nmcp = FastMCP("x")\n@async_tool(mcp)\ndef read_page(): pass'),
 ]
 
+ANNOTATED = [
+    ("Quarkus.java", 'import io.quarkiverse.mcp.server.Tool;\nclass T {\n  @Tool(description = "Reads (all)", annotations = @Annotations(readOnlyHint = true))\n  @Blocking\n  public List<String> readPage(String url) {}\n}'),
+    ("Spring.java", 'import org.springframework.ai.mcp.annotation.McpTool;\nclass T {\n  @McpTool(description = "Reads", annotations = @McpTool.McpAnnotations(readOnlyHint = true))\n  String readPage(String url) {}\n}'),
+    ("Ide.kt", 'import com.intellij.mcpserver.annotations.McpTool\nclass T {\n  @McpTool\n  @McpDescription("""Reads (a "page")""")\n  suspend fun readPage(url: String): String = ""\n}'),
+]
+
+
+@pytest.mark.parametrize("file,text", ANNOTATED, ids=lambda v: v if len(v) < 14 else "")
+def test_methods_with_an_annotation(tmp_path, file, text):
+    assert [(s.role, s.tools) for s in servers(tmp_path, {file: text})] == [("offers", ["readPage"])]
+
+
+def test_tools_in_a_list_of_rows(tmp_path):
+    text = 'TOOLS = [("read_page", "Reads", {}), ("find", "Finds", {})]\ndef answer(method):\n    if method == "initialize": return {}\n    if method == "tools/list": return [dict(name=n) for n, d, p in TOOLS]'
+    assert [s.tools for s in servers(tmp_path, {"mcp.py": text})] == [["read_page", "find"]]
+
 
 def servers(tmp_path, files):
     for name, text in files.items():

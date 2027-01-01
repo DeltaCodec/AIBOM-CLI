@@ -346,7 +346,7 @@ def _python(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpServe
                 call = d.func if isinstance(d, ast.Call) else d
                 if isinstance(call, ast.Name) and (call.id in makers or isinstance(d, ast.Call) and re.search(r"tool$", call.id, re.I) and d.args and re.search(r"^(?:mcp|server)$", _last(d.args[0]), re.I)):
                     tools.append(node.name)                               # @audited, @async_tool(mcp)
-                elif isinstance(call, ast.Attribute) and call.attr == "tool" and re.search(r"mcp|server|app|^tool", _last(call.value), re.I):
+                elif isinstance(call, ast.Attribute) and call.attr == "tool" and re.search(r"mcp|server|app|^tool|^ctx$", _last(call.value), re.I):
                     said = next((k.value.value for k in d.keywords if k.arg == "name" and isinstance(k.value, ast.Constant)), None) if isinstance(d, ast.Call) else None
                     first = d.args[0].value if isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant) else None
                     tools.append(str(said or first or node.name))
@@ -376,6 +376,9 @@ def _python(text: str, file: str, maybe: list[tuple[str, str]]) -> list[McpServe
                     entries.append((key, entry, node.lineno))
             if _typed(value, hosted=True):
                 entries.append((str(value.get("server_label") or value.get("name") or ""), value, node.lineno))
+    for name, value in names.items():                                    # TOOLS = [("search", "Finds a page", {...}), ...]
+        rows = [v.elts for v in value.elts if isinstance(v, ast.Tuple)] if "tool" in name.lower() and isinstance(value, (ast.List, ast.Tuple)) else []
+        maybe += [(file, r[0].value) for r in rows if len(texts := [x.value for x in r if isinstance(x, ast.Constant) and isinstance(x.value, str)]) > 1 and isinstance(r[0], ast.Constant) and _TOOL_NAME.fullmatch(texts[0])]
     if at and re.search(r"FastMCP|\bmcp\b", text):
         loops = {_last(n.target) for n in walk(tree) if isinstance(n, (ast.For, ast.AsyncFor))}
         tools = [t for t in (*tools, *added) if t not in loops]
@@ -592,7 +595,9 @@ def find_mcp(project: str | Path) -> Found:
                     servers += found if about else []
             elif suffix in LANGUAGES:
                 text = product(text, suffix)
-                if about and (found := read_server(text, suffix)):
+                if not about and suffix == ".rb":
+                    maybe += [(rel, name) for name in (read_server(text, suffix) or (0, "", []))[2]]
+                elif about and (found := read_server(text, suffix)):
                     servers.append(McpServer(found[1], OFFERS, rel, found[0] or 1, tools=found[2]))
                 maybe += [(rel, name) for name in described(text)]
         except (ValueError, yaml.YAMLError, RecursionError):

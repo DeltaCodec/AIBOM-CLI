@@ -28,7 +28,7 @@ REGISTERS_HANDLER = {
 }
 TEST_FILE = re.compile(
     r"(?:^|/)(?:tests?|__tests__|e2e|specs?|__mocks__|mocks|fixtures|evals?)/"
-    r"|(?:^|/)test_[^/]*$|[._-](?:test|spec|e2e)\.\w+$")
+    r"|(?:^|/)test_[^/]*$|[._-](?:test|spec|e2e)\.\w+$|(?:^|/)(?:[\w.]*[a-z.])?Tests?/|Tests?\.(?:swift|cs|java|kt|php)$")
 _CALLS = {
     "typed": {"chat_input", "text_input", "text_area", "get_json", "receive_text", "receive_json"},
     "file": {"file_uploader", "camera_input", "download_as_bytearray", "download_to_drive", "download_to_memory"},

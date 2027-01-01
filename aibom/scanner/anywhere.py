@@ -42,11 +42,15 @@ _SIZE = re.compile(r"(?:tiny|base|small|medium)(?:\.en)?|large(?:-v\d)?(?:-turbo
 _RUNS = re.compile(r"\b(?:ollama|llama-server|vllm|mlx_lm\S*|hf|huggingface-cli|fetch|curl|wget)\b", re.I)
 # f"{seed:.4f}", mistral_ocr_model
 _A_SOURCE_FILE = re.compile(r"/.*\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|swift|c|cc|cpp|h|rb|php|cs|md|jinja2?)(?::\d+)*[.:]?$", re.I)
-_A_FORMAT = re.compile(r":\.\d+[a-z]?$|(?<!\d)_(?:key|port|url|model|host|path|dir|file)$")
+_A_FORMAT = re.compile(r":\.\d+[a-z]?$|(?<!\d)_(?:key|port|url|model|host|path|dir|file|config)$")
 # The source of an example or of a bug, not something that the project runs: {"repository": "fluxcd/flux2"}
 _A_REPOSITORY = re.compile(r"\b(?:repository|repo_?name|github\w*|homepage|issue\w*|source_?url)[\"']?\s*[:=]\s*[\"']?[\w.-]*/?$|github\.com/[^\s\"']*$", re.I)
 _ABOUT_AI = re.compile(r"\b(?:llms?|AI|IA|gpt\w*|openai|anthropic|claude|gemini|ollama|hugging.?face|transformers|langchain|diffusers|embeddings?|tokenizer|tokens|inference|prompts?|chat|completions?|embed\w*|insightface|face.?recognition|pinecone|cohere|voyage\w*|deepgram|elevenlabs|replicate|runway\w*|kling\w*|whisper|speech|transcri\w+|tts|stt"
                        r"|torch\w*|tensorflow|keras|onnx\w*|yolo\w*|mlx|gguf|pretrained|finetun\w+|fine.tun\w+|neural|fal|vision|image.generation|generat\w+_(?:image|video|text))\b", re.I)
+# "model_type": "qwen3" is the kind of a network; ["patch_embedding", "text_embedding"] its parts; getattr(model, "save_int8") something of an object
+_A_KIND = re.compile(r"(?:model_?type|architectures?|arch)\w*[\"']?\s*(?:[:=]|==)\s*[\[(]?\s*[\"']?$", re.I)
+_IN_A_LIST = re.compile(r"[\[,]\s*[\"'][\w.-]+[\"']\s*,\s*$")
+_ATTRIBUTE = re.compile(r"\b(?:get|has|set|del)attr\(\s*[\w.]+\s*,\s*$")
 _OPTION_OF = re.compile(r"--?(?:model|m|embed\w*)[= ]+$")
 _WEIGHTS = re.compile(r"[\w./-]*[A-Za-z]{3}[\w.-]*\.(?:gguf|onnx|tflite|safetensors|pth?|bin)", re.I)
 _COMMON_WEIGHTS = re.compile(r"(?!.*\.gguf$)(?!.*(?:ggml|yolo|sam|resnet)[\w-]*\d)(?:(?:model|encoder|decoder|tokenizer|best|last|final|epoch|checkpoint|ckpt|output|test|my|unet|vae|embedding|classifier|detector|adapter|lora|weights?|pytorch|\w*_?(?:best|last|final|run|exp)\d*)"
@@ -136,6 +140,8 @@ def _how(name: str, before: str, whole: bool) -> str:
     how = _by_itself(name)
     if how != "field":
         return how
+    if _IN_A_LIST.search(before) or _ATTRIBUTE.search(before):
+        return ""
     return how if whole and _FIELD.search(before) and _MODEL_FIELD.search(before) and not _OTHER_FIELD.search(before) else ""
 
 
@@ -160,7 +166,7 @@ _NOT_A_CHOICE = re.compile(r"(?:prefix|suffix)\w*[\"']?\s*(?::[^=]*)?[:=]\s*[\w.
 
 
 def _role(before: str, after: str, neighbours: int, sentence: bool, key: bool) -> str:
-    if _A_REPOSITORY.search(before) or _ONE_OF.search(before) or _IS_ONE_OF.match(after) or _NOT_A_CHOICE.search(before):
+    if _A_KIND.search(before) or _A_REPOSITORY.search(before) or _ONE_OF.search(before) or _IS_ONE_OF.match(after) or _NOT_A_CHOICE.search(before):
         return MENTIONED
     if _COMPARES.search(before) or key or _PROSE.search(before[-40:]):
         return MENTIONED

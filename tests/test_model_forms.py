@@ -167,3 +167,31 @@ def test_errors_of_ordinary_projects(tmp_path, file, text):
 
 def test_a_family_alone_is_a_model_for_ollama(tmp_path):
     assert names(tmp_path, "a.py", 'import ollama\nMODELS = ["llama3.2", "mistral", "qwen2.5"]') != []
+
+
+ORDINARY_2 = [
+    ("config.json", '{"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}'),
+    ("unet.py", 'import torch\nPARTS = ["patch_embedding", "text_embedding", "time_embedding"]\nsave = getattr(model, "finalize_pending_int8", None)'),
+    ("loader.py", 'import torch\nfor section in ("qwen3_config", "language_config"): pass'),
+    ("audio.rs", 'fn name() { f.write_str("wav_16000"); f.write_str("pcm_44100") } // elevenlabs'),
+    ("routes.ts", "const ROUTES = [{id: 'llm7-free'}]"),
+    ("Tests/CoreTests/BarTests.swift", 'XCTAssertEqual(model, "gpt-5.5")'),
+]
+
+
+@pytest.mark.parametrize("file,text", ORDINARY_2)
+def test_errors_of_the_second_batch_of_ordinary_projects(tmp_path, file, text):
+    assert names(tmp_path, file, text) == []
+
+
+@pytest.mark.parametrize("name,start,beside,model", [
+    ("seabios.bin", b"\x00\x10", "", False), ("mflac0_rc4_key.bin", b"abc", "", False), ("producer.metadata.v9.bin", b"\x4e", "", False),
+    ("pytorch_model-00001-of-00002.bin", b"", "", True), ("ggml-base.en.bin", b"", "", True), ("small.bin", b"lmgg\x01", "", True),
+    ("old.bin", b"\x80\x02}", "", True), ("speaker.bin", b"abc", '{"model_type": "bert"}', True), ("speaker.bin", b"abc", '{"name": "app"}', False),
+])
+def test_a_bin_file_must_show_that_it_is_a_model(tmp_path, name, start, beside, model):
+    from aibom.scanner.models import scan_models
+    (tmp_path / name).write_bytes(start)
+    if beside:
+        (tmp_path / "config.json").write_text(beside)
+    assert [m.path for m in scan_models(str(tmp_path))] == ([name] if model else [])

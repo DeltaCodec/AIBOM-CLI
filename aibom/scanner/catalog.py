@@ -69,7 +69,10 @@ _NOT_A_FAMILY = {"int", "uint", "fp", "float", "bf", "base", "utf", "sha", "md",
 
 
 _NOT_MODELS = {"bm25", "utf-8", "utf-16", "utf8", "sha-256", "sha256", "iso-8859-1", "latin-1", "md5", "h.264", "mp3", "mp4"}          # a formula for search, encodings
-_A_TASK = re.compile(r"(?:any|text|image|video|audio|speech|voice|document|table|visual|zero|sentence)[-_](?:to[-_](?:any|text|image|video|audio|speech|voice|3d)|generation|classification|similarity|shot[-\w]*)", re.I)
+_A_TASK = re.compile(r"(?:wav|pcm|mp3|opus|ulaw|alaw|ogg|flac|aac|webm)[-_]\d+\w*(?:_\d+)?|(?:any|text|image|video|audio|speech|voice|document|table|visual|zero|sentence)[-_](?:to[-_](?:any|text|image|video|audio|speech|voice|3d)|generation|classification|similarity|shot[-\w]*)", re.I)
+# "text_embedding", "image-encoder": the parts of a network, and the names that somebody gave to a model of theirs
+_PARTS = {"text", "image", "audio", "video", "patch", "time", "token", "tokens", "position", "positional", "word", "sentence", "embedding", "embeddings", "embedder", "encoder", "decoder", "model", "models", "projection",
+          "projector", "head", "layer", "tokenizer", "transformer", "attention", "language", "vision", "base", "main", "input", "output", "classifier", "detector", "generator", "default", "custom", "local", "test", "my", "config"}
 # Ordinary words that are also the first word of some models. With only a number after them they are anything: "code_001", "LLM08", "nova-111"
 _ORDINARY = {"code", "coder", "nova", "aura", "seed", "llm", "gen", "chat", "agent", "voice", "speech", "video", "vision", "music", "robot", "math", "open", "pro", "max", "plus", "fast", "flash", "turbo",
              "ultra", "auto", "smart", "deep", "solar", "orca", "falcon", "bloom", "opt", "bark", "sora", "ray", "pixel", "cosmos", "titan", "command", "embed", "embedding", "rerank", "router"}
@@ -101,14 +104,14 @@ def known(name: str) -> str:
     if len(tail) < 2 or not re.search(r"[a-z]{2}", tail) or not re.fullmatch(r"[\w.:+-]+", tail):
         return ""
     shape = _shape(tail)
-    if tail in _NOT_MODELS or not shape or len(shape) < 2 or shape[-1] in _A_PROGRAM and "#" not in shape or shape[0] in _NOT_A_FAMILY and "#" in shape[1:2]:
+    if tail in _NOT_MODELS or set(shape) <= _PARTS or not shape or len(shape) < 2 or shape[-1] in _A_PROGRAM and "#" not in shape or shape[0] in _NOT_A_FAMILY and "#" in shape[1:2]:
         return ""
     if tail in index.hosted or tail in index.tails:
         # "product-shot" is the name of somebody's model, and of many other things: without a number, it must be of a family
         numbered = shape[0] in index.roots and index.shapes.get((shape[0], "#"), 0) >= 5
         if "#" in shape or numbered or index.shapes.get(shape[:2], 0) >= 5:
             return "listed"
-    if _VARIABLE.fullmatch(name) or shape[0] in _ORDINARY and not any(w != "#" and len(w) > 1 for w in shape[1:]):
+    if _VARIABLE.fullmatch(name) or shape[0] in _ORDINARY and not any(w not in ("#", "free", "paid", "pro") and len(w) > 1 for w in shape[1:]):
         return ""
     if "#" not in shape and index.shapes.get((shape[0], "#"), 0) >= 5 and index.shapes.get(shape[:2], 0) >= 5 and all(w in index.words for w in shape):
         return "family"                                        # "bge-large", the short name of bge-large-en-v1.5

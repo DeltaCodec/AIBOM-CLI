@@ -16,7 +16,7 @@ import requests
 from packaging.version import InvalidVersion, Version
 
 from aibom import __version__
-from aibom.safe import program
+from aibom.safe import AWAY, program
 
 PAGE = "https://pypi.org/pypi/veribom/json"
 A_DAY = 24 * 60 * 60
@@ -92,14 +92,13 @@ def update(lang: str) -> int:
     if not what:
         print(say("source"))
         return 1
-    away = str(Path(sys.executable).parent)                          # not the current folder, which may be the project of a stranger with a pip.py
     try:
         if os.name == "nt":
-            subprocess.Popen(in_another_window(what, say("done")), creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=away)
+            subprocess.Popen(in_another_window(what, say("done")), creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=AWAY)
             print(say("window"))
             return 0
         print(say("doing"), flush=True)
-        if subprocess.run(what, cwd=away).returncode == 0:
+        if subprocess.run(what, cwd=AWAY).returncode == 0:
             print(say("done"))
             return 0
     except OSError:

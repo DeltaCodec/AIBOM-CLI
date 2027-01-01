@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Where other programs run: the folder of Python itself. Not the current one, which may be the scanned project, nor the one of veribom, which Windows could not replace in an update
+AWAY = sys.base_prefix
 _OURS = b'"spdxVersion"'
 
 
@@ -33,7 +35,7 @@ def program(name: str) -> str | None:
 
 def run_module(module: str, *args: str, **options) -> subprocess.CompletedProcess:
     """`python -m module`, away from the current folder: Python would look for the module there first."""
-    return subprocess.run([sys.executable, "-m", module, *args], cwd=str(Path(sys.executable).parent), env={**_environment(), "PYTHONSAFEPATH": "1"}, **options)
+    return subprocess.run([sys.executable, "-m", module, *args], cwd=AWAY, env={**_environment(), "PYTHONSAFEPATH": "1"}, **options)
 
 
 def _environment() -> dict[str, str]:

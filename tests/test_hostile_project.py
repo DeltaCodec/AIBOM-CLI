@@ -49,7 +49,9 @@ def test_the_update_does_not_run_a_pip_of_the_current_folder(tmp_path, monkeypat
     monkeypatch.setattr(updates.subprocess, "CREATE_NEW_CONSOLE", 0, raising=False)
     monkeypatch.chdir(tmp_path)
     updates.update("en")
-    assert Path(seen["cwd"]) == Path(sys.executable).parent
+    assert seen["cwd"] == safe.AWAY
+    # Windows does not remove a folder where a program runs, and the update replaces the one of veribom
+    assert not Path(safe.AWAY).is_relative_to(tmp_path) and (sys.prefix == sys.base_prefix or not Path(safe.AWAY).is_relative_to(sys.prefix))
 
 
 def test_a_program_is_never_taken_from_the_current_folder(tmp_path, monkeypatch):

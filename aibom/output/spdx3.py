@@ -12,9 +12,13 @@ import re
 import uuid
 from urllib.parse import quote
 
+from aibom.compliance.licenses import _normalize
+
 _CONTEXT = "https://spdx.org/rdf/3.0.1/spdx-context.jsonld"
 _CREATION_INFO = "_:creationInfo"
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+# The licenses of the Hub that SPDX also has, by the same name. The others are of one company or model
+_IN_SPDX = re.compile(r"mit|isc|unlicense|wtfpl|zlib|ncsa|postgresql|ms-pl|(?:apache|afl|artistic|bsd|bsl|cc|cc0|cdla|ecl|epl|eupl|[al]?gpl|gfdl|lppl|mpl|ofl|osl)-[a-z0-9.-]*\d[a-z0-9.-]*", re.I)
 _PRESENCE = {True: "yes", False: "noAssertion"}   # "not flagged" is not proof of absence
 
 
@@ -49,6 +53,12 @@ def to_spdx3(bom: dict) -> dict:
             })
 
     licenses: dict[str, str] = {}
+
+    def license_of_model(source: str, name: str | None) -> None:
+        """The Hub has names of its own, as "gemma": in SPDX, a license out of its list is a LicenseRef."""
+        if name and name not in ("NOASSERTION", "UNKNOWN") and " OR " not in name:
+            name = _normalize(name) if _IN_SPDX.fullmatch(name) else "LicenseRef-" + re.sub(r"[^A-Za-z0-9.-]+", "-", name)
+        license_of(source, name)
 
     def license_of(source: str, expression: str | None) -> None:
         if not expression or expression in ("NOASSERTION", "UNKNOWN"):
@@ -126,7 +136,7 @@ def to_spdx3(bom: dict) -> dict:
             if line := (e.get("trainingLine") or {}).get("models"):
                 line_ids.setdefault(line[0]["model"], model)
                 lines.append(line)
-            license_of(model, e.get("licenseConcluded"))
+            license_of_model(model, e.get("licenseConcluded"))
         elif e.get("type") == "ai_service":
             trained_by = organization(e.get("modelProvider"))
             service_ids.append(add(

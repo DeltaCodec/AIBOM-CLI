@@ -4,12 +4,14 @@ Enriches ModelFile entries with base model lineage, training datasets, and licen
 """
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional
 
 import requests
 
 from aibom import __version__
+from aibom.scanner.catalog import listed_repo
 from aibom.scanner.family import NOT_READ, RELATIONS, Member, trace
 from aibom.scanner.training_summary import look_all, nearest
 
@@ -75,13 +77,40 @@ def enrich_models(models: list, quiet: bool = False) -> dict[str, HFModelCard]:
     return cards
 
 
-def trace_training(models: list, cards: dict[str, HFModelCard]) -> None:
+def read_licenses(models: list, cards: dict[str, HFModelCard]) -> dict[str, HFModelCard]:
+    """Write in each model the license that its page gives, however the code loads the model. Returns the pages read, with the *cards*.
+
+    Only names already public are asked for: those of the list of the Hub that comes with veribom."""
+    def has_a_page(name: str) -> bool:
+        return _validate_model_id(name) and (listed_repo(name) or bool(_OPEN.match(name)))
+
+    wanted = sorted({m.source_id for m in models if m.source_id and m.source_id not in cards and has_a_page(m.source_id)})
+    with ThreadPoolExecutor(6) as pool:
+        pages = {**cards, **{n: c for n, c in zip(wanted, pool.map(_fetch_model_card, wanted)) if c}}
+    for m in models:
+        if not m.license and m.source_id in pages:
+            m.license = pages[m.source_id].license
+    return pages
+
+
+def _license(card: dict, tags: list) -> Optional[str]:
+    """The license as the author wrote it. "other" says nothing: the name comes beside it."""
+    found = card.get("license") or next((str(t)[8:] for t in tags if str(t).startswith("license:")), None)
+    if isinstance(found, list):
+        found = " OR ".join(x for x in found if isinstance(x, str)) if len(found) > 1 else next(iter(found), None)
+    if not isinstance(found, str) or found.lower() == "unknown":
+        return None
+    name = card.get("license_name")
+    return name.strip() if found.lower() == "other" and isinstance(name, str) and name.strip() else found
+
+
+def trace_training(models: list, cards: dict[str, HFModelCard], pages_read: dict[str, HFModelCard] | None = None) -> None:
     """Follow each used model back to those it was made from, with what each one says of its training."""
     def of_the_hub(m) -> bool:
         return m.level != "option" and _validate_model_id(m.source_id) and (m.source == "huggingface" or bool(_OPEN.match(m.source_id)))
 
     def read(name: str) -> Optional[Member]:
-        card = cards.get(name) or _fetch_model_card(name)
+        card = (pages_read or cards).get(name) or _fetch_model_card(name)
         if not card:
             return None
         return Member(name, True, card.training_datasets, card.origins)
@@ -148,7 +177,7 @@ def _fetch_model_card(model_id: str) -> Optional[HFModelCard]:
         datasets = [datasets]
     datasets = [d for d in datasets if isinstance(d, str) and d] if isinstance(datasets, list) else []
 
-    license_val = card_data.get("license") or data.get("license")
+    license_val = _license(card_data, tags)
 
     return HFModelCard(
         model_id=model_id,

@@ -56,6 +56,7 @@ from aibom.scanner import (
     enrich_models,
     get_provenance_gaps,
     infer_from_model_lineage,
+    read_licenses,
     scan_code_refs,
     scan_datasets,
     scan_dependencies,
@@ -510,7 +511,7 @@ def scan(
                 progress.update(t, description=f"Fetching HuggingFace metadata for {hf_count} model(s)...")
                 hub_cards = enrich_models(with_card)
                 audit.record("hub_enriched", count=len(hub_cards))
-            trace_training(models, hub_cards)
+            trace_training(models, hub_cards, read_licenses(models, hub_cards))
 
         # Enrich datasets from model card metadata (CONFIRMED) + known lineage (INFERRED)
         progress.update(t, description="Enriching dataset provenance...")
